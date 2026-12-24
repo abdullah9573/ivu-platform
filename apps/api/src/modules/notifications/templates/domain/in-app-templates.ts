@@ -342,7 +342,6 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
     text: 'A remediation item of a franchise renewal (item {{itemId}}) is past its due date.',
     variables: { itemId: 'id' },
   },
-<<<<<<< HEAD
   // Milestone 1 task 30: a student's transfer is complete (OPS-06).
   [templateKey('sis.transfer_completed', 1, 'en')]: {
     code: 'sis.transfer_completed',
@@ -353,7 +352,7 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
       'Your transfer to another IVU study centre is complete. Your completed courses, grades ' +
       'and access stay as they were.',
     variables: {},
-=======
+  },
   // Milestone 1 task 28c: a held accepted applicant's intake closes soon.
   [templateKey('sis.enrollment_window_closing_hq', 1, 'en')]: {
     code: 'sis.enrollment_window_closing_hq',
@@ -364,6 +363,5 @@ export const IN_APP_TEMPLATES: Readonly<Record<string, InAppTemplateContent>> = 
       'An accepted applicant is not enrolled yet and the intake closes in {{daysLeft}} days. ' +
       'Open the admissions queue to see what is needed.',
     variables: { daysLeft: 'count' },
->>>>>>> origin/main
   },
 };

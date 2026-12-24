@@ -36759,7 +36759,26 @@ ALTER FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) OWNER TO fn_
 COMMENT ON FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) IS 'Marks an enrollment alert published after its core outbox event (task 28 worker).';
 
 --
-<<<<<<< HEAD
+-- Name: mark_enrollment_window_alert_published(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
+--
+
+CREATE FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  UPDATE sis.enrollment_window_alerts a SET published_at = pg_catalog.now()
+   WHERE a.id = p_alert_id AND a.published_at IS NULL
+$$;
+
+ALTER FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) OWNER TO fn_sis_enrollment;
+
+--
+-- Name: FUNCTION mark_enrollment_window_alert_published(p_alert_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_enrollment
+--
+
+COMMENT ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) IS 'Marks a window alert published after its core outbox event (task 28c worker).';
+
+--
 -- Name: mark_transfer_notice_published(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_transfers
 --
 
@@ -36830,26 +36849,6 @@ ALTER FUNCTION sis.move_transfer_links(p_transfer_id uuid, p_correlation_id uuid
 --
 
 COMMENT ON FUNCTION sis.move_transfer_links(p_transfer_id uuid, p_correlation_id uuid) IS 'Opens the receiving franchise''s successor link and closes the sending franchise''s links of a transfer completed now (D4, OPS-06; task 30); for fn_sis_transfers only.';
-=======
--- Name: mark_enrollment_window_alert_published(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
---
-
-CREATE FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) RETURNS void
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-  UPDATE sis.enrollment_window_alerts a SET published_at = pg_catalog.now()
-   WHERE a.id = p_alert_id AND a.published_at IS NULL
-$$;
-
-ALTER FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) OWNER TO fn_sis_enrollment;
-
---
--- Name: FUNCTION mark_enrollment_window_alert_published(p_alert_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_enrollment
---
-
-COMMENT ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) IS 'Marks a window alert published after its core outbox event (task 28c worker).';
->>>>>>> origin/main
 
 --
 -- Name: my_enrolment_letters(); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
@@ -69040,11 +69039,8 @@ GRANT USAGE ON SCHEMA app TO fn_franchise_exit;
 GRANT USAGE ON SCHEMA app TO fn_sis_record;
 GRANT USAGE ON SCHEMA app TO fn_sis_accommodations;
 GRANT USAGE ON SCHEMA app TO fn_tenant_offboarding;
-<<<<<<< HEAD
-GRANT USAGE ON SCHEMA app TO fn_sis_transfers;
-=======
 GRANT USAGE ON SCHEMA app TO fn_admissions_release;
->>>>>>> origin/main
+GRANT USAGE ON SCHEMA app TO fn_sis_transfers;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -69072,11 +69068,8 @@ GRANT USAGE ON SCHEMA audit TO fn_franchise_renewal;
 GRANT USAGE ON SCHEMA audit TO fn_sis_courses;
 GRANT USAGE ON SCHEMA audit TO fn_sis_record;
 GRANT USAGE ON SCHEMA audit TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT USAGE ON SCHEMA audit TO fn_sis_transfers;
-=======
 GRANT USAGE ON SCHEMA audit TO fn_admissions_release;
->>>>>>> origin/main
+GRANT USAGE ON SCHEMA audit TO fn_sis_transfers;
 
 --
 -- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
@@ -69127,11 +69120,8 @@ GRANT USAGE ON SCHEMA core TO fn_sis_record;
 GRANT USAGE ON SCHEMA core TO fn_sis_accommodations;
 GRANT USAGE ON SCHEMA core TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA core TO fn_privacy_requests;
-<<<<<<< HEAD
-GRANT USAGE ON SCHEMA core TO fn_sis_transfers;
-=======
 GRANT USAGE ON SCHEMA core TO fn_admissions_release;
->>>>>>> origin/main
+GRANT USAGE ON SCHEMA core TO fn_sis_transfers;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -69332,11 +69322,8 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_letters;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_courses;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_record;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_transfers;
-=======
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_release;
->>>>>>> origin/main
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_transfers;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -69877,6 +69864,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_record;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_accommodations;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_release;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_transfers;
 
 --
 -- Name: TABLE duplicate_link_releases; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -70253,57 +70241,6 @@ REVOKE ALL ON FUNCTION admissions.withdraw_offer(p_offer_id uuid, p_reason_code 
 GRANT ALL ON FUNCTION admissions.withdraw_offer(p_offer_id uuid, p_reason_code text) TO app_api;
 
 --
-<<<<<<< HEAD
--- Name: FUNCTION hq_tenant_id(); Type: ACL; Schema: app; Owner: app_migrator
---
-
-REVOKE ALL ON FUNCTION app.hq_tenant_id() FROM PUBLIC;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_api;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_api_hq;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_worker;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_ai_gateway;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_ai_tutor;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_ai_grader;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_scoring;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_ai_ingest;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_outbox_relay;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_audit_sealer;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_audit_reader;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_reporting;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_consistency;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO app_refdata_sync;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_tenancy;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_memberships;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_person_links;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_grants;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_identity;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_core_refdata;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_dedupe;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_catalog;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_webhooks;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_onboarding;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_privacy_requests;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_history;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_submit;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_eligibility;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_offers;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_services_safeguarding;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_enrollment;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_links;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_equivalence;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_services_helpdesk;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_renewal;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_letters;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_courses;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_franchise_exit;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_record;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_accommodations;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_tenant_offboarding;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_transfers;
-
---
-=======
->>>>>>> origin/main
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
 --
 
@@ -70357,11 +70294,8 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_franchise_exit;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_record;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_accommodations;
 GRANT ALL ON FUNCTION app.person_id() TO fn_tenant_offboarding;
-<<<<<<< HEAD
-GRANT ALL ON FUNCTION app.person_id() TO fn_sis_transfers;
-=======
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_release;
->>>>>>> origin/main
+GRANT ALL ON FUNCTION app.person_id() TO fn_sis_transfers;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -70472,11 +70406,8 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_letters;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_courses;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_exit;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_tenant_offboarding;
-<<<<<<< HEAD
-GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_transfers;
-=======
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_release;
->>>>>>> origin/main
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_transfers;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -77375,7 +77306,13 @@ REVOKE ALL ON FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) FROM
 GRANT ALL ON FUNCTION sis.mark_enrollment_alert_published(p_alert_id uuid) TO app_worker;
 
 --
-<<<<<<< HEAD
+-- Name: FUNCTION mark_enrollment_window_alert_published(p_alert_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
+--
+
+REVOKE ALL ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION mark_transfer_notice_published(p_notice_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_transfers
 --
 
@@ -77388,13 +77325,6 @@ GRANT ALL ON FUNCTION sis.mark_transfer_notice_published(p_notice_id uuid) TO ap
 
 REVOKE ALL ON FUNCTION sis.move_transfer_links(p_transfer_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.move_transfer_links(p_transfer_id uuid, p_correlation_id uuid) TO fn_sis_transfers;
-=======
--- Name: FUNCTION mark_enrollment_window_alert_published(p_alert_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
---
-
-REVOKE ALL ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) TO app_worker;
->>>>>>> origin/main
 
 --
 -- Name: FUNCTION my_enrolment_letters(); Type: ACL; Schema: sis; Owner: fn_sis_letters
@@ -79238,11 +79168,8 @@ GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(tenant_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.occurred_at; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79268,11 +79195,8 @@ GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(occurred_at) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.schema_version; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79298,11 +79222,8 @@ GRANT INSERT(schema_version) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(schema_version) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(schema_version) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.category; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79328,11 +79249,8 @@ GRANT INSERT(category) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(category) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(category) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(category) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(category) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(category) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(category) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.action; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79358,11 +79276,8 @@ GRANT INSERT(action) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(action) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(action) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(action) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(action) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(action) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(action) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.outcome; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79388,11 +79303,8 @@ GRANT INSERT(outcome) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(outcome) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(outcome) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.reason_code; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79418,11 +79330,8 @@ GRANT INSERT(reason_code) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(reason_code) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(reason_code) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.severity; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79448,11 +79357,8 @@ GRANT INSERT(severity) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(severity) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(severity) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.actor_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79478,11 +79384,8 @@ GRANT INSERT(actor_type) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(actor_type) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(actor_type) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79508,11 +79411,8 @@ GRANT INSERT(actor_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(actor_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(actor_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.actor_session_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79538,11 +79438,8 @@ GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(actor_session_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.auth_method; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79568,11 +79465,8 @@ GRANT INSERT(auth_method) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(auth_method) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(auth_method) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.mfa_level; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79598,11 +79492,8 @@ GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(mfa_level) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.role_grant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79628,11 +79519,8 @@ GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(role_grant_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.on_behalf_of_actor_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79658,11 +79546,8 @@ GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_franchise_renewa
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(on_behalf_of_actor_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.agent_config_version_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79688,11 +79573,8 @@ GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_franchise_rene
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(agent_config_version_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.agent_run_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79718,11 +79600,8 @@ GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(agent_run_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.target_type; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79748,11 +79627,8 @@ GRANT INSERT(target_type) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(target_type) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(target_type) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.target_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79778,11 +79654,8 @@ GRANT INSERT(target_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(target_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(target_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.target_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79808,11 +79681,8 @@ GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(target_tenant_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.acting_scope_tenant_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79838,11 +79708,8 @@ GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_franchise_renew
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(acting_scope_tenant_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.request_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79868,11 +79735,8 @@ GRANT INSERT(request_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(request_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(request_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.correlation_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79898,11 +79762,8 @@ GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(correlation_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.route; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79928,11 +79789,8 @@ GRANT INSERT(route) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(route) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(route) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(route) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(route) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(route) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(route) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.context_key_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79958,11 +79816,8 @@ GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(context_key_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.src_ip_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -79988,11 +79843,8 @@ GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(src_ip_enc) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.user_agent_enc; Type: ACL; Schema: audit; Owner: app_migrator
@@ -80018,11 +79870,8 @@ GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(user_agent_enc) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.subject_person_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -80048,11 +79897,8 @@ GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(subject_person_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.details_dek_id; Type: ACL; Schema: audit; Owner: app_migrator
@@ -80078,11 +79924,8 @@ GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(details_dek_id) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: COLUMN events.details; Type: ACL; Schema: audit; Owner: app_migrator
@@ -80108,11 +79951,8 @@ GRANT INSERT(details) ON TABLE audit.events TO fn_franchise_renewal;
 GRANT INSERT(details) ON TABLE audit.events TO fn_sis_courses;
 GRANT INSERT(details) ON TABLE audit.events TO fn_sis_record;
 GRANT INSERT(details) ON TABLE audit.events TO fn_sis_accommodations;
-<<<<<<< HEAD
-GRANT INSERT(details) ON TABLE audit.events TO fn_sis_transfers;
-=======
 GRANT INSERT(details) ON TABLE audit.events TO fn_admissions_release;
->>>>>>> origin/main
+GRANT INSERT(details) ON TABLE audit.events TO fn_sis_transfers;
 
 --
 -- Name: TABLE sealer_state; Type: ACL; Schema: audit; Owner: app_migrator
@@ -85131,11 +84971,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
-<<<<<<< HEAD
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
-=======
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
->>>>>>> origin/main
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
