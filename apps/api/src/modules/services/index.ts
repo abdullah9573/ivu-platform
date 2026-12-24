@@ -6,44 +6,50 @@
 export { ServicesModule } from './services.module.js';
 export type { ServicesModuleOptions } from './services.module.js';
 export {
-  addCaseNote,
-  closeCase,
-  designateOfficers,
+  readOwnReportAsApplicant,
+  reportConcernAsApplicant,
+} from './safeguarding/application/applicant-reports.js';
+export { readSafeguardingCaseAlert } from './safeguarding/application/case-alerts.js';
+export { designateOfficers, readDesignation } from './safeguarding/application/designations.js';
+export {
   grantCase,
   listEligibleOfficers,
   listLeadCases,
+} from './safeguarding/application/lead-cases.js';
+export {
+  addCaseNote,
+  closeCase,
   listOfficerCases,
-  readDesignation,
   readOfficerCase,
-  readOwnReport,
-  readOwnReportAsApplicant,
-  readSafeguardingCaseAlert,
-  reportConcern,
-  reportConcernAsApplicant,
-} from './safeguarding/application/safeguarding.js';
+} from './safeguarding/application/officer-cases.js';
+export { readOwnReport } from './safeguarding/application/own-reports.js';
+export { reportConcern } from './safeguarding/application/report-concern.js';
+export type { SafeguardingCaseAlert } from './safeguarding/application/case-alerts.js';
+export type { ReportInput } from './safeguarding/application/own-reports.js';
 export type {
   CasePageRequest,
-  ReportInput,
   SafeguardingCaller,
-  SafeguardingCaseAlert,
   SafeguardingOutcomeOf,
   SafeguardingWrite,
-} from './safeguarding/application/safeguarding.js';
+} from './safeguarding/application/safeguarding-access.js';
 export {
   addMyTicketMessage,
-  addStaffMessage,
+  listMyTickets,
+  readMyTicket,
+  withdrawMyTicket,
+} from './helpdesk/application/my-tickets.js';
+export { openApplicantTicket, openStaffTicket } from './helpdesk/application/open-ticket.js';
+export {
   assignTicket,
   closeTicket,
   handOverCase,
-  listMyTickets,
-  listStaffTickets,
-  openApplicantTicket,
-  openStaffTicket,
-  readMyTicket,
-  readStaffTicket,
   referTicket,
-  withdrawMyTicket,
-} from './helpdesk/application/helpdesk.js';
+} from './helpdesk/application/staff-steps.js';
+export {
+  addStaffMessage,
+  listStaffTickets,
+  readStaffTicket,
+} from './helpdesk/application/staff-tickets.js';
 export type {
   HelpdeskCaller,
   HelpdeskOutcomeOf,
@@ -52,7 +58,7 @@ export type {
   SelfHelpdeskWrite,
   StaffSeat,
   TicketPageRequest,
-} from './helpdesk/application/helpdesk.js';
+} from './helpdesk/application/helpdesk-access.js';
 // The franchise dashboard's ticket counts (Milestone 1 task 34).
 export { readTicketFigures } from './helpdesk/application/ticket-figures.js';
 export type { TicketFigures } from './helpdesk/application/ticket-figures.js';
