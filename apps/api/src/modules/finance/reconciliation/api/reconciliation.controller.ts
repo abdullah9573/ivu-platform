@@ -1,25 +1,11 @@
 import { Body, Controller, Get, Header, Inject, Param, Post, Query } from '@nestjs/common';
 import {
-  DecideAdjustmentRequestSchema,
-  ImportStatementRequestSchema,
-  ListReconciliationItemsQuerySchema,
-  ProviderStatementParamsSchema,
   ProviderStatementSchema,
-  ReconciliationAdjustmentParamsSchema,
   ReconciliationAdjustmentSchema,
   ReconciliationItemPageSchema,
-  ReconciliationRunParamsSchema,
   ReconciliationRunSchema,
-  ReconciliationTenantParamsSchema,
-  RequestAdjustmentRequestSchema,
-  DecideStatementVoidRequestSchema,
-  RequestStatementVoidRequestSchema,
-  StatementVoidParamsSchema,
   StatementVoidSchema,
-  ProviderAccountParamsSchema,
-  ReconciliationOpeningParamsSchema,
   ReconciliationOpeningSchema,
-  RequestOpeningRequestSchema,
   type ReconciliationOpening,
   type StatementVoid,
   type ProviderStatement,
@@ -27,7 +13,6 @@ import {
   type ReconciliationItemPage,
   type ReconciliationRun,
 } from '@ivu/contracts';
-import { createZodDto } from 'nestjs-zod';
 import {
   API_DATABASE,
   ApiRoute,
@@ -51,15 +36,15 @@ import { FINANCE_CLOCK } from '../../invoices/api/invoices.controller.js';
 import { financeCaller, financeWriteRequest } from '../../shared/application/finance-access.js';
 import { decideAdjustment, readAdjustment, requestAdjustment } from '../application/adjustments.js';
 import { closeRun, listItems, postRun, readRun, runReconciliation } from '../application/runs.js';
+import { decideOpening, requestOpening } from '../application/openings.js';
 import {
-  decideOpening,
   decideStatementVoid,
   importStatement,
-  requestOpening,
   readStatement,
   requestStatementVoid,
 } from '../application/statements.js';
 import type { StatementParser } from '../domain/statement-parser.js';
+import * as dto from './reconciliation.dtos.js';
 
 // Provider statement reconciliation routes of one book (Milestone 1 task 32;
 // FINF-05, CMS-FIN-03; SEC-02, TEN-01; threat model API-1, API-2, API-4).
@@ -78,41 +63,6 @@ export const RECONCILIATION_FILE_STORAGE = Symbol('RECONCILIATION_FILE_STORAGE')
 export const STATEMENT_PARSER = Symbol('STATEMENT_PARSER');
 /** Injection token of the sink of the out-of-balance alert. */
 export const RECONCILIATION_ALERT_SINK = Symbol('RECONCILIATION_ALERT_SINK');
-
-/** Path of the book's reconciliation routes. */
-export class ReconciliationTenantParamsDto extends createZodDto(ReconciliationTenantParamsSchema) {}
-/** Path of the routes on one statement. */
-export class ProviderStatementParamsDto extends createZodDto(ProviderStatementParamsSchema) {}
-/** Path of the routes on one run. */
-export class ReconciliationRunParamsDto extends createZodDto(ReconciliationRunParamsSchema) {}
-/** Path of the routes on one adjustment. */
-export class ReconciliationAdjustmentParamsDto extends createZodDto(
-  ReconciliationAdjustmentParamsSchema,
-) {}
-/** Body of POST .../provider-statements. */
-export class ImportStatementDto extends createZodDto(ImportStatementRequestSchema) {}
-/** Body of POST .../reconciliation-runs/{runId}/adjustments. */
-export class RequestAdjustmentDto extends createZodDto(RequestAdjustmentRequestSchema) {}
-/** Body of POST .../reconciliation-adjustments/{adjustmentId}/decision. */
-export class DecideAdjustmentDto extends createZodDto(DecideAdjustmentRequestSchema) {}
-/** Path of a provider account's routes. */
-export class ProviderAccountParamsDto extends createZodDto(ProviderAccountParamsSchema) {}
-/** Path of the routes on one opening cutoff. */
-export class ReconciliationOpeningParamsDto extends createZodDto(
-  ReconciliationOpeningParamsSchema,
-) {}
-/** Body of POST .../reconciliation-openings. */
-export class RequestOpeningDto extends createZodDto(RequestOpeningRequestSchema) {}
-/** Path of the routes on one statement void. */
-export class StatementVoidParamsDto extends createZodDto(StatementVoidParamsSchema) {}
-/** Body of POST .../provider-statements/{statementId}/voids. */
-export class RequestStatementVoidDto extends createZodDto(RequestStatementVoidRequestSchema) {}
-/** Body of POST .../statement-voids/{voidId}/decision. */
-export class DecideStatementVoidDto extends createZodDto(DecideStatementVoidRequestSchema) {}
-/** Query of GET .../reconciliation-items. */
-export class ListReconciliationItemsQueryDto extends createZodDto(
-  ListReconciliationItemsQuerySchema,
-) {}
 
 const BOOK = { type: 'tenant', from: 'param', name: 'tenantId' } as const;
 /** A few short fields (API-4). */
@@ -141,8 +91,8 @@ export class ReconciliationController {
     errors: [403, 404, 409, 413, 422, 503],
   })
   async importStatement(
-    @Param() params: ReconciliationTenantParamsDto,
-    @Body() body: ImportStatementDto,
+    @Param() params: dto.ReconciliationTenantParamsDto,
+    @Body() body: dto.ImportStatementDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -169,16 +119,12 @@ export class ReconciliationController {
     errors: [403, 404, 503],
   })
   async readStatement(
-    @Param() params: ProviderStatementParamsDto,
+    @Param() params: dto.ProviderStatementParamsDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
   ): Promise<ProviderStatement> {
-    return readStatement(
-      this.api.reader,
-      financeCaller(principal, authorization),
-      params.tenantId,
-      params.statementId,
-    );
+    const caller = financeCaller(principal, authorization);
+    return readStatement(this.api.reader, caller, params.tenantId, params.statementId);
   }
 
   @Post('provider-accounts/:providerAccountId/reconciliation-openings')
@@ -194,8 +140,8 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async requestOpening(
-    @Param() params: ProviderAccountParamsDto,
-    @Body() body: RequestOpeningDto,
+    @Param() params: dto.ProviderAccountParamsDto,
+    @Body() body: dto.RequestOpeningDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -224,8 +170,8 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async decideOpening(
-    @Param() params: ReconciliationOpeningParamsDto,
-    @Body() body: DecideStatementVoidDto,
+    @Param() params: dto.ReconciliationOpeningParamsDto,
+    @Body() body: dto.DecideStatementVoidDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -248,8 +194,8 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async requestVoid(
-    @Param() params: ProviderStatementParamsDto,
-    @Body() body: RequestStatementVoidDto,
+    @Param() params: dto.ProviderStatementParamsDto,
+    @Body() body: dto.RequestStatementVoidDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -278,8 +224,8 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async decideVoid(
-    @Param() params: StatementVoidParamsDto,
-    @Body() body: DecideStatementVoidDto,
+    @Param() params: dto.StatementVoidParamsDto,
+    @Body() body: dto.DecideStatementVoidDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -302,7 +248,7 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async run(
-    @Param() params: ProviderStatementParamsDto,
+    @Param() params: dto.ProviderStatementParamsDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -322,16 +268,12 @@ export class ReconciliationController {
     errors: [403, 404, 503],
   })
   async readRun(
-    @Param() params: ReconciliationRunParamsDto,
+    @Param() params: dto.ReconciliationRunParamsDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
   ): Promise<ReconciliationRun> {
-    return readRun(
-      this.api.reader,
-      financeCaller(principal, authorization),
-      params.tenantId,
-      params.runId,
-    );
+    const caller = financeCaller(principal, authorization);
+    return readRun(this.api.reader, caller, params.tenantId, params.runId);
   }
 
   @Post('reconciliation-runs/:runId/post')
@@ -348,7 +290,7 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async post(
-    @Param() params: ReconciliationRunParamsDto,
+    @Param() params: dto.ReconciliationRunParamsDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -372,7 +314,7 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async close(
-    @Param() params: ReconciliationRunParamsDto,
+    @Param() params: dto.ReconciliationRunParamsDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -392,17 +334,13 @@ export class ReconciliationController {
     errors: [403, 404, 503],
   })
   async items(
-    @Param() params: ReconciliationTenantParamsDto,
-    @Query() query: ListReconciliationItemsQueryDto,
+    @Param() params: dto.ReconciliationTenantParamsDto,
+    @Query() query: dto.ListReconciliationItemsQueryDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
   ): Promise<ReconciliationItemPage> {
-    return listItems(
-      this.api.reader,
-      financeCaller(principal, authorization),
-      params.tenantId,
-      query,
-    );
+    const caller = financeCaller(principal, authorization);
+    return listItems(this.api.reader, caller, params.tenantId, query);
   }
 
   @Post('reconciliation-runs/:runId/adjustments')
@@ -418,8 +356,8 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async requestAdjustment(
-    @Param() params: ReconciliationRunParamsDto,
-    @Body() body: RequestAdjustmentDto,
+    @Param() params: dto.ReconciliationRunParamsDto,
+    @Body() body: dto.RequestAdjustmentDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
@@ -439,16 +377,12 @@ export class ReconciliationController {
     errors: [403, 404, 503],
   })
   async readAdjustment(
-    @Param() params: ReconciliationAdjustmentParamsDto,
+    @Param() params: dto.ReconciliationAdjustmentParamsDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
   ): Promise<ReconciliationAdjustment> {
-    return readAdjustment(
-      this.api.reader,
-      financeCaller(principal, authorization),
-      params.tenantId,
-      params.adjustmentId,
-    );
+    const caller = financeCaller(principal, authorization);
+    return readAdjustment(this.api.reader, caller, params.tenantId, params.adjustmentId);
   }
 
   @Post('reconciliation-adjustments/:adjustmentId/decision')
@@ -465,8 +399,8 @@ export class ReconciliationController {
     errors: [403, 404, 409, 422, 503],
   })
   async decide(
-    @Param() params: ReconciliationAdjustmentParamsDto,
-    @Body() body: DecideAdjustmentDto,
+    @Param() params: dto.ReconciliationAdjustmentParamsDto,
+    @Body() body: dto.DecideAdjustmentDto,
     @CurrentPrincipal() principal: Principal | undefined,
     @CurrentAuthorization() authorization: RequestAuthorization | undefined,
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,

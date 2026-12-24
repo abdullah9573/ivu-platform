@@ -24,7 +24,7 @@ import {
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
 import { RefundError } from '../domain/refund-error.js';
-import { refundProblem, refundRefusalsMapped, refundWrite } from './refunds.js';
+import { refundProblem, refundRefusalsMapped, refundWrite } from './refund-access.js';
 
 // The franchise refund rules (Milestone 1 task 54; REG-06, CMS-FIN-03;
 // milestone Decisions 36, 45; owner decision on PR #61, point (c)). The

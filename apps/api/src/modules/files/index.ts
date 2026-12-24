@@ -37,10 +37,14 @@ export {
   SELF_UPLOADS_PER_DAY,
   completeSelfUpload,
   createSelfUpload,
+} from './files/application/self-file-uploads.js';
+export {
   readFileFacts,
   // Checked bytes of an available file for its module (Milestone 1 task 32).
   FileContentError,
   readAvailableFileContent,
+} from './files/application/file-content.js';
+export {
   // Uploads of a module's own purpose through the module's routes (task 32).
   completeUpload,
   createUpload,
@@ -54,11 +58,13 @@ export {
 } from './files/application/reviewer-reads.js';
 export type { ReviewCase, ReviewCaseType } from './files/application/reviewer-reads.js';
 export type {
-  AvailableFileContent,
   CompletedUpload,
   CreatedUpload,
   FileCaller,
+} from './files/application/file-access.js';
+export type {
+  AvailableFileContent,
   FileContentRefusal,
   FileFacts,
-  SelfFileCaller,
-} from './files/application/file-uploads.js';
+} from './files/application/file-content.js';
+export type { SelfFileCaller } from './files/application/self-file-uploads.js';
