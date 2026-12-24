@@ -5,12 +5,12 @@
 -- 1. The floor of a franchise's refund rules: a rule version never goes
 --    below the pilot default of Decisions 36 (everything before the term,
 --    pro rata up to 2,500 bp of the term). Added NOT VALID here and
---    validated in the post-deploy file 20270101000110.
+--    validated in the post-deploy file 20270107000110.
 -- 2. The credit note of the unpaid rest: a withdrawal refund on a partly
 --    paid invoice also requests a credit note of what is still unpaid of the
 --    tuition the student no longer owes (finance.withdrawal_credit_lines()),
 --    linked to the refund by finance.credit_notes.refund_id (one note per
---    refund, the partial unique index of 20270101000105). The note is issued
+--    refund, the partial unique index of 20270107000105). The note is issued
 --    by a second person through the usual credit note decision, and only
 --    once its refund has succeeded (a note issued earlier would block the
 --    refund's own approval, task 54, and a refund may still fail), with the

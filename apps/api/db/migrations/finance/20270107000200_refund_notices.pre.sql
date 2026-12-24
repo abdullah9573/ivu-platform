@@ -11,7 +11,7 @@
 -- payment method or reason (D12), only that a refund to the original
 -- payment method is complete.
 --
--- Definers owned by the NOLOGIN fn_finance_notices (20270101000000):
+-- Definers owned by the NOLOGIN fn_finance_notices (20270107000000):
 -- - finance.queue_refund_notice(), the trigger, the only writer;
 -- - finance.pending_refund_notices() and finance.mark_refund_notice_published()
 --   for the worker (app_worker);

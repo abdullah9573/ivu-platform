@@ -62,7 +62,7 @@ const RENEWAL_TEMPLATE_MIGRATION = fileURLToPath(
 
 const REFUND_TEMPLATE_MIGRATION = fileURLToPath(
   new URL(
-    '../../../../../db/migrations/notifications/20270101000300_refund_templates.pre.sql',
+    '../../../../../db/migrations/notifications/20270107000300_refund_templates.pre.sql',
     import.meta.url,
   ),
 );

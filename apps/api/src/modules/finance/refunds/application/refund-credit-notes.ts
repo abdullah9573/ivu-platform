@@ -7,7 +7,7 @@ import {
 
 // The credit note of a withdrawal refund's unpaid rest (Milestone 2 task 6;
 // CMS-FIN-03, REG-06; decision log 2026-12-24, task 54 open question 1;
-// migration 20270101000100). A withdrawal on a partly paid invoice refunds
+// migration 20270107000100). A withdrawal on a partly paid invoice refunds
 // cash only; what is still unpaid of the tuition the student no longer owes
 // would stay open on the invoice. So the refund request also requests a
 // credit note of that rest (finance.withdrawal_credit_lines(), net per

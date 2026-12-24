@@ -11,7 +11,7 @@ import {
 
 // Telling the student that their refund is complete (Milestone 2 task 6;
 // CMS-FIN-03; decision log 2026-12-24, task 54 open question 2; migration
-// 20270101000200). A succeeded refund queues one notice on its book
+// 20270107000200). A succeeded refund queues one notice on its book
 // (finance.refund_notices, a trigger); the worker publishes it as a core
 // outbox event on that tenant in a core transaction (D9), and the
 // notification trigger sends one in-app notice with its email that names no
