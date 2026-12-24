@@ -4,8 +4,8 @@ import type { FgaTuple } from '../tuples/tuples.js';
 
 // The settings, questions, answers and errors of the OpenFGA clients
 // (Milestone 0 task 13; FGA-1, FGA-2, FGA-4, FGA-6), split from
-// openfga-clients.ts, which holds the only code that calls OpenFGA and
-// re-exports these.
+// openfga-clients.ts, which holds the only code that calls OpenFGA;
+// openfga-clients.ts and its callers import them from here.
 
 /**
  * One OpenFGA caller's OAuth 2.0 client credentials (Keycloak service
