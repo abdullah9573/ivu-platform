@@ -2468,6 +2468,31 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       },
     },
   },
+  // Offer condition waivers (Milestone 1 task 27b; kind H child of
+  // applications): staff read them as the application is, the applicant
+  // never; written only by the waiver definers (fn_admissions_offers).
+  {
+    table: 'admissions.condition_waiver_decisions',
+    kind: 'H',
+    scopeColumns: ['application_id'],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [ADMISSIONS_OFFERS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      [ADMISSIONS_OFFERS_OWNER]: columns('INSERT', [
+        'condition_id',
+        'application_id',
+        'sequence_no',
+        'step',
+        'reason_code',
+        'decided_by',
+        'acting_tenant_id',
+        'program_authorization_id',
+      ]),
+    },
+  },
   {
     table: 'admissions.decision_appeals',
     kind: 'H',
@@ -4612,6 +4637,18 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.pending_applicant_notices(integer)': ['app_worker'],
   'admissions.mark_applicant_notice_published(uuid)': ['app_worker'],
   'admissions.applicant_notice(uuid)': ['app_worker'],
+  // Offer condition waivers (Milestone 1 task 27b): core answers the
+  // caller's waiver permission to the offer owner only; the guards are
+  // trigger functions; the owner-only helpers run as that owner; the API
+  // calls the steps.
+  'core.caller_holds_waiver_permission(uuid, text)': [ADMISSIONS_OFFERS_OWNER],
+  'admissions.guard_condition_waiver_decision()': [],
+  'admissions.guard_condition_waiver_method()': [],
+  'admissions.guard_appeal_waiver_independence()': [],
+  'admissions.waiver_application(uuid)': [],
+  'admissions.assert_waivable(uuid)': [],
+  'admissions.request_condition_waiver(uuid, text)': ['app_api'],
+  'admissions.decide_condition_waiver(uuid, boolean, text, uuid)': ['app_api'],
   // Equivalence and transfer credit (Milestone 1 task 56): core answers the
   // caller's equivalence permission to the equivalence owner only; the
   // guards and the routing trigger are trigger functions; the owner-only

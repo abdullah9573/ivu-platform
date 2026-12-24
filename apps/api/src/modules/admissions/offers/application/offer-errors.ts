@@ -9,7 +9,8 @@ import { databaseRefusal } from '../../leads/application/lead-errors.js';
 
 // Database refusals of the offer, waitlist and appeal paths turned into
 // fixed problems (threat model API-8: a database message never reaches the
-// client). Milestone 1 task 27; migrations 20261224200200 and 20261224200300.
+// client). Milestone 1 task 27; migrations 20261224200200 and 20261224200300;
+// condition waivers task 27b, migration 20261230200100.
 
 /** Database refusal prefixes with their status and API code. */
 const REFUSALS: Readonly<
@@ -18,6 +19,7 @@ const REFUSALS: Readonly<
   'admissions.application_not_found': { status: 404, code: 'not_found' },
   'admissions.offer_not_found': { status: 404, code: 'not_found' },
   'admissions.appeal_not_found': { status: 404, code: 'not_found' },
+  'admissions.waiver_not_found': { status: 404, code: 'not_found' },
   // The route's permission guard refuses first; this is the database's wall.
   'admissions.permission_denied': { status: 403, code: 'admissions.permission_denied' },
   'admissions.offer_self_decision': { status: 403, code: 'admissions.offer_self_decision' },
@@ -31,7 +33,20 @@ const REFUSALS: Readonly<
     status: 403,
     code: 'admissions.appeal_second_officer_required',
   },
+  // Two different HQ people decide a waiver, never its requester (owner
+  // decision 2026-12-24, task 27b).
+  'admissions.waiver_self_decision': { status: 403, code: 'admissions.waiver_self_decision' },
+  'admissions.waiver_second_approver_required': {
+    status: 403,
+    code: 'admissions.waiver_second_approver_required',
+  },
   'admissions.application_not_open': { status: 409, code: 'admissions.application_not_open' },
+  'admissions.waiver_not_open': { status: 409, code: 'admissions.waiver_not_open' },
+  'admissions.waiver_exists': { status: 409, code: 'admissions.waiver_exists' },
+  // HQ is deciding a waiver of the condition: the counsellor waits for it.
+  'admissions.waiver_open': { status: 409, code: 'admissions.waiver_open' },
+  'admissions.waiver_decided': { status: 409, code: 'admissions.waiver_decided' },
+  'admissions.waiver_step_invalid': { status: 409, code: 'admissions.waiver_step_invalid' },
   // Only reachable through a code bug: the API runs the gate first.
   'admissions.gate_required': { status: 409, code: 'admissions.gate_required' },
   'admissions.application_status_invalid': {
@@ -66,6 +81,8 @@ const REFUSALS: Readonly<
   'admissions.offer_invalid': { status: 422, code: 'admissions.offer_invalid' },
   'admissions.condition_invalid': { status: 422, code: 'admissions.condition_invalid' },
   'admissions.appeal_invalid': { status: 422, code: 'admissions.appeal_invalid' },
+  'admissions.waiver_invalid': { status: 422, code: 'admissions.waiver_invalid' },
+  'admissions.waiver_reason_invalid': { status: 422, code: 'admissions.waiver_reason_invalid' },
 };
 
 /** A fixed problem for a refusal of the offer paths; anything else is returned unchanged. */
@@ -85,7 +102,10 @@ export function offerProblem(error: unknown): unknown {
     if (refusal.constraint === 'decision_appeals_once') {
       return new ConflictException({ code: 'admissions.appeal_exists' });
     }
-    if (refusal.constraint === 'eligibility_decisions_sequence_unique') {
+    if (
+      refusal.constraint === 'eligibility_decisions_sequence_unique' ||
+      refusal.constraint === 'condition_waiver_decisions_sequence_unique'
+    ) {
       return new ConflictException({ code: 'admissions.retry' });
     }
   }

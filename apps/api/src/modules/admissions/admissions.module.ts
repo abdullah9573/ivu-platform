@@ -33,6 +33,7 @@ import { LeadsController } from './leads/api/leads.controller.js';
 import {
   ApplicantOffersController,
   HqAppealsController,
+  HqConditionWaiversController,
   TenantOffersController,
 } from './offers/api/offers.controller.js';
 
@@ -85,6 +86,7 @@ export class AdmissionsModule {
         TenantOffersController,
         ApplicantOffersController,
         HqAppealsController,
+        HqConditionWaiversController,
         TenantCreditTransfersController,
         HqCreditTransfersController,
       ],

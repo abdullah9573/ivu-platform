@@ -361,7 +361,8 @@ export const PUBLIC_CATALOG_LISTING_LOCK_CLASS = 73_868_532;
  * id); two applications sharing a hash only wait for each other, which is
  * harmless. Since Milestone 1 task 27 the offer, waitlist and appeal
  * definers take it too (admissions.offers_application()), so an offer never
- * races an eligibility or identity step of the same application.
+ * races an eligibility or identity step of the same application; since task
+ * 27b the condition waiver definers and their chain guard as well.
  */
 export const APPLICATION_ELIGIBILITY_LOCK_CLASS = 73_868_533;
 

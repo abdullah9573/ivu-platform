@@ -119,14 +119,17 @@ export type {
 export {
   decideAppeal,
   decideApplication,
+  decideConditionWaiver,
   decideOfferCondition,
   expireOffers,
   fileAppeal,
   issueOffer,
+  listConditionWaivers,
   listDecisionAppeals,
   readHqOffers,
   readOwnOffers,
   readTenantOffers,
+  requestConditionWaiver,
   respondToOffer,
   withdrawOffer,
 } from './offers/application/offers.js';

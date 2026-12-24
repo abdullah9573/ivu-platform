@@ -4,6 +4,7 @@ import type {
   OfferStaffAction,
   OfferStatus,
 } from '@ivu/contracts';
+import { mayDecideWaiver, type WaiverFacts } from './waiver-rules.js';
 
 // The rules of the offers views (Milestone 1 task 27; SRS CMS-ADM-04; Q-16,
 // Decisions 17, 50). The database holds the walls: every step is a definer
@@ -59,7 +60,9 @@ export type OfferStaffViewer = 'counsellor' | 'hq_officer';
  * or decides a pending condition of a live one; nobody acts on their own
  * application. The HQ officer decides an open appeal only when they took no
  * earlier decision on the application (`independent`, Decisions 50) and did
- * not give its first approval.
+ * not give its first approval. The counsellor requests a waiver of a pending
+ * condition that has none yet (`waivableConditions`); the HQ officer decides
+ * an open waiver they neither requested nor first approved (task 27b).
  */
 export function allowedStaffActions(input: {
   readonly viewer: OfferStaffViewer;
@@ -70,15 +73,25 @@ export function allowedStaffActions(input: {
   readonly offers: readonly OfferFacts[];
   readonly appeals: readonly AppealFacts[];
   readonly independent: boolean;
+  readonly waivers: readonly WaiverFacts[];
+  /** Pending conditions of live offers without a waiver yet. */
+  readonly waivableConditions: number;
 }): OfferStaffAction[] {
   if (input.viewerId === input.applicantId) return [];
   if (input.viewer === 'hq_officer') {
-    return input.independent &&
+    const hqActions: OfferStaffAction[] = [];
+    if (
+      input.independent &&
       input.appeals.some(
         (appeal) => isOpenAppeal(appeal) && appeal.firstUpheldBy !== input.viewerId,
       )
-      ? ['decide_appeal']
-      : [];
+    ) {
+      hqActions.push('decide_appeal');
+    }
+    if (input.waivers.some((waiver) => mayDecideWaiver(waiver, input.viewerId))) {
+      hqActions.push('decide_condition_waiver');
+    }
+    return hqActions;
   }
   const actions: OfferStaffAction[] = [];
   const live = hasLiveOffer(input.offers);
@@ -102,6 +115,7 @@ export function allowedStaffActions(input: {
   if (live && input.offers.some((offer) => offer.pendingConditions > 0 && isLive(offer))) {
     actions.push('decide_condition');
   }
+  if (live && input.waivableConditions > 0) actions.push('request_condition_waiver');
   return actions;
 }
 

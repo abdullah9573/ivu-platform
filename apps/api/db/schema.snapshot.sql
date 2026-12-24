@@ -637,6 +637,44 @@ ALTER FUNCTION admissions.assert_open_for_eligibility(p_app admissions.applicati
 COMMENT ON FUNCTION admissions.assert_open_for_eligibility(p_app admissions.applications) IS 'Eligibility steps only on submitted, under-review or waitlisted applications (task 26); owner only.';
 
 --
+-- Name: assert_waivable(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
+--
+
+CREATE FUNCTION admissions.assert_waivable(p_condition_id uuid) RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_condition_status text;
+  v_offer_status text;
+  v_expires_at timestamptz;
+BEGIN
+  SELECT c.status, o.status, o.expires_at INTO v_condition_status, v_offer_status, v_expires_at
+    FROM admissions.offer_conditions c
+    JOIN admissions.offers o ON o.id = c.offer_id
+   WHERE c.id = p_condition_id;
+  IF v_condition_status IS DISTINCT FROM 'pending'
+     OR v_offer_status IS NULL OR v_offer_status NOT IN ('issued', 'accepted') THEN
+    RAISE EXCEPTION 'admissions.waiver_not_open: only a pending condition of a live offer is waived'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The statement clock, as respond_to_offer() reads it (task 27).
+  IF v_offer_status = 'issued' AND v_expires_at <= pg_catalog.clock_timestamp() THEN
+    RAISE EXCEPTION 'admissions.offer_expired: the response window has passed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION admissions.assert_waivable(p_condition_id uuid) OWNER TO fn_admissions_offers;
+
+--
+-- Name: FUNCTION assert_waivable(p_condition_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
+--
+
+COMMENT ON FUNCTION admissions.assert_waivable(p_condition_id uuid) IS 'A pending condition of an issued (unexpired) or accepted offer (task 27b); owner only.';
+
+--
 -- Name: check_catalog_entry_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -1441,6 +1479,97 @@ ALTER FUNCTION admissions.decide_application(p_application_id uuid, p_to_status 
 --
 
 COMMENT ON FUNCTION admissions.decide_application(p_application_id uuid, p_to_status text, p_reason_code text) IS 'The counsellor starts the review, waitlists or rejects an application with a reason code (CMS-ADM-04; task 27).';
+
+--
+-- Name: decide_condition_waiver(uuid, boolean, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
+--
+
+CREATE FUNCTION admissions.decide_condition_waiver(p_waiver_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_condition uuid;
+  v_app admissions.applications%ROWTYPE;
+  v_last text;
+  v_step text;
+  v_id uuid;
+BEGIN
+  SELECT d.condition_id INTO v_condition FROM admissions.condition_waiver_decisions d
+   WHERE d.id = p_waiver_id AND d.step = 'requested';
+  IF v_condition IS NULL THEN
+    RAISE EXCEPTION 'admissions.waiver_not_found: no such waiver' USING ERRCODE = 'P0002';
+  END IF;
+  v_app := admissions.waiver_application(v_condition);
+  IF v_me IS NULL OR NOT (app.hq_tenant_id() = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'admissions.waiver_not_found: HQ is not in the caller''s scope'
+      USING ERRCODE = 'P0002';
+  END IF;
+  IF NOT core.caller_holds_waiver_permission(app.hq_tenant_id(),
+                                             'admissions.eligibility_exception.decide') THEN
+    RAISE EXCEPTION 'admissions.permission_denied: an HQ admissions officer decides waivers'
+      USING ERRCODE = '42501';
+  END IF;
+  IF v_app.person_id = v_me THEN
+    RAISE EXCEPTION 'admissions.offer_self_decision: never on one''s own application'
+      USING ERRCODE = '42501';
+  END IF;
+  IF p_approve IS NULL OR p_reason_code IS NULL
+     OR (p_approve AND p_reason_code NOT IN ('equivalent_evidence_accepted',
+                                             'condition_not_required',
+                                             'exceptional_circumstances_accepted'))
+     OR (NOT p_approve AND p_reason_code NOT IN ('condition_required',
+                                                 'insufficient_evidence')) THEN
+    RAISE EXCEPTION 'admissions.waiver_reason_invalid: not a waiver decision reason'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The application lock (key 33) serialises the steps of one waiver.
+  SELECT d.step INTO v_last FROM admissions.condition_waiver_decisions d
+   WHERE d.condition_id = v_condition ORDER BY d.sequence_no DESC LIMIT 1;
+  IF v_last NOT IN ('requested', 'first_approval') THEN
+    RAISE EXCEPTION 'admissions.waiver_decided: the waiver has been decided'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM admissions.assert_waivable(v_condition);
+  v_step := CASE
+    WHEN NOT p_approve THEN 'refused'
+    WHEN v_last = 'first_approval' THEN 'approved'
+    ELSE 'first_approval' END;
+  IF v_step = 'approved' AND p_program_authorization_id IS NULL THEN
+    RAISE EXCEPTION 'admissions.gate_required: an approved waiver keeps the gate''s authorization'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO admissions.condition_waiver_decisions (condition_id, application_id, sequence_no,
+                                                     step, reason_code, decided_by,
+                                                     acting_tenant_id, program_authorization_id)
+  VALUES (v_condition, v_app.id, 2, v_step, p_reason_code, v_me, app.hq_tenant_id(),
+          CASE WHEN v_step = 'approved' THEN p_program_authorization_id END)
+  RETURNING id INTO v_id;
+  IF v_step = 'approved' THEN
+    -- The waived condition counts as met (task 28 waits only for conditions
+    -- that are not met); the method keeps that it was waived.
+    UPDATE admissions.offer_conditions c
+       SET status = 'met', method = 'waiver', document_id = NULL, decided_by = v_me,
+           decided_at = pg_catalog.now()
+     WHERE c.id = v_condition AND c.status = 'pending';
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'admissions.waiver_not_open: only a pending condition of a live offer is waived'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    PERFORM admissions.queue_applicant_notice(v_app, 'condition_decided', v_condition);
+  END IF;
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION admissions.decide_condition_waiver(p_waiver_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid) OWNER TO fn_admissions_offers;
+
+--
+-- Name: FUNCTION decide_condition_waiver(p_waiver_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
+--
+
+COMMENT ON FUNCTION admissions.decide_condition_waiver(p_waiver_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid) IS 'An HQ admissions officer approves (first, then a second officer completes with the gate''s authorization) or refuses a condition waiver, never the requester or the applicant (CMS-ADM-04, Decisions 55; task 27b).';
 
 --
 -- Name: decide_credit_transfer(uuid, boolean, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
@@ -2525,6 +2654,48 @@ ALTER FUNCTION admissions.guard_appeal_equivalence_independence() OWNER TO fn_ad
 COMMENT ON FUNCTION admissions.guard_appeal_equivalence_independence() IS 'No requester or approver of the application''s equivalence requests decides its appeal (Decisions 50; task 56).';
 
 --
+-- Name: guard_appeal_waiver_independence(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_appeal_waiver_independence() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_deciders uuid[] := ARRAY[]::uuid[];
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.first_upheld_by IS DISTINCT FROM OLD.first_upheld_by THEN
+    v_deciders := v_deciders || NEW.first_upheld_by;
+  END IF;
+  IF NEW.decided_by IS DISTINCT FROM OLD.decided_by THEN
+    v_deciders := v_deciders || NEW.decided_by;
+  END IF;
+  IF pg_catalog.cardinality(pg_catalog.array_remove(v_deciders, NULL)) = 0 THEN
+    RETURN NEW;
+  END IF;
+  IF EXISTS (SELECT 1 FROM admissions.condition_waiver_decisions d
+              WHERE d.application_id = NEW.application_id
+                AND d.decided_by = ANY (v_deciders)) THEN
+    RAISE EXCEPTION 'admissions.appeal_independence_required: a person with no part in the application''s condition waivers decides the appeal'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_appeal_waiver_independence() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_appeal_waiver_independence(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_appeal_waiver_independence() IS 'No one who took a condition waiver step of the application decides its appeal (Decisions 50; task 27b).';
+
+--
 -- Name: guard_application_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -2795,6 +2966,145 @@ ALTER FUNCTION admissions.guard_application_reassignment_hold() OWNER TO app_mig
 --
 
 COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS 'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08).';
+
+--
+-- Name: guard_condition_waiver_decision(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_condition_waiver_decision() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_last admissions.condition_waiver_decisions%ROWTYPE;
+  v_requester uuid;
+  v_condition_status text;
+  v_offer_status text;
+  v_offer_application uuid;
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF v_me IS NULL OR NEW.decided_by IS DISTINCT FROM v_me THEN
+    RAISE EXCEPTION 'admissions.permission_denied: a waiver step is the signed-in caller''s'
+      USING ERRCODE = '42501';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868533, pg_catalog.hashtext(NEW.application_id::text));
+  SELECT c.status, o.status, o.application_id
+    INTO v_condition_status, v_offer_status, v_offer_application
+    FROM admissions.offer_conditions c
+    JOIN admissions.offers o ON o.id = c.offer_id
+   WHERE c.id = NEW.condition_id;
+  IF v_offer_application IS DISTINCT FROM NEW.application_id THEN
+    RAISE EXCEPTION 'admissions.waiver_invalid: the condition belongs to another application'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_condition_status IS DISTINCT FROM 'pending'
+     OR v_offer_status NOT IN ('issued', 'accepted') THEN
+    RAISE EXCEPTION 'admissions.waiver_not_open: only a pending condition of a live offer is waived'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT d.* INTO v_last
+    FROM admissions.condition_waiver_decisions d
+   WHERE d.condition_id = NEW.condition_id
+   ORDER BY d.sequence_no DESC
+   LIMIT 1;
+  IF NOT FOUND THEN
+    IF NEW.step <> 'requested' THEN
+      RAISE EXCEPTION 'admissions.waiver_step_invalid: a waiver is requested first'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.sequence_no := 1;
+    NEW.follows_step_id := NULL;
+  ELSIF v_last.step = 'requested' THEN
+    IF NEW.step NOT IN ('first_approval', 'refused') THEN
+      RAISE EXCEPTION 'admissions.waiver_step_invalid: a request is approved first or refused'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_last.decided_by = v_me THEN
+      RAISE EXCEPTION 'admissions.waiver_self_decision: the requester never decides the waiver'
+        USING ERRCODE = '42501';
+    END IF;
+    NEW.sequence_no := 2;
+    NEW.follows_step_id := v_last.id;
+  ELSIF v_last.step = 'first_approval' THEN
+    IF NEW.step NOT IN ('approved', 'refused') THEN
+      RAISE EXCEPTION 'admissions.waiver_step_invalid: a first approval is completed or refused'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_last.decided_by = v_me THEN
+      RAISE EXCEPTION 'admissions.waiver_second_approver_required: a second, different officer completes the waiver'
+        USING ERRCODE = '42501';
+    END IF;
+    SELECT d.decided_by INTO v_requester
+      FROM admissions.condition_waiver_decisions d
+     WHERE d.id = v_last.follows_step_id;
+    IF v_requester IS NOT DISTINCT FROM v_me THEN
+      RAISE EXCEPTION 'admissions.waiver_self_decision: the requester never decides the waiver'
+        USING ERRCODE = '42501';
+    END IF;
+    NEW.sequence_no := 3;
+    NEW.follows_step_id := v_last.id;
+  ELSE
+    RAISE EXCEPTION 'admissions.waiver_decided: the waiver has been decided'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.created_at := pg_catalog.clock_timestamp();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_condition_waiver_decision() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_condition_waiver_decision(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_condition_waiver_decision() IS 'Condition waiver guard: requested, then a first approval by another person, then the approval by a third, or a refusal; on a pending condition of a live offer (task 27b).';
+
+--
+-- Name: guard_condition_waiver_method(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_condition_waiver_method() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF NEW.method IS NOT DISTINCT FROM 'waiver'
+     AND OLD.method IS DISTINCT FROM 'waiver'
+     AND (NEW.status <> 'met'
+          OR NOT EXISTS (SELECT 1 FROM admissions.condition_waiver_decisions d
+                          WHERE d.condition_id = NEW.id AND d.step = 'approved'
+                            AND d.decided_by = NEW.decided_by)) THEN
+    RAISE EXCEPTION 'admissions.waiver_not_open: a condition is waived only by an approved waiver'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NEW.status = 'failed' AND OLD.status = 'pending'
+     AND EXISTS (SELECT 1 FROM admissions.condition_waiver_decisions d
+                  WHERE d.condition_id = NEW.id AND d.step = 'requested')
+     AND NOT EXISTS (SELECT 1 FROM admissions.condition_waiver_decisions d
+                      WHERE d.condition_id = NEW.id AND d.step IN ('approved', 'refused')) THEN
+    RAISE EXCEPTION 'admissions.waiver_open: HQ is deciding a waiver of this condition'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_condition_waiver_method() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_condition_waiver_method(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_condition_waiver_method() IS 'Offer condition guard: the waiver method only with an approved waiver of the condition by the same person; no failed finding while a waiver is open (task 27b).';
 
 --
 -- Name: guard_credit_transfer_decision(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -4645,6 +4955,51 @@ ALTER FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_ent
 COMMENT ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) IS 'Public catalog read model: makes one entry''s listing match the published entry, under advisory key 32 (task 22c).';
 
 --
+-- Name: request_condition_waiver(uuid, text); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
+--
+
+CREATE FUNCTION admissions.request_condition_waiver(p_condition_id uuid, p_reason_code text) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_app admissions.applications%ROWTYPE;
+  v_id uuid;
+BEGIN
+  v_app := admissions.waiver_application(p_condition_id);
+  PERFORM admissions.assert_offer_counsellor(v_app);
+  PERFORM admissions.assert_waivable(p_condition_id);
+  IF p_reason_code IS NULL OR p_reason_code NOT IN (
+       'equivalent_evidence_held', 'condition_not_applicable', 'issued_in_error',
+       'exceptional_circumstances') THEN
+    RAISE EXCEPTION 'admissions.waiver_reason_invalid: not a waiver request reason'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM admissions.condition_waiver_decisions d
+              WHERE d.condition_id = p_condition_id) THEN
+    RAISE EXCEPTION 'admissions.waiver_exists: this condition has a waiver already'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The guard keeps the chain and sets its place.
+  INSERT INTO admissions.condition_waiver_decisions (condition_id, application_id, sequence_no,
+                                                     step, reason_code, decided_by,
+                                                     acting_tenant_id)
+  VALUES (p_condition_id, v_app.id, 1, 'requested', p_reason_code, app.person_id(),
+          v_app.handling_tenant_id)
+  RETURNING id INTO v_id;
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION admissions.request_condition_waiver(p_condition_id uuid, p_reason_code text) OWNER TO fn_admissions_offers;
+
+--
+-- Name: FUNCTION request_condition_waiver(p_condition_id uuid, p_reason_code text); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
+--
+
+COMMENT ON FUNCTION admissions.request_condition_waiver(p_condition_id uuid, p_reason_code text) IS 'The counsellor of the handling tenant requests an HQ waiver of a pending offer condition with a reason code (CMS-ADM-04, Decisions 55; task 27b).';
+
+--
 -- Name: request_credit_transfer(uuid, text, uuid, text, text, text, integer, text, text, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
 --
 
@@ -5286,6 +5641,33 @@ ALTER FUNCTION admissions.sync_public_catalog_listing() OWNER TO fn_admissions_l
 --
 
 COMMENT ON FUNCTION admissions.sync_public_catalog_listing() IS 'AFTER trigger: keeps the public catalog read model in step with a published or withdrawn entry, in the same transaction (task 22c).';
+
+--
+-- Name: waiver_application(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
+--
+
+CREATE FUNCTION admissions.waiver_application(p_condition_id uuid) RETURNS admissions.applications
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_offer uuid;
+BEGIN
+  SELECT c.offer_id INTO v_offer FROM admissions.offer_conditions c WHERE c.id = p_condition_id;
+  IF v_offer IS NULL THEN
+    RAISE EXCEPTION 'admissions.offer_not_found: no such condition' USING ERRCODE = 'P0002';
+  END IF;
+  RETURN admissions.offers_application(admissions.offer_application_id(v_offer));
+END
+$$;
+
+ALTER FUNCTION admissions.waiver_application(p_condition_id uuid) OWNER TO fn_admissions_offers;
+
+--
+-- Name: FUNCTION waiver_application(p_condition_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
+--
+
+COMMENT ON FUNCTION admissions.waiver_application(p_condition_id uuid) IS 'The submitted application of a condition''s offer, under advisory key 33 (task 27b); owner only.';
 
 --
 -- Name: withdraw_offer(uuid, text); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
@@ -7998,6 +8380,23 @@ ALTER FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permissio
 --
 
 COMMENT ON FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the three helpdesk permissions on a tenant (Milestone 1 task 55).';
+
+--
+-- Name: caller_holds_waiver_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (p_permission_code = 'admissions.eligibility_exception.decide'::text) AND (app.person_id() IS NOT NULL) AND core.has_permission(app.person_id(), p_tenant_id, p_permission_code));
+
+ALTER FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds admissions.eligibility_exception.decide on the tenant, for offer condition waivers (Milestone 1 task 27b).';
 
 --
 -- Name: caller_may_set_lead_cap(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -30598,6 +30997,105 @@ COMMENT ON COLUMN admissions.catalog_entries.row_version IS 'class=internal';
 COMMENT ON COLUMN admissions.catalog_entries.updated_at IS 'class=internal';
 
 --
+-- Name: condition_waiver_decisions; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.condition_waiver_decisions (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    condition_id uuid NOT NULL,
+    application_id uuid NOT NULL,
+    sequence_no integer NOT NULL,
+    follows_step_id uuid,
+    step text NOT NULL,
+    reason_code text NOT NULL,
+    decided_by uuid NOT NULL,
+    acting_tenant_id uuid NOT NULL,
+    program_authorization_id uuid,
+    created_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT condition_waiver_decisions_authorized CHECK (((step = 'approved'::text) = (program_authorization_id IS NOT NULL))),
+    CONSTRAINT condition_waiver_decisions_chain CHECK ((((sequence_no = 1) = (follows_step_id IS NULL)) AND ((sequence_no = 1) = (step = 'requested'::text)) AND ((step <> 'approved'::text) OR (sequence_no = 3)))),
+    CONSTRAINT condition_waiver_decisions_reason_known CHECK ((((step = 'requested'::text) AND (reason_code = ANY (ARRAY['equivalent_evidence_held'::text, 'condition_not_applicable'::text, 'issued_in_error'::text, 'exceptional_circumstances'::text]))) OR ((step = ANY (ARRAY['first_approval'::text, 'approved'::text])) AND (reason_code = ANY (ARRAY['equivalent_evidence_accepted'::text, 'condition_not_required'::text, 'exceptional_circumstances_accepted'::text]))) OR ((step = 'refused'::text) AND (reason_code = ANY (ARRAY['condition_required'::text, 'insufficient_evidence'::text]))))),
+    CONSTRAINT condition_waiver_decisions_sequence_range CHECK (((sequence_no >= 1) AND (sequence_no <= 3))),
+    CONSTRAINT condition_waiver_decisions_step_known CHECK ((step = ANY (ARRAY['requested'::text, 'first_approval'::text, 'approved'::text, 'refused'::text])))
+);
+
+ALTER TABLE ONLY admissions.condition_waiver_decisions FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.condition_waiver_decisions OWNER TO app_migrator;
+
+--
+-- Name: TABLE condition_waiver_decisions; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.condition_waiver_decisions IS 'Append-only steps of offer condition waivers (CMS-ADM-04, Decisions 55; task 27b): requested by the counsellor, approved by two different HQ admissions officers; never AI.';
+
+--
+-- Name: COLUMN condition_waiver_decisions.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.id IS 'class=internal';
+
+--
+-- Name: COLUMN condition_waiver_decisions.condition_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.condition_id IS 'class=internal';
+
+--
+-- Name: COLUMN condition_waiver_decisions.application_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.application_id IS 'class=internal';
+
+--
+-- Name: COLUMN condition_waiver_decisions.sequence_no; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.sequence_no IS 'class=internal';
+
+--
+-- Name: COLUMN condition_waiver_decisions.follows_step_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.follows_step_id IS 'class=internal';
+
+--
+-- Name: COLUMN condition_waiver_decisions.step; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.step IS 'class=confidential';
+
+--
+-- Name: COLUMN condition_waiver_decisions.reason_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.reason_code IS 'class=confidential';
+
+--
+-- Name: COLUMN condition_waiver_decisions.decided_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN condition_waiver_decisions.acting_tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.acting_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN condition_waiver_decisions.program_authorization_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.program_authorization_id IS 'class=internal';
+
+--
+-- Name: COLUMN condition_waiver_decisions.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.condition_waiver_decisions.created_at IS 'class=internal';
+
+--
 -- Name: credit_transfer_decisions; Type: TABLE; Schema: admissions; Owner: app_migrator
 --
 
@@ -32133,7 +32631,7 @@ CREATE TABLE admissions.offer_conditions (
     CONSTRAINT offer_conditions_code_known CHECK ((code = ANY (ARRAY['final_transcript'::text, 'english_test_result'::text, 'qualification_completion'::text, 'original_documents'::text]))),
     CONSTRAINT offer_conditions_decided_set CHECK ((((status = 'pending'::text) = (decided_by IS NULL)) AND ((status = 'pending'::text) = (decided_at IS NULL)) AND ((status = 'pending'::text) = (method IS NULL)))),
     CONSTRAINT offer_conditions_document_method CHECK (((NOT (method IS DISTINCT FROM 'document'::text)) = (document_id IS NOT NULL))),
-    CONSTRAINT offer_conditions_method_known CHECK ((method = ANY (ARRAY['document'::text, 'video_call'::text, 'post'::text]))),
+    CONSTRAINT offer_conditions_method_known_v2 CHECK ((method = ANY (ARRAY['document'::text, 'video_call'::text, 'post'::text, 'waiver'::text]))),
     CONSTRAINT offer_conditions_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'met'::text, 'failed'::text])))
 );
 
@@ -45268,6 +45766,20 @@ ALTER TABLE ONLY admissions.catalog_entries
     ADD CONSTRAINT catalog_entries_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: condition_waiver_decisions condition_waiver_decisions_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.condition_waiver_decisions
+    ADD CONSTRAINT condition_waiver_decisions_pkey PRIMARY KEY (id);
+
+--
+-- Name: condition_waiver_decisions condition_waiver_decisions_sequence_unique; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.condition_waiver_decisions
+    ADD CONSTRAINT condition_waiver_decisions_sequence_unique UNIQUE (condition_id, sequence_no);
+
+--
 -- Name: credit_transfer_decisions credit_transfer_decisions_pkey; Type: CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -47598,6 +48110,24 @@ CREATE INDEX applications_person_idx ON admissions.applications USING btree (per
 CREATE UNIQUE INDEX catalog_entries_one_live ON admissions.catalog_entries USING btree (tenant_id, intake_id, country_code, delivery_mode) WHERE (status = ANY (ARRAY['draft'::text, 'published'::text]));
 
 --
+-- Name: condition_waiver_decisions_application_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX condition_waiver_decisions_application_idx ON admissions.condition_waiver_decisions USING btree (application_id, created_at);
+
+--
+-- Name: condition_waiver_decisions_follows_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX condition_waiver_decisions_follows_idx ON admissions.condition_waiver_decisions USING btree (follows_step_id) WHERE (follows_step_id IS NOT NULL);
+
+--
+-- Name: condition_waiver_decisions_requested_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
+--
+
+CREATE INDEX condition_waiver_decisions_requested_idx ON admissions.condition_waiver_decisions USING btree (id) WHERE (step = 'requested'::text);
+
+--
 -- Name: credit_transfer_decisions_follows_idx; Type: INDEX; Schema: admissions; Owner: app_migrator
 --
 
@@ -48882,6 +49412,12 @@ CREATE INDEX student_tenant_links_scope_idx ON sis.student_tenant_links USING bt
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.application_decisions FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: condition_waiver_decisions append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.condition_waiver_decisions FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: credit_transfer_decisions append_only_row; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -48946,6 +49482,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON admissions.status_hist
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.application_decisions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: condition_waiver_decisions append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON admissions.condition_waiver_decisions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: credit_transfer_decisions append_only_truncate; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -49096,6 +49638,24 @@ CREATE TRIGGER guard_flag BEFORE INSERT OR UPDATE ON admissions.duplicate_person
 --
 
 CREATE TRIGGER guard_independence BEFORE INSERT ON admissions.credit_transfer_decisions FOR EACH ROW EXECUTE FUNCTION admissions.guard_transfer_exception_independence();
+
+--
+-- Name: condition_waiver_decisions guard_insert; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON admissions.condition_waiver_decisions FOR EACH ROW EXECUTE FUNCTION admissions.guard_condition_waiver_decision();
+
+--
+-- Name: offer_conditions guard_waiver; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_waiver BEFORE UPDATE ON admissions.offer_conditions FOR EACH ROW EXECUTE FUNCTION admissions.guard_condition_waiver_method();
+
+--
+-- Name: decision_appeals guard_waiver_independence; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_waiver_independence BEFORE UPDATE ON admissions.decision_appeals FOR EACH ROW EXECUTE FUNCTION admissions.guard_appeal_waiver_independence();
 
 --
 -- Name: catalog_entries keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -51723,6 +52283,27 @@ ALTER TABLE ONLY admissions.application_documents
     ADD CONSTRAINT application_documents_application_id_fkey FOREIGN KEY (application_id) REFERENCES admissions.applications(id);
 
 --
+-- Name: condition_waiver_decisions condition_waiver_decisions_application_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.condition_waiver_decisions
+    ADD CONSTRAINT condition_waiver_decisions_application_id_fkey FOREIGN KEY (application_id) REFERENCES admissions.applications(id);
+
+--
+-- Name: condition_waiver_decisions condition_waiver_decisions_condition_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.condition_waiver_decisions
+    ADD CONSTRAINT condition_waiver_decisions_condition_id_fkey FOREIGN KEY (condition_id) REFERENCES admissions.offer_conditions(id);
+
+--
+-- Name: condition_waiver_decisions condition_waiver_decisions_follows_step_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE ONLY admissions.condition_waiver_decisions
+    ADD CONSTRAINT condition_waiver_decisions_follows_step_id_fkey FOREIGN KEY (follows_step_id) REFERENCES admissions.condition_waiver_decisions(id);
+
+--
 -- Name: credit_transfer_decisions credit_transfer_decisions_follows_decision_id_fkey; Type: FK CONSTRAINT; Schema: admissions; Owner: app_migrator
 --
 
@@ -53293,6 +53874,12 @@ CREATE POLICY catalog_entries_update ON admissions.catalog_entries FOR UPDATE TO
 CREATE POLICY catalog_history_insert ON admissions.status_history FOR INSERT TO fn_admissions_history WITH CHECK (((entity_type = 'admissions.catalog_entry'::text) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: condition_waiver_decisions; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
+--
+
+ALTER TABLE admissions.condition_waiver_decisions ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: credit_transfer_decisions; Type: ROW SECURITY; Schema: admissions; Owner: app_migrator
 --
 
@@ -53577,6 +54164,13 @@ CREATE POLICY hq_select ON admissions.application_documents FOR SELECT TO app_ap
 CREATE POLICY hq_select ON admissions.applications FOR SELECT TO app_api_hq USING ((( SELECT app.scope_all() AS scope_all) AND (submitted_at IS NOT NULL)));
 
 --
+-- Name: condition_waiver_decisions hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON admissions.condition_waiver_decisions FOR SELECT TO app_api_hq USING ((( SELECT app.scope_all() AS scope_all) AND (application_id IN ( SELECT a.id
+   FROM admissions.applications a))));
+
+--
 -- Name: credit_transfer_decisions hq_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -53808,6 +54402,12 @@ CREATE POLICY offers_insert ON admissions.applicant_notices FOR INSERT TO fn_adm
 CREATE POLICY offers_insert ON admissions.application_decisions FOR INSERT TO fn_admissions_offers WITH CHECK ((decided_by = ( SELECT app.person_id() AS person_id)));
 
 --
+-- Name: condition_waiver_decisions offers_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY offers_insert ON admissions.condition_waiver_decisions FOR INSERT TO fn_admissions_offers WITH CHECK ((decided_by = ( SELECT app.person_id() AS person_id)));
+
+--
 -- Name: decision_appeals offers_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -53860,6 +54460,12 @@ CREATE POLICY offers_select ON admissions.applications FOR SELECT TO fn_admissio
 --
 
 CREATE POLICY offers_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_offers USING (true);
+
+--
+-- Name: condition_waiver_decisions offers_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY offers_select ON admissions.condition_waiver_decisions FOR SELECT TO fn_admissions_offers USING (true);
 
 --
 -- Name: decision_appeals offers_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -53940,6 +54546,14 @@ CREATE POLICY parent_select ON admissions.application_decisions FOR SELECT TO ap
 
 CREATE POLICY parent_select ON admissions.application_documents FOR SELECT TO app_api USING ((application_id IN ( SELECT a.id
    FROM admissions.applications a)));
+
+--
+-- Name: condition_waiver_decisions parent_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY parent_select ON admissions.condition_waiver_decisions FOR SELECT TO app_api USING ((application_id IN ( SELECT a.id
+   FROM admissions.applications a
+  WHERE (a.handling_tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))));
 
 --
 -- Name: credit_transfer_decisions parent_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -58457,6 +59071,12 @@ REVOKE ALL ON FUNCTION admissions.assert_offer_counsellor(p_app admissions.appli
 REVOKE ALL ON FUNCTION admissions.assert_open_for_eligibility(p_app admissions.applications) FROM PUBLIC;
 
 --
+-- Name: FUNCTION assert_waivable(p_condition_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
+--
+
+REVOKE ALL ON FUNCTION admissions.assert_waivable(p_condition_id uuid) FROM PUBLIC;
+
+--
 -- Name: FUNCTION check_catalog_entry_change(); Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -58517,6 +59137,13 @@ GRANT ALL ON FUNCTION admissions.decide_appeal(p_appeal_id uuid, p_uphold boolea
 
 REVOKE ALL ON FUNCTION admissions.decide_application(p_application_id uuid, p_to_status text, p_reason_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.decide_application(p_application_id uuid, p_to_status text, p_reason_code text) TO app_api;
+
+--
+-- Name: FUNCTION decide_condition_waiver(p_waiver_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
+--
+
+REVOKE ALL ON FUNCTION admissions.decide_condition_waiver(p_waiver_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.decide_condition_waiver(p_waiver_id uuid, p_approve boolean, p_reason_code text, p_program_authorization_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION decide_credit_transfer(p_request_id uuid, p_approve boolean, p_reason_code text, p_mapping_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
@@ -58643,6 +59270,12 @@ GRANT ALL ON FUNCTION admissions.foreign_credential_settled(p_check_id uuid) TO 
 REVOKE ALL ON FUNCTION admissions.guard_appeal_equivalence_independence() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_appeal_waiver_independence(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_appeal_waiver_independence() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_application_change(); Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -58659,6 +59292,18 @@ REVOKE ALL ON FUNCTION admissions.guard_application_document_change() FROM PUBLI
 --
 
 REVOKE ALL ON FUNCTION admissions.guard_application_reassignment_hold() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_condition_waiver_decision(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_condition_waiver_decision() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_condition_waiver_method(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_condition_waiver_method() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_credit_transfer_decision(); Type: ACL; Schema: admissions; Owner: app_migrator
@@ -58905,6 +59550,13 @@ REVOKE ALL ON FUNCTION admissions.record_offer_status() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION request_condition_waiver(p_condition_id uuid, p_reason_code text); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
+--
+
+REVOKE ALL ON FUNCTION admissions.request_condition_waiver(p_condition_id uuid, p_reason_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.request_condition_waiver(p_condition_id uuid, p_reason_code text) TO app_api;
+
+--
 -- Name: FUNCTION request_credit_transfer(p_application_id uuid, p_kind text, p_target_course_version_id uuid, p_source_institution text, p_source_course_code text, p_source_course_title text, p_source_credits_x100 integer, p_source_credit_type text, p_method text, p_document_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
 --
 
@@ -58986,6 +59638,12 @@ GRANT ALL ON FUNCTION admissions.submit_application(p_application_id uuid, p_lea
 --
 
 REVOKE ALL ON FUNCTION admissions.sync_public_catalog_listing() FROM PUBLIC;
+
+--
+-- Name: FUNCTION waiver_application(p_condition_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
+--
+
+REVOKE ALL ON FUNCTION admissions.waiver_application(p_condition_id uuid) FROM PUBLIC;
 
 --
 -- Name: FUNCTION withdraw_offer(p_offer_id uuid, p_reason_code text); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -59859,6 +60517,13 @@ REVOKE ALL ON FUNCTION core.holds_own_tenant_permission(p_person_id uuid, p_tena
 
 REVOKE ALL ON FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_ticket_permission(p_tenant_id uuid, p_permission_code text) TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_waiver_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_offers;
 
 --
 -- Name: FUNCTION caller_may_set_lead_cap(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -64725,6 +65390,62 @@ GRANT UPDATE(program_authorization_id) ON TABLE admissions.catalog_entries TO ap
 --
 
 GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: TABLE condition_waiver_decisions; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.condition_waiver_decisions TO app_api;
+GRANT SELECT ON TABLE admissions.condition_waiver_decisions TO app_api_hq;
+GRANT SELECT ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
+
+--
+-- Name: COLUMN condition_waiver_decisions.condition_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(condition_id) ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
+
+--
+-- Name: COLUMN condition_waiver_decisions.application_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(application_id) ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
+
+--
+-- Name: COLUMN condition_waiver_decisions.sequence_no; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(sequence_no) ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
+
+--
+-- Name: COLUMN condition_waiver_decisions.step; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(step) ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
+
+--
+-- Name: COLUMN condition_waiver_decisions.reason_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(reason_code) ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
+
+--
+-- Name: COLUMN condition_waiver_decisions.decided_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(decided_by) ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
+
+--
+-- Name: COLUMN condition_waiver_decisions.acting_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(acting_tenant_id) ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
+
+--
+-- Name: COLUMN condition_waiver_decisions.program_authorization_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(program_authorization_id) ON TABLE admissions.condition_waiver_decisions TO fn_admissions_offers;
 
 --
 -- Name: TABLE credit_transfer_decisions; Type: ACL; Schema: admissions; Owner: app_migrator

@@ -62,6 +62,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/break-glass-reviews',
       '/v1/break-glass-reviews/{reviewId}',
       '/v1/break-glass-reviews/{reviewId}/record',
+      // Offer condition waivers (Milestone 1 task 27b).
+      '/v1/condition-waivers',
+      '/v1/condition-waivers/{waiverId}/decision',
       '/v1/course-offerings/{offeringId}',
       '/v1/course-offerings/{offeringId}/sections',
       // The HQ equivalence approver's queue and decisions (Milestone 1 task 56).
@@ -251,6 +254,7 @@ describe('OpenAPI document (task 14)', () => {
       // The counsellor's offers (Milestone 1 task 27).
       '/v1/tenants/{tenantId}/applications/{applicationId}/offers',
       '/v1/tenants/{tenantId}/applications/{applicationId}/offers/{offerId}/conditions/{conditionId}/decision',
+      '/v1/tenants/{tenantId}/applications/{applicationId}/offers/{offerId}/conditions/{conditionId}/waiver-requests',
       '/v1/tenants/{tenantId}/applications/{applicationId}/offers/{offerId}/withdrawal',
       // Catalog entries (Milestone 1 task 22).
       '/v1/tenants/{tenantId}/catalog-entries',

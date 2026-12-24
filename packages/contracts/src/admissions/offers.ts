@@ -39,6 +39,22 @@ import { OfferBlockerSchema } from './eligibility.js';
 //   appeal of a `not_eligible` rejection is upheld by two different
 //   officers (the first is recorded as `first_upheld`).
 //
+// Offer condition waivers (Milestone 1 task 27b; Decisions 55; owner
+// decision 2026-12-24): an HQ exception that sets a pending condition of a
+// live offer aside, decided as an eligibility exception is.
+// - POST /v1/tenants/{tenantId}/applications/{applicationId}/offers/{offerId}/conditions/{conditionId}/waiver-requests
+//   the counsellor of the handling tenant requests a waiver with a reason
+//   code (never approves one).
+// - GET  /v1/condition-waivers                the HQ queue of open waivers,
+//   oldest first (`admissions.eligibility_exception.decide`).
+// - POST /v1/condition-waivers/{waiverId}/decision  approve or refuse
+//   (step-up): the first approval is recorded (`first_approved`), a second,
+//   different officer completes it; never the requester or the applicant.
+//   An approved waiver finds the condition `waived`, which counts as met
+//   (the student record follows, task 28).
+// The staff views list the waivers (`conditionWaivers`); the applicant sees
+// only the waived condition.
+//
 // Every reason is a code, never free text (data minimisation, as task 26).
 
 const UUID = z.uuid();
@@ -130,6 +146,8 @@ export const OfferStaffActionSchema = z.enum([
   'withdraw_offer',
   'decide_condition',
   'decide_appeal',
+  'request_condition_waiver',
+  'decide_condition_waiver',
 ]);
 
 /** What the applicant may do now; never `waitlist` (Decisions 17). */
@@ -144,12 +162,15 @@ export const ApplicationDecisionSchema = z.strictObject({
   createdAt: z.iso.datetime(),
 });
 
-/** One condition of an offer. */
+/**
+ * One condition of an offer. `waived`: an approved HQ waiver set it aside
+ * (method `waiver`, task 27b); it counts as met.
+ */
 export const OfferConditionSchema = z.strictObject({
   id: UUID,
   code: OfferConditionCodeSchema,
-  status: z.enum(['pending', 'met', 'failed']),
-  method: z.enum(['document', 'video_call', 'post']).nullable(),
+  status: z.enum(['pending', 'met', 'failed', 'waived']),
+  method: z.enum(['document', 'video_call', 'post', 'waiver']).nullable(),
   documentId: UUID.nullable(),
   decidedAt: z.iso.datetime().nullable(),
 });
@@ -204,6 +225,60 @@ export const StaffDecisionAppealSchema = DecisionAppealSchema.extend({
   decidedBy: UUID.nullable(),
 });
 
+/** Why the counsellor asks HQ to waive a condition (task 27b). */
+export const ConditionWaiverRequestReasonSchema = z.enum([
+  'equivalent_evidence_held',
+  'condition_not_applicable',
+  'issued_in_error',
+  'exceptional_circumstances',
+]);
+
+const WAIVER_APPROVE_REASONS = [
+  'equivalent_evidence_accepted',
+  'condition_not_required',
+  'exceptional_circumstances_accepted',
+] as const;
+const WAIVER_REFUSE_REASONS = ['condition_required', 'insufficient_evidence'] as const;
+
+/** Why an HQ officer approved or refused a waiver. */
+export const ConditionWaiverDecisionReasonSchema = z.enum([
+  ...WAIVER_APPROVE_REASONS,
+  ...WAIVER_REFUSE_REASONS,
+]);
+
+/**
+ * Where a waiver stands. `first_approved`: the first of two HQ officers
+ * approved; a second, different one completes it. `lapsed`: still open, but
+ * its condition was decided otherwise or its offer ended, so nobody can
+ * decide it any more.
+ */
+export const ConditionWaiverStatusSchema = z.enum([
+  'requested',
+  'first_approved',
+  'approved',
+  'refused',
+  'lapsed',
+]);
+
+/** One condition waiver with who took each step (staff only). */
+export const StaffConditionWaiverSchema = z.strictObject({
+  id: UUID,
+  offerId: UUID,
+  conditionId: UUID,
+  conditionCode: OfferConditionCodeSchema,
+  status: ConditionWaiverStatusSchema,
+  requestReasonCode: ConditionWaiverRequestReasonSchema,
+  requestedBy: UUID,
+  requestedAt: z.iso.datetime(),
+  firstApprovedBy: UUID.nullable(),
+  firstApprovalReasonCode: ConditionWaiverDecisionReasonSchema.nullable(),
+  decidedBy: UUID.nullable(),
+  decidedAt: z.iso.datetime().nullable(),
+  outcomeReasonCode: ConditionWaiverDecisionReasonSchema.nullable(),
+  /** The enrollment gate's authorization kept with the approval. */
+  programAuthorizationId: UUID.nullable(),
+});
+
 /** The offers view of one application for the counsellor or the HQ officer. */
 export const StaffOffersViewSchema = z.strictObject({
   applicationId: UUID,
@@ -214,6 +289,7 @@ export const StaffOffersViewSchema = z.strictObject({
   decisions: z.array(StaffApplicationDecisionSchema),
   offers: z.array(StaffOfferSchema),
   appeals: z.array(StaffDecisionAppealSchema),
+  conditionWaivers: z.array(StaffConditionWaiverSchema),
   allowedActions: z.array(OfferStaffActionSchema),
 });
 
@@ -321,6 +397,51 @@ export const TenantOfferConditionParamsSchema = z.strictObject({
   conditionId: UUID,
 });
 
+/** Body of POST .../conditions/{conditionId}/waiver-requests. */
+export const RequestConditionWaiverRequestSchema = z.strictObject({
+  reasonCode: ConditionWaiverRequestReasonSchema,
+});
+
+/** Body of POST /v1/condition-waivers/{waiverId}/decision. */
+export const DecideConditionWaiverRequestSchema = z
+  .strictObject({
+    decision: z.enum(['approve', 'refuse']),
+    reasonCode: ConditionWaiverDecisionReasonSchema,
+  })
+  .refine(
+    (body) =>
+      (body.decision === 'approve'
+        ? (WAIVER_APPROVE_REASONS as readonly string[])
+        : (WAIVER_REFUSE_REASONS as readonly string[])
+      ).includes(body.reasonCode),
+    { message: 'not a reason for this decision', path: ['reasonCode'] },
+  );
+
+/** Path of one condition waiver (HQ). */
+export const ConditionWaiverParamsSchema = z.strictObject({ waiverId: UUID });
+
+/** One open waiver in the HQ queue. */
+export const ConditionWaiverSummarySchema = z.strictObject({
+  waiverId: UUID,
+  applicationId: UUID,
+  applicationNumber: z.string(),
+  handlingTenantId: UUID,
+  offerId: UUID,
+  conditionId: UUID,
+  conditionCode: OfferConditionCodeSchema,
+  requestReasonCode: ConditionWaiverRequestReasonSchema,
+  requestedAt: z.iso.datetime(),
+  requestedBy: UUID,
+  /** The officer who approved first, while a second approval is awaited; else null. */
+  firstApprovedBy: UUID.nullable(),
+});
+
+/** A page of the HQ waiver queue, oldest first. */
+export const ConditionWaiverPageSchema = pageSchema(ConditionWaiverSummarySchema);
+
+/** Query of the HQ waiver queue. */
+export const ListConditionWaiversQuerySchema = PageQuerySchema;
+
 /** Path of one offer of the applicant's application. */
 export const OwnOfferParamsSchema = z.strictObject({
   applicationId: UUID,
@@ -411,3 +532,21 @@ export type DecisionAppealSummary = z.infer<typeof DecisionAppealSummarySchema>;
 export type DecisionAppealPage = z.infer<typeof DecisionAppealPageSchema>;
 /** Query of the appeal queue. */
 export type ListDecisionAppealsQuery = z.infer<typeof ListDecisionAppealsQuerySchema>;
+/** Why a waiver was requested. */
+export type ConditionWaiverRequestReason = z.infer<typeof ConditionWaiverRequestReasonSchema>;
+/** Why a waiver was approved or refused. */
+export type ConditionWaiverDecisionReason = z.infer<typeof ConditionWaiverDecisionReasonSchema>;
+/** Where a waiver stands. */
+export type ConditionWaiverStatus = z.infer<typeof ConditionWaiverStatusSchema>;
+/** One waiver for staff. */
+export type StaffConditionWaiver = z.infer<typeof StaffConditionWaiverSchema>;
+/** Body of a waiver request. */
+export type RequestConditionWaiverRequest = z.infer<typeof RequestConditionWaiverRequestSchema>;
+/** Body of a waiver decision. */
+export type DecideConditionWaiverRequest = z.infer<typeof DecideConditionWaiverRequestSchema>;
+/** One open waiver. */
+export type ConditionWaiverSummary = z.infer<typeof ConditionWaiverSummarySchema>;
+/** A page of open waivers. */
+export type ConditionWaiverPage = z.infer<typeof ConditionWaiverPageSchema>;
+/** Query of the waiver queue. */
+export type ListConditionWaiversQuery = z.infer<typeof ListConditionWaiversQuerySchema>;

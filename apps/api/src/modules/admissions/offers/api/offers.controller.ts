@@ -12,15 +12,20 @@ import {
 import {
   ApplicantOffersViewSchema,
   ApplicationParamsSchema,
+  ConditionWaiverPageSchema,
+  ConditionWaiverParamsSchema,
   DecideApplicationRequestSchema,
+  DecideConditionWaiverRequestSchema,
   DecideAppealRequestSchema,
   DecideOfferConditionRequestSchema,
   DecisionAppealPageSchema,
   DecisionAppealParamsSchema,
   FileAppealRequestSchema,
   IssueOfferRequestSchema,
+  ListConditionWaiversQuerySchema,
   ListDecisionAppealsQuerySchema,
   OwnOfferParamsSchema,
+  RequestConditionWaiverRequestSchema,
   RespondToOfferRequestSchema,
   StaffOffersViewSchema,
   TenantApplicationParamsSchema,
@@ -28,6 +33,7 @@ import {
   TenantOfferParamsSchema,
   WithdrawOfferRequestSchema,
   type ApplicantOffersView,
+  type ConditionWaiverPage,
   type DecisionAppealPage,
   type StaffOffersView,
 } from '@ivu/contracts';
@@ -57,13 +63,16 @@ import { idempotencyOf, leadCaller } from '../../leads/api/leads.controller.js';
 import {
   decideAppeal,
   decideApplication,
+  decideConditionWaiver,
   decideOfferCondition,
   fileAppeal,
   issueOffer,
+  listConditionWaivers,
   listDecisionAppeals,
   readHqOffers,
   readOwnOffers,
   readTenantOffers,
+  requestConditionWaiver,
   respondToOffer,
   withdrawOffer,
   type ApplicantOfferWrite,
@@ -77,8 +86,11 @@ import {
 // signed-in applicant (self rule `admissions.self.apply`, applicant client
 // only) answers their own offer and appeals a rejection; the HQ admissions
 // officer (`admissions.appeal.decide` on the HQ object, step-up) decides
-// appeals. The database checks every code again. Answers hold decisions
-// about a person, so they are never cached.
+// appeals. Condition waivers (task 27b, Decisions 55): the counsellor
+// requests one; HQ admissions officers (`admissions.eligibility_exception.decide`
+// on the HQ object, step-up; owner decision 2026-12-24) approve it, two
+// different people, or refuse it. The database checks every code again.
+// Answers hold decisions about a person, so they are never cached.
 
 /** Path of one application of a tenant. */
 export class OffersTenantParamsDto extends createZodDto(TenantApplicationParamsSchema) {}
@@ -110,6 +122,14 @@ export class FileAppealDto extends createZodDto(FileAppealRequestSchema) {}
 export class DecideAppealDto extends createZodDto(DecideAppealRequestSchema) {}
 /** Query of the HQ appeal queue. */
 export class ListDecisionAppealsQueryDto extends createZodDto(ListDecisionAppealsQuerySchema) {}
+/** Body of POST .../conditions/{conditionId}/waiver-requests. */
+export class RequestConditionWaiverDto extends createZodDto(RequestConditionWaiverRequestSchema) {}
+/** Path of one condition waiver (HQ). */
+export class ConditionWaiverParamsDto extends createZodDto(ConditionWaiverParamsSchema) {}
+/** Body of POST /v1/condition-waivers/{waiverId}/decision. */
+export class DecideConditionWaiverDto extends createZodDto(DecideConditionWaiverRequestSchema) {}
+/** Query of the HQ waiver queue. */
+export class ListConditionWaiversQueryDto extends createZodDto(ListConditionWaiversQuerySchema) {}
 
 const TENANT = { type: 'tenant', from: 'param', name: 'tenantId' } as const;
 const SMALL_BODY_BYTES = 512;
@@ -261,6 +281,39 @@ export class TenantOffersController {
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
   ): Promise<IdempotentResponse<StaffOffersView>> {
     const done = await decideOfferCondition(
+      this.api.writer,
+      {
+        caller: leadCaller(principal, authorization),
+        tenantId: params.tenantId,
+        idempotency: idempotencyOf(idempotency),
+      },
+      params.applicationId,
+      params.offerId,
+      params.conditionId,
+      body,
+    );
+    return idempotentResponse(done.outcome, done.view);
+  }
+
+  @Post('offers/:offerId/conditions/:conditionId/waiver-requests')
+  @Idempotent()
+  @BodyLimit(SMALL_BODY_BYTES)
+  @RequirePermission('admissions.application.review', TENANT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary: 'Ask HQ to waive one pending offer condition, with a reason code',
+    status: 200,
+    response: StaffOffersViewSchema,
+    errors: [...WRITE_ERRORS],
+  })
+  async requestWaiver(
+    @Param() params: TenantOfferConditionParamsDto,
+    @Body() body: RequestConditionWaiverDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<StaffOffersView>> {
+    const done = await requestConditionWaiver(
       this.api.writer,
       {
         caller: leadCaller(principal, authorization),
@@ -440,6 +493,61 @@ export class HqAppealsController {
       this.api.writer,
       { caller: leadCaller(principal, authorization), idempotency: idempotencyOf(idempotency) },
       params.appealId,
+      body,
+    );
+    return idempotentResponse(done.outcome, done.view);
+  }
+}
+
+/** The HQ admissions officer's condition waiver routes (task 27b). */
+@Controller('condition-waivers')
+export class HqConditionWaiversController {
+  constructor(@Inject(API_DATABASE) private readonly api: DatabaseClients) {}
+
+  @Get()
+  @RequirePermission('admissions.eligibility_exception.decide', HQ_TENANT_OBJECT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary: 'The open offer condition waivers, oldest first (keyset pages)',
+    status: 200,
+    response: ConditionWaiverPageSchema,
+    errors: [403, 404, 503],
+  })
+  async queue(
+    @Query() query: ListConditionWaiversQueryDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+  ): Promise<ConditionWaiverPage> {
+    return listConditionWaivers(this.api.reader, leadCaller(principal, authorization), {
+      limit: query.limit,
+      ...(query.cursor === undefined ? {} : { afterId: decodeIdCursor(query.cursor) }),
+    });
+  }
+
+  @Post(':waiverId/decision')
+  @Idempotent()
+  @BodyLimit(SMALL_BODY_BYTES)
+  @RequireStepUp()
+  @RequirePermission('admissions.eligibility_exception.decide', HQ_TENANT_OBJECT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary:
+      'Approve (two different HQ officers) or refuse an offer condition waiver, never the requester',
+    status: 200,
+    response: StaffOffersViewSchema,
+    errors: [...WRITE_ERRORS],
+  })
+  async decide(
+    @Param() params: ConditionWaiverParamsDto,
+    @Body() body: DecideConditionWaiverDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<StaffOffersView>> {
+    const done = await decideConditionWaiver(
+      this.api.writer,
+      { caller: leadCaller(principal, authorization), idempotency: idempotencyOf(idempotency) },
+      params.waiverId,
       body,
     );
     return idempotentResponse(done.outcome, done.view);

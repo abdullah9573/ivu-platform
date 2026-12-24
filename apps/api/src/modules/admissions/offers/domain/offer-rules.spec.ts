@@ -37,6 +37,8 @@ const STAFF = {
   offerBlocked: false,
   appeals: [],
   independent: false,
+  waivers: [],
+  waivableConditions: 0,
 };
 
 describe('allowedStaffActions (M1-27)', () => {

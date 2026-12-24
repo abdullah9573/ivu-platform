@@ -5,7 +5,11 @@ import type {
   ApplicationStatus,
   AppealGrounds,
   AppealOutcomeReason,
+  ConditionWaiverDecisionReason,
+  ConditionWaiverPage,
+  ConditionWaiverRequestReason,
   DecideApplicationRequest,
+  DecideConditionWaiverRequest,
   DecideAppealRequest,
   DecideOfferConditionRequest,
   DecisionAppealPage,
@@ -14,7 +18,9 @@ import type {
   OfferStatus,
   OfferWithdrawalReason,
   RejectionReason,
+  RequestConditionWaiverRequest,
   RespondToOfferRequest,
+  StaffConditionWaiver,
   StaffOffersView,
   WithdrawOfferRequest,
 } from '@ivu/contracts';
@@ -47,6 +53,7 @@ import {
   appealOpenUntil,
   type OfferStaffViewer,
 } from '../domain/offer-rules.js';
+import { conditionViewStatus, waiverStatus, type WaiverStepFacts } from '../domain/waiver-rules.js';
 import { offerProblem } from './offer-errors.js';
 
 // Offers, waitlisting, rejections and decision appeals (Milestone 1 task 27;
@@ -70,6 +77,13 @@ import { offerProblem } from './offer-errors.js';
 // applicant notice in the same transaction; the worker publishes it
 // (applicant-notices.ts). No AI reads or decides anything here (AGENTS.md
 // section 4).
+//
+// Condition waivers (Milestone 1 task 27b; Decisions 55; owner decision
+// 2026-12-24; migration 20261230200100): the counsellor requests one for a
+// pending condition; two different HQ admissions officers approve it
+// (`admissions.eligibility_exception.decide`, step-up), the second with the
+// gate's authorization; the condition is then met by `waiver` and, as after
+// a condition found met, the student record follows (task 28).
 
 const offersLogger = new Logger('Admissions');
 
@@ -167,6 +181,12 @@ function auditRoute(request: IdempotencyRequest): string {
   return request.route.replace(/^[A-Z]+ /, '');
 }
 
+/** An audit target of an offer step. */
+interface AuditTarget {
+  readonly type: string;
+  readonly id: string;
+}
+
 async function auditOffer(
   tx: ContextTransaction,
   input: {
@@ -176,6 +196,8 @@ async function auditOffer(
     readonly applicationId: string;
     readonly route?: string;
     readonly reasonCode?: string;
+    /** Another target than the application (a condition waiver, task 27b). */
+    readonly target?: AuditTarget;
   },
 ): Promise<void> {
   const correlationId = getCorrelationId();
@@ -188,7 +210,7 @@ async function auditOffer(
     severity: 'info',
     ...(input.reasonCode === undefined ? {} : { reasonCode: input.reasonCode }),
     actor: input.actor.type === 'person' ? input.actor : { type: 'system', id: null },
-    target: { type: 'admissions.application', id: input.applicationId },
+    target: input.target ?? { type: 'admissions.application', id: input.applicationId },
     ...(input.route === undefined ? {} : { route: input.route }),
     ...(correlationId === undefined ? {} : { correlationId }),
   });
@@ -263,10 +285,20 @@ interface ConditionRow extends Record<string, unknown> {
   offer_id: string;
   code: OfferConditionCode;
   status: 'pending' | 'met' | 'failed';
-  method: 'document' | 'video_call' | 'post' | null;
+  method: 'document' | 'video_call' | 'post' | 'waiver' | null;
   document_id: string | null;
   decided_by: string | null;
   decided_at: string | Date | null;
+}
+
+interface WaiverStepRow extends Record<string, unknown> {
+  id: string;
+  condition_id: string;
+  step: WaiverStepFacts['step'];
+  reason_code: string;
+  decided_by: string;
+  created_at: string | Date;
+  program_authorization_id: string | null;
 }
 
 interface AppealRow extends Record<string, unknown> {
@@ -286,9 +318,15 @@ interface CaseRows {
   readonly offers: OfferRow[];
   readonly conditions: ConditionRow[];
   readonly appeals: AppealRow[];
+  /** Waiver steps, by condition then chain order; empty in the applicant's view. */
+  readonly waiverSteps: WaiverStepRow[];
 }
 
-/** Every decision, offer, condition and appeal of one application (bounded by the definers). */
+/**
+ * Every decision, offer, condition, appeal and (for staff; RLS hides them
+ * from the applicant) waiver step of one application (bounded by the
+ * definers).
+ */
 async function caseRows(tx: ContextTransaction, applicationId: string): Promise<CaseRows> {
   const decisions = await tx.execute<DecisionRow>(
     sql`SELECT d.id::text, d.from_status, d.to_status, d.reason_code, d.decided_by::text,
@@ -325,12 +363,91 @@ async function caseRows(tx: ContextTransaction, applicationId: string): Promise<
          ORDER BY p.filed_at, p.id
          LIMIT 100`,
   );
+  // At most three steps for each of an application's conditions.
+  const waiverSteps = await tx.execute<WaiverStepRow>(
+    sql`SELECT d.id::text, d.condition_id::text, d.step, d.reason_code, d.decided_by::text,
+               d.created_at, d.program_authorization_id::text
+          FROM admissions.condition_waiver_decisions d
+         WHERE d.application_id = ${applicationId}::uuid
+         ORDER BY d.condition_id, d.sequence_no
+         LIMIT 300`,
+  );
   return {
     decisions: decisions.rows,
     offers: offers.rows,
     conditions: conditions.rows,
     appeals: appeals.rows,
+    waiverSteps: waiverSteps.rows,
   };
+}
+
+/**
+ * Whether an offer can still take a waiver: accepted, or issued and inside
+ * its response window (admissions.assert_waivable(); an expired offer the
+ * worker has not swept yet is not live).
+ */
+function isLiveOffer(offer: OfferRow | undefined, now: Date): boolean {
+  if (offer?.status === 'accepted') return true;
+  return (
+    offer?.status === 'issued' &&
+    new Date(offer.expires_at as string | Date).getTime() > now.getTime()
+  );
+}
+
+/** The waivers of one application, one per condition with a request, in request order. */
+function conditionWaivers(rows: CaseRows, now: Date): StaffConditionWaiver[] {
+  const byCondition = new Map<string, WaiverStepRow[]>();
+  for (const step of rows.waiverSteps) {
+    const steps = byCondition.get(step.condition_id) ?? [];
+    steps.push(step);
+    byCondition.set(step.condition_id, steps);
+  }
+  const waivers: StaffConditionWaiver[] = [];
+  for (const [conditionId, steps] of byCondition) {
+    const request = steps.find((step) => step.step === 'requested');
+    const condition = rows.conditions.find((row) => row.id === conditionId);
+    if (request === undefined || condition === undefined) continue;
+    const offer = rows.offers.find((row) => row.id === condition.offer_id);
+    const first = steps.find((step) => step.step === 'first_approval');
+    const final = steps.find((step) => step.step === 'approved' || step.step === 'refused');
+    waivers.push({
+      id: request.id,
+      offerId: condition.offer_id,
+      conditionId,
+      conditionCode: condition.code,
+      status: waiverStatus(
+        steps.map((step) => ({ step: step.step, decidedBy: step.decided_by })),
+        condition.status === 'pending',
+        isLiveOffer(offer, now),
+      ),
+      requestReasonCode: request.reason_code as ConditionWaiverRequestReason,
+      requestedBy: request.decided_by,
+      requestedAt: iso(request.created_at),
+      firstApprovedBy: first?.decided_by ?? null,
+      firstApprovalReasonCode: (first?.reason_code ?? null) as ConditionWaiverDecisionReason | null,
+      decidedBy: final?.decided_by ?? null,
+      decidedAt: final === undefined ? null : iso(final.created_at),
+      outcomeReasonCode: (final?.reason_code ?? null) as ConditionWaiverDecisionReason | null,
+      programAuthorizationId: final?.program_authorization_id ?? null,
+    });
+  }
+  return waivers.sort(
+    (a, b) => a.requestedAt.localeCompare(b.requestedAt) || a.id.localeCompare(b.id),
+  );
+}
+
+/** Pending conditions of live offers that have no waiver yet (one waiver per condition). */
+function waivableConditions(rows: CaseRows, now: Date): number {
+  const waived = new Set(rows.waiverSteps.map((step) => step.condition_id));
+  return rows.conditions.filter(
+    (condition) =>
+      condition.status === 'pending' &&
+      !waived.has(condition.id) &&
+      isLiveOffer(
+        rows.offers.find((offer) => offer.id === condition.offer_id),
+        now,
+      ),
+  ).length;
 }
 
 function offerFacts(rows: CaseRows) {
@@ -396,6 +513,9 @@ async function tookEarlierDecision(
                              JOIN admissions.offers o ON o.id = c.offer_id
                             WHERE o.application_id = ${applicationId}::uuid
                               AND c.decided_by = ${personId}::uuid)
+                OR EXISTS (SELECT 1 FROM admissions.condition_waiver_decisions w
+                            WHERE w.application_id = ${applicationId}::uuid
+                              AND w.decided_by = ${personId}::uuid)
                 OR EXISTS (SELECT 1 FROM admissions.decision_appeals p
                             WHERE p.application_id = ${applicationId}::uuid
                               AND p.status IN ('upheld', 'dismissed')
@@ -425,6 +545,8 @@ async function staffViewIn(
   const blockers = await readOfferBlockers(tx, applicationId);
   const independent =
     viewer === 'hq_officer' ? !(await tookEarlierDecision(tx, applicationId, viewerId)) : false;
+  const now = new Date();
+  const waivers = conditionWaivers(rows, now);
   return {
     applicationId: application.id,
     applicationNumber: application.application_number,
@@ -457,7 +579,7 @@ async function staffViewIn(
         .map((condition) => ({
           id: condition.id,
           code: condition.code,
-          status: condition.status,
+          status: conditionViewStatus(condition.status, condition.method),
           method: condition.method,
           documentId: condition.document_id,
           decidedAt: isoOrNull(condition.decided_at),
@@ -475,6 +597,7 @@ async function staffViewIn(
       firstUpheldBy: appeal.first_upheld_by,
       decidedBy: appeal.decided_by,
     })),
+    conditionWaivers: waivers,
     allowedActions: allowedStaffActions({
       viewer,
       viewerId,
@@ -484,6 +607,12 @@ async function staffViewIn(
       offers: offerFacts(rows),
       appeals: appealFacts(rows),
       independent,
+      waivers: waivers.map((waiver) => ({
+        status: waiver.status,
+        requestedBy: waiver.requestedBy,
+        firstApprovedBy: waiver.firstApprovedBy,
+      })),
+      waivableConditions: waivableConditions(rows, now),
     }),
   };
 }
@@ -527,7 +656,7 @@ async function applicantViewIn(
         .map((condition) => ({
           id: condition.id,
           code: condition.code,
-          status: condition.status,
+          status: conditionViewStatus(condition.status, condition.method),
           method: condition.method,
           documentId: condition.document_id,
           decidedAt: isoOrNull(condition.decided_at),
@@ -721,6 +850,8 @@ async function idempotentStep(
     readonly reasonCode?: string;
     /** Runs first in the transaction, for example the path's tenant check. */
     readonly before?: (tx: ContextTransaction) => Promise<void>;
+    /** The audit target from the step's result id, when it is not the application. */
+    readonly auditTarget?: (id: string) => AuditTarget;
   },
   step: (tx: ContextTransaction) => Promise<string>,
 ): Promise<IdempotentOutcome<string>> {
@@ -739,6 +870,7 @@ async function idempotentStep(
           applicationId: input.applicationId,
           route: auditRoute(input.idempotency),
           ...(input.reasonCode === undefined ? {} : { reasonCode: input.reasonCode }),
+          ...(input.auditTarget === undefined ? {} : { target: input.auditTarget(id) }),
         });
         return {
           result: { statusCode: 200, resourceType: 'admissions.application', resourceId: id },
@@ -769,6 +901,7 @@ async function counsellorStep(
   reasonCode: string | undefined,
   step: (tx: ContextTransaction) => Promise<string>,
   context: TransactionContext = tenantContext(write.caller, write.tenantId),
+  auditTarget?: (id: string) => AuditTarget,
 ): Promise<StaffOffersOutcome> {
   const outcome = await idempotentStep(
     db,
@@ -785,6 +918,7 @@ async function counsellorStep(
       before: async (tx) => {
         await applicationFacts(tx, applicationId, { handlingTenantId: write.tenantId });
       },
+      ...(auditTarget === undefined ? {} : { auditTarget }),
     },
     step,
   );
@@ -901,13 +1035,7 @@ export async function decideOfferCondition(
     'admissions.offer_condition.decided',
     `${body.status}:${body.method}`,
     async (tx) => {
-      const found = await tx.execute<{ found: boolean }>(
-        sql`SELECT EXISTS (SELECT 1 FROM admissions.offer_conditions c
-                             JOIN admissions.offers o ON o.id = c.offer_id
-                            WHERE c.id = ${conditionId}::uuid AND o.id = ${offerId}::uuid
-                              AND o.application_id = ${applicationId}::uuid) AS found`,
-      );
-      if (found.rows[0]?.found !== true) throw new NotFoundException();
+      await assertConditionOf(tx, applicationId, offerId, conditionId);
       return selectId(
         tx,
         sql`SELECT admissions.decide_offer_condition(${conditionId}::uuid, ${body.status},
@@ -936,6 +1064,22 @@ async function assertOfferOf(
   const found = await tx.execute<{ found: boolean }>(
     sql`SELECT EXISTS (SELECT 1 FROM admissions.offers o
                         WHERE o.id = ${offerId}::uuid
+                          AND o.application_id = ${applicationId}::uuid) AS found`,
+  );
+  if (found.rows[0]?.found !== true) throw new NotFoundException();
+}
+
+/** The condition belongs to the offer and application in the path, as the caller's RLS shows it (404 otherwise). */
+async function assertConditionOf(
+  tx: ContextTransaction,
+  applicationId: string,
+  offerId: string,
+  conditionId: string,
+): Promise<void> {
+  const found = await tx.execute<{ found: boolean }>(
+    sql`SELECT EXISTS (SELECT 1 FROM admissions.offer_conditions c
+                         JOIN admissions.offers o ON o.id = c.offer_id
+                        WHERE c.id = ${conditionId}::uuid AND o.id = ${offerId}::uuid
                           AND o.application_id = ${applicationId}::uuid) AS found`,
   );
   if (found.rows[0]?.found !== true) throw new NotFoundException();
@@ -1186,6 +1330,209 @@ export async function listDecisionAppeals(
       nextCursor:
         result.rows.length > query.limit && last !== undefined
           ? encodeIdCursor(last.appeal_id)
+          : null,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Condition waivers (task 27b)
+// ---------------------------------------------------------------------------
+
+/**
+ * The counsellor of the handling tenant asks HQ to waive one pending
+ * condition, with a reason code (CMS-ADM-03 "route exceptions to authorized
+ * officer"; Decisions 55). The counsellor never approves one.
+ */
+export async function requestConditionWaiver(
+  db: Database,
+  write: TenantOfferWrite,
+  applicationId: string,
+  offerId: string,
+  conditionId: string,
+  body: RequestConditionWaiverRequest,
+): Promise<StaffOffersOutcome> {
+  return counsellorStep(
+    db,
+    write,
+    applicationId,
+    'admissions.condition_waiver.requested',
+    body.reasonCode,
+    async (tx) => {
+      await assertConditionOf(tx, applicationId, offerId, conditionId);
+      return selectId(
+        tx,
+        sql`SELECT admissions.request_condition_waiver(${conditionId}::uuid,
+                 ${body.reasonCode})::text AS id`,
+      );
+    },
+    undefined,
+    // The waiver names its offer and condition (27b row: audited with the
+    // offer, the condition and the reason code).
+    (waiverId) => ({ type: WAIVER_AUDIT_TARGET, id: waiverId }),
+  );
+}
+
+/**
+ * The audit target of every waiver step: the waiver (its request step's
+ * id), which names the offer, the condition and the application.
+ */
+const WAIVER_AUDIT_TARGET = 'admissions.condition_waiver';
+
+/** The audit action of a waiver step. */
+const WAIVER_STEP_ACTIONS: Readonly<Record<WaiverStepFacts['step'], string>> = {
+  requested: 'admissions.condition_waiver.requested',
+  first_approval: 'admissions.condition_waiver.first_approved',
+  approved: 'admissions.condition_waiver.approved',
+  refused: 'admissions.condition_waiver.refused',
+};
+
+/**
+ * An HQ admissions officer approves or refuses a condition waiver (owner
+ * decision 2026-12-24, as for eligibility exceptions): the first approval is
+ * recorded, a second, different officer completes it; never the requester or
+ * the applicant (the database refuses them). An approval passes the gate
+ * first and the completing step keeps its authorization (REG-02). Once the
+ * waiver is approved the student record follows when the offer is accepted
+ * and nothing else waits (task 28), also on a replay.
+ */
+export async function decideConditionWaiver(
+  db: Database,
+  write: HqOfferWrite,
+  waiverId: string,
+  body: DecideConditionWaiverRequest,
+): Promise<StaffOffersOutcome> {
+  const context = hqContext(write.caller);
+  const approve = body.decision === 'approve';
+  const applicationId = await withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ application_id: string }>(
+      sql`SELECT d.application_id::text FROM admissions.condition_waiver_decisions d
+           WHERE d.id = ${waiverId}::uuid AND d.step = 'requested'`,
+    );
+    return result.rows[0]?.application_id;
+  });
+  if (applicationId === undefined) throw new NotFoundException();
+  const replay = await isReplay(
+    db,
+    context,
+    HQ_TENANT_ID,
+    write.caller.personId,
+    write.idempotency,
+  );
+  const authorizationId =
+    approve && !replay
+      ? await gateAuthorization(db, context, write.caller.personId, applicationId, 'staff')
+      : null;
+  let stepId: string | undefined;
+  const outcome = await idempotentStep(
+    db,
+    context,
+    {
+      keyTenantId: HQ_TENANT_ID,
+      personId: write.caller.personId,
+      idempotency: write.idempotency,
+      auditTenantId: HQ_TENANT_ID,
+      applicationId,
+      action: async (tx) => {
+        const result = await tx.execute<{ step: WaiverStepFacts['step'] }>(
+          sql`SELECT d.step FROM admissions.condition_waiver_decisions d
+               WHERE d.id = ${stepId ?? null}::uuid`,
+        );
+        const step = result.rows[0]?.step;
+        if (step === undefined) throw new Error('admissions.step_result_invalid');
+        return WAIVER_STEP_ACTIONS[step];
+      },
+      reasonCode: body.reasonCode,
+      auditTarget: () => ({ type: WAIVER_AUDIT_TARGET, id: waiverId }),
+    },
+    async (tx) => {
+      stepId = await selectId(
+        tx,
+        sql`SELECT admissions.decide_condition_waiver(${waiverId}::uuid, ${approve},
+                 ${body.reasonCode}, ${authorizationId}::uuid)::text AS id`,
+      );
+      return stepId;
+    },
+  );
+  const view = await withTransactionContext(db, context, (tx) =>
+    staffViewIn(tx, 'hq_officer', write.caller.personId, applicationId, null),
+  );
+  if (
+    view.conditionWaivers.some((waiver) => waiver.id === waiverId && waiver.status === 'approved')
+  ) {
+    await enrollWhenReady(db, context, write.caller.personId, applicationId);
+  }
+  return { outcome, view };
+}
+
+/**
+ * The open condition waivers, oldest first in keyset pages by the waiver
+ * id: requested or first approved, with the condition still pending and the
+ * offer live. Waivers on the caller's own application are left out; one the
+ * caller may not decide (their own request or first approval) is listed,
+ * and its case view leaves `decide_condition_waiver` out.
+ */
+export async function listConditionWaivers(
+  db: Database,
+  caller: OfferStaffCaller,
+  query: { readonly limit: number; readonly afterId?: string },
+): Promise<ConditionWaiverPage> {
+  return withTransactionContext(db, hqContext(caller), async (tx) => {
+    const result = await tx.execute<{
+      waiver_id: string;
+      application_id: string;
+      application_number: string;
+      handling_tenant_id: string;
+      offer_id: string;
+      condition_id: string;
+      condition_code: OfferConditionCode;
+      reason_code: ConditionWaiverRequestReason;
+      requested_at: string | Date;
+      requested_by: string;
+      first_approved_by: string | null;
+    }>(
+      sql`SELECT r.id::text AS waiver_id, a.id::text AS application_id, a.application_number,
+                 a.handling_tenant_id::text, o.id::text AS offer_id,
+                 c.id::text AS condition_id, c.code AS condition_code, r.reason_code,
+                 r.created_at AS requested_at, r.decided_by::text AS requested_by,
+                 f.decided_by::text AS first_approved_by
+            FROM admissions.condition_waiver_decisions r
+            JOIN admissions.offer_conditions c ON c.id = r.condition_id
+            JOIN admissions.offers o ON o.id = c.offer_id
+            JOIN admissions.applications a ON a.id = r.application_id
+            LEFT JOIN admissions.condition_waiver_decisions f
+                   ON f.condition_id = r.condition_id AND f.step = 'first_approval'
+           WHERE r.step = 'requested'
+             AND NOT EXISTS (SELECT 1 FROM admissions.condition_waiver_decisions e
+                              WHERE e.condition_id = r.condition_id
+                                AND e.step IN ('approved', 'refused'))
+             AND c.status = 'pending'
+             AND (o.status = 'accepted' OR (o.status = 'issued' AND o.expires_at > now()))
+             AND a.status <> 'withdrawn'
+             AND a.person_id <> ${caller.personId}::uuid
+             ${query.afterId === undefined ? sql`` : sql`AND r.id > ${query.afterId}::uuid`}
+           ORDER BY r.id
+           LIMIT ${query.limit + 1}`,
+    );
+    const rows = result.rows.slice(0, query.limit);
+    const last = rows.at(-1);
+    return {
+      items: rows.map((row) => ({
+        waiverId: row.waiver_id,
+        applicationId: row.application_id,
+        applicationNumber: row.application_number,
+        handlingTenantId: row.handling_tenant_id,
+        offerId: row.offer_id,
+        conditionId: row.condition_id,
+        conditionCode: row.condition_code,
+        requestReasonCode: row.reason_code,
+        requestedAt: iso(row.requested_at),
+        requestedBy: row.requested_by,
+        firstApprovedBy: row.first_approved_by,
+      })),
+      nextCursor:
+        result.rows.length > query.limit && last !== undefined
+          ? encodeIdCursor(last.waiver_id)
           : null,
     };
   });
