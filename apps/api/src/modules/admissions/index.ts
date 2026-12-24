@@ -46,33 +46,41 @@ export type { CatalogCaller, CatalogWriteRequest } from './catalog/application/c
 // The catalog entry routes, for the test that pins their permissions
 // (src/catalog-permissions.spec.ts; owner decision on PR #76).
 export { CatalogEntriesController } from './catalog/api/catalog-entries.controller.js';
-export {
-  acceptPrivacyNotice,
-  applicationProblem,
-  attachDocument,
-  createApplication,
-  detachDocument,
-  listOwnApplications,
-  listTenantApplications,
-  readOwnApplication,
-  readPrivacyNotice,
-  readTenantApplication,
-  reassignApplication,
-  saveDraft,
-  leadKeysPending,
-  shredConvertedLeads,
-  submitApplication,
-  withdrawApplication,
-} from './applications/application/applications.js';
 export type {
   ApplicantCaller,
   ApplicantWrite,
   ApplicationClock,
   ApplicationOutcome,
   ApplicationStaffCaller,
-  ReassignWrite,
-  SubmissionHooks,
-} from './applications/application/applications.js';
+} from './applications/application/application-access.js';
+export { applicationProblem } from './applications/application/application-errors.js';
+export {
+  attachDocument,
+  detachDocument,
+} from './applications/application/application-documents.js';
+export {
+  leadKeysPending,
+  shredConvertedLeads,
+} from './applications/application/converted-leads.js';
+export { createApplication } from './applications/application/create-application.js';
+export {
+  listOwnApplications,
+  readOwnApplication,
+} from './applications/application/own-applications.js';
+export {
+  acceptPrivacyNotice,
+  readPrivacyNotice,
+} from './applications/application/privacy-notice.js';
+export { reassignApplication } from './applications/application/reassign-application.js';
+export type { ReassignWrite } from './applications/application/reassign-application.js';
+export { saveDraft } from './applications/application/save-draft.js';
+export { submitApplication } from './applications/application/submit-application.js';
+export type { SubmissionHooks } from './applications/application/submit-application.js';
+export {
+  listTenantApplications,
+  readTenantApplication,
+} from './applications/application/tenant-applications.js';
+export { withdrawApplication } from './applications/application/withdraw-application.js';
 export {
   decideDuplicatePerson,
   flagDuplicatePersons,
@@ -116,23 +124,19 @@ export type {
   HqEquivalenceWrite,
   TenantEquivalenceWrite,
 } from './equivalence/application/equivalence.js';
+export { fileAppeal, respondToOffer } from './offers/application/applicant-decisions.js';
+export { decideAppeal, listDecisionAppeals } from './offers/application/appeals.js';
 export {
-  decideAppeal,
-  decideApplication,
   decideConditionWaiver,
-  decideOfferCondition,
-  expireOffers,
-  fileAppeal,
-  issueOffer,
   listConditionWaivers,
-  listDecisionAppeals,
-  readHqOffers,
-  readOwnOffers,
-  readTenantOffers,
   requestConditionWaiver,
-  respondToOffer,
+} from './offers/application/condition-waivers.js';
+export {
+  decideApplication,
+  decideOfferCondition,
+  issueOffer,
   withdrawOffer,
-} from './offers/application/offers.js';
+} from './offers/application/counsellor-decisions.js';
 export type {
   ApplicantOfferWrite,
   ApplicantOffersOutcome,
@@ -142,7 +146,9 @@ export type {
   OfferStaffCaller,
   StaffOffersOutcome,
   TenantOfferWrite,
-} from './offers/application/offers.js';
+} from './offers/application/offer-access.js';
+export { expireOffers } from './offers/application/offer-expiry.js';
+export { readHqOffers, readOwnOffers, readTenantOffers } from './offers/application/offer-views.js';
 export {
   publishApplicantNotices,
   readApplicantNotice,
