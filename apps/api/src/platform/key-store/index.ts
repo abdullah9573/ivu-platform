@@ -19,3 +19,5 @@ export type {
   PersonalDataKeyStore,
 } from './key-store.js';
 export { UnconfiguredKeyStore, createPersonalDataKeyStore } from './key-store-factory.js';
+export { ROW_KEY_SWEEP_PAGE, runRowKeySweep } from './row-key-sweep.js';
+export type { RowKeySweep, RowKeySweepResult } from './row-key-sweep.js';

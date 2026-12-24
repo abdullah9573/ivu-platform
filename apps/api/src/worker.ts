@@ -70,11 +70,11 @@ function moduleJobs(
       // of converted leads after a legal hold (task 24).
       admissionsJobSet(keyStore),
       // The enrollment sweep and the student person-link repair (task 28).
-      sisJobSet(),
+      sisJobSet(keyStore),
       // The break-glass review opening and the export expiry (task 57).
       hqAccessJobSet(),
       // The routing of sensitive helpdesk cases that wait for a specialist (task 55).
-      helpdeskJobSet(),
+      helpdeskJobSet(keyStore),
     ];
   } catch (error) {
     return exitOnConfigError(error);

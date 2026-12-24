@@ -23,6 +23,7 @@ import {
   type RetentionRuleFacts,
 } from '../domain/request-rules.js';
 import { leadKeysPending, shredConvertedLeads } from '../../../admissions/index.js';
+import { destroyAccommodationKeys } from '../../../sis/index.js';
 import { requestRow } from '../infrastructure/request-store.js';
 import { openInvitationCandidates } from './invitation-candidates.js';
 import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js';
@@ -39,7 +40,8 @@ import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js
 //    safe to repeat): the identity record in a core-only transaction
 //    (core.erase_person_identity(), allowed only by privacy for this
 //    approved request without a hold), the blind indexes and keys of leads
-//    converted from the person (admissions, task 24), then the person's data key is
+//    converted from the person (admissions, task 24), then the own keys of
+//    the person's accommodations (sis, task 67c) and the person's data key are
 //    destroyed in the key store while the privacy holds lock is held, and
 //    each task is marked done with who and when. The identity-provider
 //    account is a manual step an officer confirms. The request completes
@@ -432,6 +434,14 @@ export async function executeErasure(
     });
     if (state.pending.has('key_store')) {
       if (dekId === null) throw new NotFoundException();
+      // Each accommodation has its own key, which the person's key does not
+      // cover (task 67c, D15): sis destroys them first, one per transaction,
+      // asking privacy again (under the holds lock) whether this approved
+      // erasure allows it. A failure keeps the key step pending.
+      await destroyAccommodationKeys(db, keyStore, context, {
+        personId: state.subject,
+        requestId,
+      });
       // The key goes last, under the privacy holds lock (advisory key 24) so
       // a hold placed meanwhile either stops it or waits; the task guard
       // checks the hold again in the same transaction.
