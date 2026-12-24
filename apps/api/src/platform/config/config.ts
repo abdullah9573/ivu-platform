@@ -94,6 +94,12 @@ const baseSchema = z.object({
   // rate limit are live (owner decision 2026-12-18; Milestone 1 task 12), so
   // production refuses `true` for now. Local development may turn it on.
   SELF_REGISTRATION_ENABLED: booleanFlag.default(false),
+  // Settings that choose an outside company end in _PROVIDER, _SCANNER or
+  // _EXPORTER, are enums, and list their local fakes in a LOCAL_* list. Where
+  // a setting can be off, the off value is `none`; a setting without `none`
+  // (EMAIL_PROVIDER, MALWARE_SCANNER) must use a real provider in production.
+  // The subprocessor register test (SEC-11, Milestone 1 task 49,
+  // docs/security/subprocessors.md) finds them by that name.
   // Accounting exports (FINF-06; Milestone 1 task 17, Decisions 17 of the
   // milestone list): `none` until finance chooses the accounting system
   // (before Phase 2 settlements), or `csv-fake`, the in-memory CSV stand-in,
