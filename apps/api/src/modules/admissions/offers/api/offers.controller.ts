@@ -60,24 +60,21 @@ import {
 } from '../../../../platform/index.js';
 import { ADMISSIONS_APPLICANT_CLIENT_IDS } from '../../leads/api/admissions-tokens.js';
 import { idempotencyOf, leadCaller } from '../../leads/api/leads.controller.js';
+import { fileAppeal, respondToOffer } from '../application/applicant-decisions.js';
+import { decideAppeal, listDecisionAppeals } from '../application/appeals.js';
 import {
-  decideAppeal,
-  decideApplication,
   decideConditionWaiver,
-  decideOfferCondition,
-  fileAppeal,
-  issueOffer,
   listConditionWaivers,
-  listDecisionAppeals,
-  readHqOffers,
-  readOwnOffers,
-  readTenantOffers,
   requestConditionWaiver,
-  respondToOffer,
+} from '../application/condition-waivers.js';
+import {
+  decideApplication,
+  decideOfferCondition,
+  issueOffer,
   withdrawOffer,
-  type ApplicantOfferWrite,
-  type OfferApplicantCaller,
-} from '../application/offers.js';
+} from '../application/counsellor-decisions.js';
+import type { ApplicantOfferWrite, OfferApplicantCaller } from '../application/offer-access.js';
+import { readHqOffers, readOwnOffers, readTenantOffers } from '../application/offer-views.js';
 
 // Offer, waitlist and appeal routes (Milestone 1 task 27; SRS CMS-ADM-04;
 // milestone Q-16, Decisions 17, 50, 51). The counsellor of the handling
