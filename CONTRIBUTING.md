@@ -13,7 +13,7 @@ Read `AGENTS.md` first: it holds the rules for everyone, people and AI agents al
 
 1. One task = one branch = one pull request. Never push to `main` directly.
 2. Branch name: `<type>/<module>/<task>`, for example `feat/web/app-skeleton`.
-3. Commit subject and pull request title: `<type>(<module>): <description>`, at most 100 characters. Types: feat, fix, docs, refactor, test, chore, ci, build, perf, style, revert.
+3. Commit subject and pull request title: `<type>(<module>): <description>`, commit subjects at most 72 characters and pull request titles at most 66 (`AGENTS.md` section 6). Types: feat, fix, docs, refactor, test, chore, ci, build, perf, style, revert.
 4. Before you open or update a pull request, commit your work, run local CI and paste its summary into the pull request:
 
    ```sh
@@ -52,7 +52,7 @@ Built by the frontend developer in parallel with Milestone 0. The owner's design
   - TanStack Table for normal tables; AG Grid Community for heavy grids.
   - Zod schemas from `packages/contracts`.
   - Vitest with jsdom, Testing Library (`@testing-library/react`, `user-event`, `jest-dom`), `@vitejs/plugin-react` and `axe-core` for unit and component tests (decision log 2026-12-19); Playwright with axe for end-to-end and accessibility tests (WCAG 2.2 AA).
-- **Folders (ADR-009):** the app lives in `apps/web`. It may import `packages/*`, never `apps/api`. Until an ESLint boundary element for `apps/web` exists, "never `apps/api`" is a review rule; add that element with the app skeleton. Shared API schemas go in `packages/contracts/<module>/`; that package does not exist yet and is created on first use. The backend (the API) owns the contracts; the frontend developer proposes a new or changed contract in a pull request (decision log, 2026-12-18, `GET /v1/me` row).
+- **Folders (ADR-009):** the app lives in `apps/web`. It may import `packages/*`, never `apps/api`. Until an ESLint boundary element for `apps/web` exists, "never `apps/api`" is a review rule; add that element with the app skeleton. Shared API schemas go in `packages/contracts/src/<module>/` (`@ivu/contracts`). The backend (the API) owns the contracts; the frontend developer proposes a new or changed contract in a pull request (decision log, 2026-12-18, `GET /v1/me` row).
 - **Next.js is a thin layer** (architecture section 12, items 12 and 16):
   - No business rules or permission decisions in Next.js. Every authorization decision is made in the NestJS API; a check in Next.js is only an extra layer. The UI shows or hides pages only from `GET /v1/me` (task 14: the caller's permission codes and object scopes per tenant), never from role names.
   - Server actions and route handlers hold no business logic.
