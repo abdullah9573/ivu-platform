@@ -1,4 +1,5 @@
 import * as z from 'zod';
+import { courseOutcomeSchema, licenseSchema, unitSchema } from './refdata-content-schema.js';
 import {
   id,
   catalogCode,
@@ -105,6 +106,12 @@ export const curriculumFileSchema = z.strictObject({
                 .min(1),
             }),
           ),
+          /**
+           * The course content (Milestone 2 task 14): outcomes and units.
+           * Optional, so files written before it keep their data hash.
+           */
+          outcomes: z.array(courseOutcomeSchema).max(50).optional(),
+          units: z.array(unitSchema).max(200).optional(),
         }),
       ),
     }),
@@ -238,6 +245,11 @@ export const curriculumFileSchema = z.strictObject({
    * between two frameworks is approved only through such a row; a human
    * approver still decides every request.
    */
+  /**
+   * Licenses of content assets (Milestone 2 task 14, LMS-COURSE-06).
+   * Optional so a file written before them stays valid.
+   */
+  licenses: z.array(licenseSchema).optional(),
   equivalenceMappings: z
     .array(
       z.strictObject({
