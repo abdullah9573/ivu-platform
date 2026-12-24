@@ -1397,6 +1397,51 @@ describe('course registration (M1-29, CMS-SIS-03)', () => {
       expect(left.value.waitlistEntries[0]).toMatchObject({ id: place.id, status: 'withdrawn' });
     });
 
+    it("ignores a forged self-step mark on the registrar's steps (no self-approval)", async () => {
+      // The registrar is also a student; a session sets the mark itself and
+      // calls a registrar definer on its own record: still refused. (A
+      // program enrollment through franchise B: the earlier own-record test
+      // linked the registrar to franchise A.)
+      const own = await newStudent(franchiseB, registrar.personId);
+      const access = await loadCallerAccess(api.writer, registrar.personId);
+      const answer = await withTransactionContext(
+        api.writer,
+        staffContext(registrar.personId, access.tenantIds),
+        async (tx) => {
+          await tx.execute(
+            sql`SELECT pg_catalog.set_config('sis.own_step', ${registrar.personId}, true)`,
+          );
+          return tx.execute(
+            sql`SELECT sis.add_course_enrollment(${own.programEnrollmentId}::uuid,
+                     ${offerings.ex101s1!}::uuid, NULL, NULL, NULL)`,
+          );
+        },
+      ).then(
+        () => 'done',
+        (error: Error) => (error.cause as Error | undefined)?.message ?? error.message,
+      );
+      expect(answer).toContain('sis.self_approval');
+    });
+
+    it('caps own adds and waitlist places at 20 a day (429)', async () => {
+      const student = await signedInStudent();
+      for (let cycle = 0; cycle < 20; cycle += 1) {
+        const row = (await ownAdd(student, offerings.ex101s1!)).value.courseEnrollments.find(
+          (entry) => entry.status === 'enrolled',
+        )!;
+        await endOwnCourseEnrollment(
+          api.writer,
+          { personId: student.studentId, idempotency: idem(OWN_DROP) },
+          row.id,
+          'drop',
+        );
+      }
+      expect(await problemOf(ownAdd(student, offerings.ex101s1!))).toEqual({
+        status: 429,
+        code: 'sis.self_change_limit',
+      });
+    });
+
     it('follows the catalog: without the student role holding the code, the definer refuses', async () => {
       const student = await signedInStudent();
       const setCode = (statement: string) =>

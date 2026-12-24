@@ -125,7 +125,7 @@
       "summary": "Owner decision 2026-12-24 (three role additions): franchise_director gets franchise.dashboard.read (read-only, audited); franchise_admin gets franchise.agreement.read confirmed for its own renewal case, new franchise.remediation_evidence.submit and core.file.upload (to upload that evidence; the purpose rule limits uploads); student gets sis.enrolment.change_own confirmed (task 29b self-service course changes). No new roles, grants, removals or conflicts. Owner approves on the pull request.",
       "preparedBy": "lead_agent",
       "approver": "owner",
-      "pullRequest": 134,
+      "pullRequest": 139,
       "dataSha256": "cd1d279d2b1e5ddb85e23bb80c855f2a93fe8ff353952813538fe7c48266754c"
     }
   ],

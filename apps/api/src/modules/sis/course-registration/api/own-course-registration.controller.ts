@@ -51,6 +51,7 @@ export class JoinOwnWaitlistDto extends createZodDto(JoinWaitlistRequestSchema) 
 
 /** A few ids (API-4); ending a course or a place takes no body. */
 const SMALL_BODY = 2 * 1024;
+// 429 (the daily cap, `sis.self_change_limit`) is on every route already.
 const WRITE_ERRORS = [403, 404, 409, 422] as const;
 
 function ownWriteOf(

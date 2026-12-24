@@ -66420,7 +66420,7 @@ CREATE POLICY courses_own_update ON sis.course_enrollments FOR UPDATE TO fn_sis_
 -- Name: waitlist_entries courses_own_update; Type: POLICY; Schema: sis; Owner: app_migrator
 --
 
-CREATE POLICY courses_own_update ON sis.waitlist_entries FOR UPDATE TO fn_sis_courses USING (((status = ANY (ARRAY['waiting'::text, 'offered'::text])) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text))) WITH CHECK (((status = ANY (ARRAY['accepted'::text, 'withdrawn'::text])) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text)));
+CREATE POLICY courses_own_update ON sis.waitlist_entries FOR UPDATE TO fn_sis_courses USING (((status = ANY (ARRAY['waiting'::text, 'offered'::text])) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text))) WITH CHECK (((status = ANY (ARRAY['offered'::text, 'accepted'::text, 'withdrawn'::text])) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text)));
 
 --
 -- Name: course_enrollments courses_select; Type: POLICY; Schema: sis; Owner: app_migrator
