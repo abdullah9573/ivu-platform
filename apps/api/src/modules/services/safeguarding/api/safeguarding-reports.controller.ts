@@ -25,7 +25,8 @@ import {
   type Principal,
   type RequestAuthorization,
 } from '../../../../platform/index.js';
-import { readOwnReport, reportConcern } from '../application/safeguarding.js';
+import { readOwnReport } from '../application/own-reports.js';
+import { reportConcern } from '../application/report-concern.js';
 import { idempotencyOf, safeguardingCaller } from './safeguarding-caller.js';
 import { SERVICES_ALERT_SINK, SERVICES_KEY_STORE } from './safeguarding-tokens.js';
 
