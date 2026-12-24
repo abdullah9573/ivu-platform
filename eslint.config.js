@@ -149,7 +149,8 @@ const SIZE_DATA_MANIFESTS = [
 ];
 
 // TODO(SIZE-1): files that were over 400 lines when the limit came in. Split
-// each by responsibility and remove it from this list; never add a file.
+// each by responsibility and remove it from this list; never add a file
+// (scripts/ci/size-limit-lists.test.js fails when a list grows).
 const OVERSIZED_FILES = [
   'apps/api/src/modules/admissions/applications/application/applications.ts',
   'apps/api/src/modules/admissions/catalog/application/public-catalog.ts',
