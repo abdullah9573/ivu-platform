@@ -336,6 +336,15 @@ describe('the website CMS (M1-33, CMS-AWARD-04)', () => {
     });
     const current = await payload.findByID({ collection: 'policies', id: first.id, depth: 0 });
     expect(current.title).toBe('Example refund policy v1');
+    // A policy keeps its history: never deleted, not even by a publisher.
+    await expectForbidden(
+      payload.delete({
+        collection: 'policies',
+        id: first.id,
+        user: publisher,
+        overrideAccess: false,
+      }),
+    );
   });
 
   it('never shows a draft or an old version to an anonymous reader', async () => {

@@ -66,6 +66,7 @@ export function contentCollection(
   labels: { readonly singular: string; readonly plural: string },
   fields: readonly Field[],
   keepVersions: number = MAX_VERSIONS_PER_DOCUMENT,
+  deletable: boolean = true,
 ): CollectionConfig {
   return {
     slug,
@@ -76,7 +77,9 @@ export function contentCollection(
       readVersions: editors,
       create: editors,
       update: editors,
-      delete: publishers,
+      // A delete takes every version with it, so a collection whose history
+      // must stay is never deleted, only unpublished.
+      delete: deletable ? publishers : () => false,
     },
     versions: { drafts: true, maxPerDoc: keepVersions },
     hooks: {

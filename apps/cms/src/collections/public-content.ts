@@ -33,14 +33,16 @@ export const News: CollectionConfig = contentCollection(
 
 /**
  * Policies (privacy, refunds, academic integrity): every version is kept
- * (0 = no pruning), so the text that applied when a student enrolled can
- * always be shown (AGENTS.md: history that matters is kept).
+ * (0 = no pruning) and a policy is never deleted, only unpublished, so the
+ * text that applied when a student enrolled can always be shown (AGENTS.md:
+ * history that matters is append-only).
  */
 export const Policies: CollectionConfig = contentCollection(
   'policies',
   { singular: 'Policy', plural: 'Policies' },
   [slugField, { name: 'effectiveFrom', type: 'date', required: true }, body],
   0,
+  false,
 );
 
 /** Approved franchise opportunities (FMS-04); the public site links each to the one task 19 application form. */
