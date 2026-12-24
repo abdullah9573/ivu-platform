@@ -5,6 +5,7 @@ import { registerFakePerson, fakeEmail } from '../../../platform/db/testing/iden
 import {
   addCourseEnrollment,
   approveEnrollmentOverride,
+  countCurrentEnrollments,
 } from '../course-registration/application/course-registration.js';
 import { publishTransferNotices, TRANSFER_NOTICE_EVENT } from './application/transfer-notices.js';
 import { approveTransfer } from './application/approve-transfer.js';
@@ -191,7 +192,12 @@ describe('student transfers (M1-30, OPS-06)', () => {
         [student.studentId],
       );
       expect(before).toEqual({ programs: 1, courses: 1 });
+      const countA = await countCurrentEnrollments(w.worker.writerPool, w.franchiseA);
+      const countB = await countCurrentEnrollments(w.worker.writerPool, w.franchiseB);
       const approved = await w.approve(transferId);
+      // The teach-out funding re-check counts by the serving tenant.
+      expect(await countCurrentEnrollments(w.worker.writerPool, w.franchiseA)).toBe(countA - 1);
+      expect(await countCurrentEnrollments(w.worker.writerPool, w.franchiseB)).toBe(countB + 1);
       expect(approved.value).toMatchObject({ status: 'completed', toTenantId: w.franchiseB });
       expect(approved.value.effectiveAt).not.toBeNull();
 

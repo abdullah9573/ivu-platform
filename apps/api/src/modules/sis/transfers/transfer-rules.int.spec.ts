@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { HQ_TENANT_ID, withTransactionContext } from '../../../platform/index.js';
-import { type FakePerson } from '../../../platform/db/testing/identity-fixtures.js';
+import {
+  fakeEmail,
+  registerFakePerson,
+  type FakePerson,
+} from '../../../platform/db/testing/identity-fixtures.js';
 import { addCourseEnrollment } from '../course-registration/application/course-registration.js';
 import { repairTransferLinks } from './application/transfer-links.js';
 import { completeDueTransfers } from './application/transfer-completions.js';
@@ -37,7 +41,8 @@ describe('student transfer rules (M1-30)', () => {
 
   describe('effective dates (OPS-06)', () => {
     it('keeps a future-dated approval until its day, then the worker completes it', async () => {
-      const student = await w.newStudent(w.franchiseA);
+      const person = await registerFakePerson(w.api, w.keyStore, fakeEmail('future-student'));
+      const student = await w.newStudent(w.franchiseA, person.personId);
       const { value } = await w.request(student, w.franchiseC);
       await w.accept(value.id, w.franchiseC, w.adminC);
       await w.comment(value.id, w.franchiseA, w.adminA);
@@ -70,6 +75,14 @@ describe('student transfer rules (M1-30)', () => {
       });
       expect((await completeDueTransfers(w.worker.writer)).completed).toBeGreaterThanOrEqual(1);
       expect(await w.openLinks(student.studentId)).toEqual([w.franchiseC]);
+      // The person links follow at once, so the notice's email can go.
+      const personLinks = await w.ownerRead<{ tenant_id: string }>(
+        ['core.person_tenant_links'],
+        `SELECT tenant_id::text FROM core.person_tenant_links
+          WHERE person_id = $1 AND reason = 'student' AND valid_to IS NULL`,
+        [student.studentId],
+      );
+      expect(personLinks.map((row) => row.tenant_id)).toContain(w.franchiseC);
       const [done] = (await readOwnTransfers(w.api.reader, student.studentId)).items;
       expect(done).toMatchObject({ id: value.id, status: 'completed' });
       expect(done!.completedAt).not.toBeNull();
@@ -406,6 +419,46 @@ describe('student transfer rules (M1-30)', () => {
       );
       expect(await repairTransferLinks(w.worker.writerPool)).toBeGreaterThanOrEqual(1);
       expect(await w.openLinks(student.studentId)).toEqual([w.franchiseB]);
+    });
+  });
+
+  describe('the delivering tenant of later courses (task 29 TODO(M1-30))', () => {
+    it('is HQ once the receiving franchise left and HQ teaches the student out', async () => {
+      const student = await w.newStudent(w.franchiseA);
+      const { value } = await w.request(student, w.franchiseB);
+      await w.accept(value.id, w.franchiseB, w.adminB);
+      await w.comment(value.id, w.franchiseA, w.adminA);
+      await w.approve(value.id);
+      // B exits: its link closes and HQ teaches out (as task 51 does).
+      await w.asDefinerOwner('fn_sis_links', async (client) => {
+        await client.query(
+          `UPDATE sis.student_tenant_links SET valid_to = now()
+            WHERE student_id = $1 AND tenant_id = $2 AND valid_to IS NULL`,
+          [student.studentId, w.franchiseB],
+        );
+        await client.query(
+          `INSERT INTO sis.student_tenant_links (student_id, tenant_id, valid_from, reason,
+                                                 source_type, source_id)
+           VALUES ($1, $2, now(), 'teach_out', 'teach_out_plan', $3)`,
+          [student.studentId, HQ_TENANT_ID, randomUUID()],
+        );
+      });
+      const body = {
+        programEnrollmentId: student.programEnrollmentId,
+        courseOfferingId: w.offerings.ex101!,
+      };
+      const added = await addCourseEnrollment(
+        w.api.writer,
+        await w.writeOf(w.registrar, ADD, body),
+        student.studentId,
+        body,
+      );
+      const delivering = await w.ownerRead<{ tenant: string }>(
+        ['sis.course_enrollments'],
+        'SELECT delivering_tenant_id::text AS tenant FROM sis.course_enrollments WHERE id = $1',
+        [added.value.courseEnrollments[0]!.id],
+      );
+      expect(delivering[0]!.tenant).toBe(HQ_TENANT_ID);
     });
   });
 });

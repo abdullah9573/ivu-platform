@@ -88,6 +88,7 @@ interface TenantTransferRow {
   readonly row_version: number;
 }
 
+/** A franchise's transfers through sis.tenant_transfers(), never naming the other franchise. */
 export async function tenantTransfersIn(
   tx: ContextTransaction,
   tenantId: string,
