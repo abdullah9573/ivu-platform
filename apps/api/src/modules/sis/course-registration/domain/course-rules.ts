@@ -52,6 +52,14 @@ export const COURSE_ERROR_STATUS = {
   // The continuing-study gate (compliance, task 29): no current program
   // enrollment of the student.
   'compliance.not_continuing_student': 409,
+  // The student record (Milestone 1 task 67): accommodations from agreed
+  // accessibility cases (services' own fixed codes pass through).
+  'sis.requester_not_student': 409,
+  'sis.accommodation_type_unknown': 422,
+  'sis.accommodation_exists': 409,
+  'services.permission_denied': 403,
+  'services.ticket_not_found': 404,
+  'services.accommodation_not_agreed': 409,
 } as const;
 
 /** A course registration refusal code. */
@@ -64,14 +72,15 @@ export function isCourseErrorCode(value: string): value is CourseErrorCode {
 
 /**
  * The refusal code behind a database error, if any: the fixed code that
- * starts the message of a sis definer or guard (`sis.<code>: ...`). Walks
+ * starts the message of a sis definer or guard (`sis.<code>: ...`), or of
+ * the services definer it calls (`services.<code>: ...`, task 67). Walks
  * the `cause` chain (Drizzle wraps pg errors); never returns the database
  * message itself (threat model PG-8, API-5).
  */
 export function courseErrorOf(error: unknown): CourseErrorCode | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
-    const code = /^(sis\.[a-z_]+):/.exec(current.message)?.[1];
+    const code = /^((?:sis|services)\.[a-z_]+):/.exec(current.message)?.[1];
     if (code !== undefined && isCourseErrorCode(code)) return code;
     current = current.cause;
   }
@@ -86,5 +95,6 @@ export function duplicateCodeOf(constraint: string | undefined): CourseErrorCode
   if (constraint === 'waitlist_entries_one_live') return 'sis.waitlist_entry_duplicate';
   if (constraint === 'holds_one_open_per_type') return 'sis.hold_exists';
   if (constraint === 'enrollment_overrides_once') return 'sis.override_exists';
+  if (constraint === 'accommodations_once_per_case') return 'sis.accommodation_exists';
   return 'sis.course_enrollment_duplicate';
 }
