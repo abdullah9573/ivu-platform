@@ -2,17 +2,27 @@
 -- (Milestone 1 task 52; SRS TEN-09 "securely delete eligible local copies";
 -- task 23 leads, task 24 applications; D14 crypto-shredding).
 --
--- New definers, owner fn_tenant_offboarding, each for the offboarding
--- caller only (core.offboarding_tenants() refuses anyone else):
+-- New definers, owner fn_tenant_offboarding; those for app_api serve the
+-- offboarding caller only (core.offboarding_tenants() refuses anyone
+-- else), the three for app_worker (the deferred deletion) check no caller
+-- and act only on leads of offboardings whose local-copies step is done
+-- (core.offboarded_pending_tenants()):
 --   admissions.offboarding_leads(tenant): the leads of the franchise and
 --     its centres not yet shredded, with their data keys and whether each
 --     was converted. A lead that never became an application is a local
 --     copy: the API destroys its data key (its name, email and phone become
 --     unreadable); a converted lead is kept with the applicant's admissions
 --     record.
---   admissions.shred_offboarded_leads(tenant, leads): once their keys are
---     destroyed, clears the leads' blind indexes and records the shred and
---     the key's destruction (D14), so no duplicate check matches them.
+--   admissions.claim_offboarding_lead(tenant, lead) and
+--     admissions.mark_offboarding_lead_shredded(tenant, lead): one lead per
+--     transaction, under the holds lock: the key is claimed (refused under
+--     a legal hold), destroyed by the API and the shred recorded (blind
+--     indexes cleared, D14), so no duplicate check matches it.
+--   admissions.pending_offboarded_leads(limit),
+--   admissions.claim_offboarded_lead(tenant, lead) and
+--   admissions.mark_offboarded_lead_shredded(tenant, lead) (app_worker):
+--     the same for leads kept under a hold at the offboarding, once the
+--     hold is released.
 --   admissions.offboarding_lead_counts(tenant): shredded and converted
 --     leads, the final state for the evidence.
 --   admissions.offboarding_export_rows(tenant, detailed): the franchise's
@@ -38,19 +48,14 @@ DECLARE
   v_count bigint;
   v_cap integer;
 BEGIN
-  -- A signed-in person, except the deferred shred of fn_admissions_submit,
-  -- which the worker runs after a legal hold ends (task 24).
-  IF v_me IS NULL AND NOT v_submit THEN
-    RAISE EXCEPTION 'admissions.lead_needs_person: leads are changed by a signed-in person'
-      USING ERRCODE = 'insufficient_privilege';
-  END IF;
   -- The offboarding of an exited franchise shreds the leads that never
   -- became an application (task 52, TEN-09, D14), once their data keys are
   -- destroyed: both blind indexes are cleared and the shred and the key's
-  -- destruction are recorded, nothing else changes. Only its definer
-  -- (admissions.shred_offboarded_leads(), owner fn_tenant_offboarding).
+  -- destruction are recorded, nothing else changes. Only its definers
+  -- (owner fn_tenant_offboarding): the offboarding step, with its caller,
+  -- and the worker's deferred deletion after a legal hold, without one.
   IF CURRENT_USER = 'fn_tenant_offboarding' THEN
-    IF TG_OP <> 'UPDATE' OR v_me IS NULL OR OLD.status = 'converted'
+    IF TG_OP <> 'UPDATE' OR OLD.status = 'converted'
        OR OLD.pii_shredded_at IS NOT NULL
        OR NEW.email_hmac IS NOT NULL OR NEW.phone_hmac IS NOT NULL
        OR (pg_catalog.to_jsonb(NEW) - ARRAY['email_hmac', 'phone_hmac', 'pii_shredded_at',
@@ -69,6 +74,12 @@ BEGIN
     NEW.updated_at := pg_catalog.now();
     NEW.row_version := OLD.row_version + 1;
     RETURN NEW;
+  END IF;
+  -- A signed-in person, except the deferred shred of fn_admissions_submit,
+  -- which the worker runs after a legal hold ends (task 24).
+  IF v_me IS NULL AND NOT v_submit THEN
+    RAISE EXCEPTION 'admissions.lead_needs_person: leads are changed by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF TG_OP = 'INSERT' THEN
     IF v_me IS NULL THEN
@@ -274,26 +285,67 @@ $fn$;
 COMMENT ON FUNCTION admissions.offboarding_leads(uuid) IS
   'The unshredded leads of an exited franchise and its centres with their data keys, for the offboarding caller only (task 52).';
 
-CREATE FUNCTION admissions.shred_offboarded_leads(p_tenant_id uuid, p_lead_ids uuid[])
-  RETURNS integer
+-- The offboarding step deletes one lead per transaction, like the worker:
+-- the claim takes the holds lock (advisory key 24) and refuses while any
+-- tenant of the franchise is under a legal hold; the key is destroyed and
+-- the shred marked before the commit, so the lock covers all three and a
+-- hold placed meanwhile waits (task 46 rule). For the offboarding caller
+-- only (core.offboarding_tenants()).
+CREATE FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid)
+  RETURNS uuid
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
-  v_count integer;
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+  v_dek uuid;
 BEGIN
-  UPDATE admissions.leads l
-     SET email_hmac = NULL, phone_hmac = NULL
-   WHERE l.tenant_id = ANY (core.offboarding_tenants(p_tenant_id))
-     AND l.id = ANY (p_lead_ids) AND l.status <> 'converted' AND l.pii_shredded_at IS NULL;
-  GET DIAGNOSTICS v_count = ROW_COUNT;
-  RETURN v_count;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.released_at IS NULL AND h.scope_type = 'tenant'
+                AND h.scope_id = ANY (v_tenants)) THEN
+    RAISE EXCEPTION 'privacy.tenant_on_hold: a legal hold covers this franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  SELECT l.dek_id INTO v_dek FROM admissions.leads l
+   WHERE l.tenant_id = ANY (v_tenants) AND l.id = p_lead_id
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL
+     FOR UPDATE;
+  RETURN v_dek;
 END
 $fn$;
-COMMENT ON FUNCTION admissions.shred_offboarded_leads(uuid, uuid[]) IS
-  'Records the shred of unconverted leads of an exited franchise whose keys were destroyed and clears their blind indexes, for the offboarding caller only (task 52).';
+COMMENT ON FUNCTION admissions.claim_offboarding_lead(uuid, uuid) IS
+  'The data key of an unconverted, unshredded lead of an exited franchise while no legal hold covers it, holding the holds lock; for the offboarding caller only (task 52).';
+
+CREATE FUNCTION admissions.mark_offboarding_lead_shredded(p_tenant_id uuid, p_lead_id uuid)
+  RETURNS boolean
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
+BEGIN
+  -- The claim's checks again (a direct call never marks a held lead).
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.released_at IS NULL AND h.scope_type = 'tenant'
+                AND h.scope_id = ANY (v_tenants)) THEN
+    RAISE EXCEPTION 'privacy.tenant_on_hold: a legal hold covers this franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE admissions.leads l
+     SET email_hmac = NULL, phone_hmac = NULL
+   WHERE l.tenant_id = ANY (v_tenants) AND l.id = p_lead_id
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL;
+  RETURN FOUND;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.mark_offboarding_lead_shredded(uuid, uuid) IS
+  'Records the shred of a lead whose key the offboarding step destroyed, in the claim''s transaction; for the offboarding caller only (task 52).';
 
 CREATE FUNCTION admissions.offboarding_lead_counts(p_tenant_id uuid)
   RETURNS TABLE (shredded bigint, unshredded bigint, converted bigint)
@@ -318,7 +370,7 @@ COMMENT ON FUNCTION admissions.offboarding_lead_counts(uuid) IS
 
 CREATE FUNCTION admissions.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean)
   RETURNS TABLE (record_type text, record_id uuid, status text, code text, record_date date,
-                 end_date date, n bigint)
+                 end_date date, n bigint, person_id uuid)
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER
@@ -334,14 +386,14 @@ BEGIN
     END IF;
     RETURN QUERY
       (SELECT 'lead'::text, l.id, l.status, l.campaign_source,
-              (l.created_at AT TIME ZONE 'UTC')::date, NULL::date, 1::bigint
+              (l.created_at AT TIME ZONE 'UTC')::date, NULL::date, 1::bigint, NULL::uuid
          FROM admissions.leads l
         WHERE l.tenant_id = ANY (v_tenants)
         ORDER BY l.id
         LIMIT 100001)
       UNION ALL
       (SELECT 'application'::text, a.id, a.status, NULL::text,
-              (a.submitted_at AT TIME ZONE 'UTC')::date, NULL::date, 1::bigint
+              (a.submitted_at AT TIME ZONE 'UTC')::date, NULL::date, 1::bigint, a.person_id
          FROM admissions.applications a
         WHERE a.handling_tenant_id = ANY (v_tenants)
         ORDER BY a.id
@@ -349,13 +401,13 @@ BEGIN
   ELSE
     RETURN QUERY
       SELECT 'lead'::text, NULL::uuid, l.status, NULL::text, NULL::date, NULL::date,
-             count(*)::bigint
+             count(*)::bigint, NULL::uuid
         FROM admissions.leads l
        WHERE l.tenant_id = ANY (v_tenants)
        GROUP BY l.status
       UNION ALL
       SELECT 'application'::text, NULL::uuid, a.status, NULL::text, NULL::date, NULL::date,
-             count(*)::bigint
+             count(*)::bigint, NULL::uuid
         FROM admissions.applications a
        WHERE a.handling_tenant_id = ANY (v_tenants)
        GROUP BY a.status;
@@ -365,27 +417,114 @@ $fn$;
 COMMENT ON FUNCTION admissions.offboarding_export_rows(uuid, boolean) IS
   'The leads and applications of an exited franchise for its offboarding export: counts per status, or per record under a recorded lawful basis (task 52).';
 
+-- The deferred deletion (task 52): a lead kept under a legal hold at the
+-- offboarding is deleted by the worker once no hold covers its franchise.
+-- The worker lists the pending leads, then per lead, in one transaction,
+-- claims the key (the holds lock, advisory key 24, is taken and held, so a
+-- hold placed meanwhile waits), destroys it and marks the shred.
+CREATE FUNCTION admissions.pending_offboarded_leads(p_limit integer)
+  RETURNS TABLE (tenant_id uuid, lead_id uuid)
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+  SELECT l.tenant_id, l.id FROM admissions.leads l
+   WHERE l.tenant_id = ANY (core.offboarded_pending_tenants())
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL
+   ORDER BY l.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 0), 1000)
+$fn$;
+COMMENT ON FUNCTION admissions.pending_offboarded_leads(integer) IS
+  'Unconverted leads of offboarded franchises still waiting for deletion, for the worker (task 52).';
+
+CREATE FUNCTION admissions.claim_offboarded_lead(p_tenant_id uuid, p_lead_id uuid)
+  RETURNS uuid
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_dek uuid;
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.released_at IS NULL AND h.scope_type = 'tenant'
+                AND h.scope_id = ANY (core.offboarding_set_of(p_tenant_id))) THEN
+    RETURN NULL;
+  END IF;
+  SELECT l.dek_id INTO v_dek FROM admissions.leads l
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id
+     AND l.tenant_id = ANY (core.offboarded_pending_tenants())
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL
+     FOR UPDATE;
+  RETURN v_dek;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.claim_offboarded_lead(uuid, uuid) IS
+  'The data key of a pending offboarded lead while no legal hold covers its franchise, holding the holds lock, else NULL (task 52).';
+
+CREATE FUNCTION admissions.mark_offboarded_lead_shredded(p_tenant_id uuid, p_lead_id uuid)
+  RETURNS boolean
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  -- The claim's checks again (a direct call never marks a held lead).
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+              WHERE h.released_at IS NULL AND h.scope_type = 'tenant'
+                AND h.scope_id = ANY (core.offboarding_set_of(p_tenant_id))) THEN
+    RAISE EXCEPTION 'privacy.tenant_on_hold: a legal hold covers this franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  UPDATE admissions.leads l
+     SET email_hmac = NULL, phone_hmac = NULL
+   WHERE l.tenant_id = p_tenant_id AND l.id = p_lead_id
+     AND l.tenant_id = ANY (core.offboarded_pending_tenants())
+     AND l.status <> 'converted' AND l.pii_shredded_at IS NULL;
+  RETURN FOUND;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.mark_offboarded_lead_shredded(uuid, uuid) IS
+  'Records the shred of a pending offboarded lead whose key the worker destroyed (task 52).';
+
 GRANT USAGE ON SCHEMA app, admissions TO fn_tenant_offboarding;
 GRANT SELECT (tenant_id, id, dek_id, status, campaign_source, created_at, pii_shredded_at)
   ON admissions.leads TO fn_tenant_offboarding;
 GRANT UPDATE (email_hmac, phone_hmac) ON admissions.leads TO fn_tenant_offboarding;
 CREATE POLICY offboarding_select ON admissions.leads FOR SELECT
   TO fn_tenant_offboarding USING (true);
+GRANT USAGE ON SCHEMA privacy TO fn_tenant_offboarding;
+GRANT SELECT (tenant_id, scope_type, scope_id, released_at) ON privacy.legal_holds
+  TO fn_tenant_offboarding;
+CREATE POLICY offboarding_select ON privacy.legal_holds FOR SELECT
+  TO fn_tenant_offboarding USING (true);
 CREATE POLICY offboarding_update ON admissions.leads FOR UPDATE
   TO fn_tenant_offboarding USING (status <> 'converted' AND pii_shredded_at IS NULL)
   WITH CHECK (pii_shredded_at IS NOT NULL);
-GRANT SELECT (id, handling_tenant_id, status, submitted_at)
+GRANT SELECT (id, person_id, handling_tenant_id, status, submitted_at)
   ON admissions.applications TO fn_tenant_offboarding;
 CREATE POLICY offboarding_select ON admissions.applications FOR SELECT
   TO fn_tenant_offboarding USING (true);
 
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION admissions.offboarding_leads(uuid),
-  admissions.shred_offboarded_leads(uuid, uuid[]), admissions.offboarding_lead_counts(uuid),
-  admissions.offboarding_export_rows(uuid, boolean)
+  admissions.claim_offboarding_lead(uuid, uuid), admissions.mark_offboarding_lead_shredded(uuid, uuid),
+  admissions.offboarding_lead_counts(uuid),
+  admissions.offboarding_export_rows(uuid, boolean),
+  admissions.pending_offboarded_leads(integer), admissions.claim_offboarded_lead(uuid, uuid),
+  admissions.mark_offboarded_lead_shredded(uuid, uuid)
   FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION admissions.pending_offboarded_leads(integer),
+  admissions.claim_offboarded_lead(uuid, uuid), admissions.mark_offboarded_lead_shredded(uuid, uuid)
+  TO app_worker;
 GRANT EXECUTE ON FUNCTION admissions.offboarding_leads(uuid),
-  admissions.shred_offboarded_leads(uuid, uuid[]), admissions.offboarding_lead_counts(uuid),
+  admissions.claim_offboarding_lead(uuid, uuid), admissions.mark_offboarding_lead_shredded(uuid, uuid),
+  admissions.offboarding_lead_counts(uuid),
   admissions.offboarding_export_rows(uuid, boolean)
   TO app_api;
 
@@ -393,7 +532,11 @@ GRANT EXECUTE ON FUNCTION admissions.offboarding_leads(uuid),
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA admissions TO fn_tenant_offboarding;
 ALTER FUNCTION admissions.offboarding_leads(uuid) OWNER TO fn_tenant_offboarding;
-ALTER FUNCTION admissions.shred_offboarded_leads(uuid, uuid[]) OWNER TO fn_tenant_offboarding;
+ALTER FUNCTION admissions.claim_offboarding_lead(uuid, uuid) OWNER TO fn_tenant_offboarding;
+ALTER FUNCTION admissions.mark_offboarding_lead_shredded(uuid, uuid) OWNER TO fn_tenant_offboarding;
 ALTER FUNCTION admissions.offboarding_lead_counts(uuid) OWNER TO fn_tenant_offboarding;
 ALTER FUNCTION admissions.offboarding_export_rows(uuid, boolean) OWNER TO fn_tenant_offboarding;
+ALTER FUNCTION admissions.pending_offboarded_leads(integer) OWNER TO fn_tenant_offboarding;
+ALTER FUNCTION admissions.claim_offboarded_lead(uuid, uuid) OWNER TO fn_tenant_offboarding;
+ALTER FUNCTION admissions.mark_offboarded_lead_shredded(uuid, uuid) OWNER TO fn_tenant_offboarding;
 REVOKE CREATE ON SCHEMA admissions FROM fn_tenant_offboarding;

@@ -115,6 +115,10 @@ export const PERMISSION_REGISTRY = {
   // 58): the HQ registrar on the HQ object; the database checks a standard
   // grant again and that the caller is not the letter's student.
   'sis.letter.approve': role,
+  // Reading a student's accommodations (Milestone 1 task 67, Decisions 46):
+  // the HQ registrar, the only holder, on the HQ object; the database checks
+  // it again and audits every read (D15).
+  'sis.accommodation.read': role,
   'assessment.grade.release': role,
   'credentials.credential.issue': role,
   'curriculum.version.review': role,

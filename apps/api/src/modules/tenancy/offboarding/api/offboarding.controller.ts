@@ -433,6 +433,9 @@ export class OffboardingExportController {
   @Post('links')
   @Idempotent()
   @BodyLimit(SMALL_BODY_BYTES)
+  // Bulk data about other people: a fresh second-factor sign-in, so a
+  // stolen session alone never takes the package (security review).
+  @RequireStepUp()
   @SelfPermission('core.self.download_export')
   @Header('Cache-Control', 'no-store')
   @ApiRoute({

@@ -73,7 +73,11 @@
 --   core.refuse_offboarded_resource() (fn_core_tenancy, row trigger on
 --     franchise.tenant_domains and finance.provider_accounts): no new or
 --     newly verified domain and no new provider account under an ended
---     franchise.
+--     franchise; core.refuse_exited_checkout() (row trigger on
+--     finance.checkout_sessions): no new checkout under an exited franchise.
+--   core.offboarded_pending_tenants() and core.offboarding_set_of(tenant)
+--     (fn_core_tenancy): the pending deferred lead deletion and its holds
+--     check.
 --   core.freeze_export_recipient() (row trigger on core.data_exports): the
 --     recipient and lawful basis are set once while requested.
 --
@@ -200,7 +204,7 @@ COMMENT ON COLUMN core.data_exports.lawful_basis_ref IS 'class=internal';
 -- basis (TEN-09; task 52 "Done when"). A basis always comes with its
 -- reference.
 -- Added NOT VALID (every new and changed row is checked at once); the
--- post-deploy half (20261230600110) validates the existing rows, which all
+-- post-deploy half (20261230800110) validates the existing rows, which all
 -- pass (no row has a lawful basis, and no offboarding export exists yet).
 ALTER TABLE core.data_exports
   ADD CONSTRAINT data_exports_lawful_basis_pair
@@ -712,6 +716,14 @@ BEGIN
       RAISE EXCEPTION 'core.offboarding_evidence_missing: record the deletion and retention evidence first'
         USING ERRCODE = '55000';
     END IF;
+    -- Unconverted leads left undeleted are allowed only under a legal hold
+    -- (the admissions worker deletes them after its release).
+    IF (SELECT c.unshredded FROM admissions.offboarding_lead_counts(NEW.tenant_id) c) <> 0
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(core.offboarding_tenants(NEW.tenant_id)) t (id)
+                        WHERE privacy.tenant_on_hold(t.id)) THEN
+      RAISE EXCEPTION 'core.offboarding_leads_left: leads that never became applications are not yet deleted'
+        USING ERRCODE = '55000';
+    END IF;
     NEW.local_copies_deleted_at := pg_catalog.now();
   ELSIF NEW.local_copies_deleted_at IS DISTINCT FROM OLD.local_copies_deleted_at THEN
     RAISE EXCEPTION 'core.offboarding_fixed: a stamp changes once' USING ERRCODE = '23514';
@@ -1050,6 +1062,62 @@ CREATE TRIGGER refuse_verify_under_ended_franchise BEFORE UPDATE OF status
   EXECUTE FUNCTION core.refuse_offboarded_resource();
 CREATE TRIGGER refuse_under_ended_franchise BEFORE INSERT ON finance.provider_accounts
   FOR EACH ROW EXECUTE FUNCTION core.refuse_offboarded_resource();
+-- No checkout opens on a franchise that has exited (only then can its
+-- accounts be disabled), so none can open while they are being disabled
+-- and a captured payment is never lost. A terminated or expired franchise
+-- still takes payments during its exit (task 51).
+CREATE FUNCTION core.refuse_exited_checkout() RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF core.offboarding_franchise_of(NEW.tenant_id) IS NOT NULL THEN
+    RAISE EXCEPTION 'core.tenant_ended: no new checkout under an exited franchise'
+      USING ERRCODE = '55000';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION core.refuse_exited_checkout() IS
+  'Row trigger: refuses a new checkout under an exited franchise (task 52).';
+CREATE TRIGGER refuse_under_exited_franchise BEFORE INSERT ON finance.checkout_sessions
+  FOR EACH ROW EXECUTE FUNCTION core.refuse_exited_checkout();
+
+-- The tenants whose unconverted leads still wait for their deletion: the
+-- exited franchises (and their centres) whose local-copies step is done.
+-- A lead kept under a legal hold at that step is deleted by the admissions
+-- worker once the hold is released (durable pending state, D14).
+CREATE FUNCTION core.offboarded_pending_tenants()
+  RETURNS uuid[]
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  RETURN (SELECT COALESCE(pg_catalog.array_agg(t.tenant), ARRAY[]::uuid[])
+            FROM core.tenant_offboardings o
+           CROSS JOIN LATERAL pg_catalog.unnest(core.exit_tenants(o.tenant_id)) AS t (tenant)
+           WHERE o.local_copies_deleted_at IS NOT NULL);
+COMMENT ON FUNCTION core.offboarded_pending_tenants() IS
+  'The exited franchises and centres whose local-copies step is done, for the deferred lead deletion (task 52).';
+
+-- The exit set a tenant belongs to (the exited franchise and its centres),
+-- for the holds check of the deferred deletion.
+CREATE FUNCTION core.offboarding_set_of(p_tenant_id uuid)
+  RETURNS uuid[]
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+  -- Never empty (fail closed): without an exited franchise, the tenant itself.
+  RETURN CASE WHEN core.offboarding_franchise_of(p_tenant_id) IS NULL THEN ARRAY[p_tenant_id]
+              ELSE core.exit_tenants(core.offboarding_franchise_of(p_tenant_id)) || p_tenant_id
+         END;
+COMMENT ON FUNCTION core.offboarding_set_of(uuid) IS
+  'The exited franchise and its centres that a tenant belongs to (task 52).';
+
+GRANT SELECT (tenant_id, local_copies_deleted_at) ON core.tenant_offboardings TO fn_core_tenancy;
+CREATE POLICY fn_select ON core.tenant_offboardings FOR SELECT TO fn_core_tenancy USING (true);
 
 -- ---------------------------------------------------------------------------
 -- 7. Privileges and owners
@@ -1066,6 +1134,7 @@ REVOKE ALL ON FUNCTION core.offboarding_franchise_of(uuid), core.caller_may_offb
   core.offboarding_recipient_ok(uuid, uuid), core.offboarding_export_lawful(uuid),
   core.offboarding_export_details(uuid), core.freeze_export_recipient(),
   core.purge_offboarding_packages(integer), core.refuse_offboarded_resource(),
+  core.offboarded_pending_tenants(), core.offboarding_set_of(uuid), core.refuse_exited_checkout(),
   core.guard_tenant_offboarding_evidence(), core.guard_tenant_offboarding_package()
   FROM PUBLIC;
 GRANT USAGE ON SCHEMA core TO fn_tenant_offboarding;
@@ -1078,6 +1147,8 @@ GRANT EXECUTE ON FUNCTION core.offboarding_recipient_ok(uuid, uuid) TO fn_core_i
 GRANT EXECUTE ON FUNCTION core.offboarding_export_lawful(uuid) TO fn_tenant_offboarding;
 GRANT EXECUTE ON FUNCTION core.offboarding_export_details(uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION core.purge_offboarding_packages(integer) TO app_worker;
+GRANT EXECUTE ON FUNCTION core.offboarded_pending_tenants(), core.offboarding_set_of(uuid)
+  TO fn_tenant_offboarding;
 GRANT EXECUTE ON FUNCTION core.caller_may_review_offboarding() TO app_api;
 GRANT EXECUTE ON FUNCTION core.offboarding_export_facts(uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION core.offboarding_tenants(uuid) TO fn_tenant_offboarding, app_api;
@@ -1095,6 +1166,9 @@ GRANT CREATE ON SCHEMA core TO fn_core_identity, fn_core_memberships, fn_core_te
 ALTER FUNCTION core.offboarding_franchise_of(uuid) OWNER TO fn_core_tenancy;
 ALTER FUNCTION core.offboarding_tenants(uuid) OWNER TO fn_core_tenancy;
 ALTER FUNCTION core.refuse_offboarded_resource() OWNER TO fn_core_tenancy;
+ALTER FUNCTION core.refuse_exited_checkout() OWNER TO fn_core_tenancy;
+ALTER FUNCTION core.offboarded_pending_tenants() OWNER TO fn_core_tenancy;
+ALTER FUNCTION core.offboarding_set_of(uuid) OWNER TO fn_core_tenancy;
 ALTER FUNCTION core.caller_may_offboard_tenant(uuid) OWNER TO fn_core_identity;
 ALTER FUNCTION core.caller_may_review_offboarding() OWNER TO fn_core_identity;
 ALTER FUNCTION core.request_offboarding_export(uuid, text, uuid, boolean, text, text, bigint,

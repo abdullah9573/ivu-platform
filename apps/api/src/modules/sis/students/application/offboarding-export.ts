@@ -7,7 +7,7 @@ import {
 
 // The program enrollments an exited franchise delivered, for its
 // offboarding export (Milestone 1 task 52; SRS TEN-09; migration
-// 20261230600600). HQ keeps the authoritative record; this is a read in a
+// 20261230800600). HQ keeps the authoritative record; this is a read in a
 // sis transaction of its own (D9), checked again by the definer.
 
 /** One enrollment row of the export: a count, or one enrollment. */
@@ -21,7 +21,7 @@ export interface OffboardingEnrollmentRow {
   readonly endDate: string | null;
   readonly count: number;
   /** The student (per-record rows only), to count the people in the package. */
-  readonly studentId: string | null;
+  readonly personId: string | null;
 }
 
 /**
@@ -43,10 +43,10 @@ export async function offboardingExportEnrollments(
       record_date: string | null;
       end_date: string | null;
       n: string;
-      student_id: string | null;
+      person_id: string | null;
     }>(
       sql`SELECT r.record_id::text, r.status, r.code, r.record_date::text, r.end_date::text,
-                 r.n::text, r.student_id::text
+                 r.n::text, r.person_id::text
             FROM sis.offboarding_export_rows(${tenantId}::uuid, ${detailed}) r`,
     );
     return result.rows.map((row) => ({
@@ -57,7 +57,7 @@ export async function offboardingExportEnrollments(
       date: row.record_date,
       endDate: row.end_date,
       count: Number(row.n),
-      studentId: row.student_id,
+      personId: row.person_id,
     }));
   });
 }

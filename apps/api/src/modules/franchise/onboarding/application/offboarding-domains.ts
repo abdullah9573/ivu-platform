@@ -6,7 +6,7 @@ import {
 } from '../../../../platform/index.js';
 
 // The domains of an exited franchise stop working (Milestone 1 task 52;
-// SRS TEN-09 "revoke ... domains"; migration 20261230600200). The tenancy
+// SRS TEN-09 "revoke ... domains"; migration 20261230800200). The tenancy
 // offboarding calls this in a franchise transaction of its own (D9) with
 // the franchise and its centres it read from core; the guard trigger
 // (franchise.check_tenant_domain()) lets only the offboarding caller

@@ -161,6 +161,7 @@ export {
   unindexWithdrawnApplicants,
   reconcileApplicantLinks,
   reconcileCatalogListings,
+  deleteOffboardedLeadsAfterHold,
   shredReleasedConvertedLeads,
 } from './admissions-jobs.js';
 // The offboarding of an exited franchise (Milestone 1 task 52): its leads'
@@ -169,7 +170,7 @@ export {
   offboardingExportAdmissions,
   offboardingLeadCounts,
   offboardingLeads,
-  shredOffboardedLeads,
+  deleteOffboardingLead,
 } from './leads/application/offboarding-leads.js';
 export type {
   OffboardingAdmissionsRow,

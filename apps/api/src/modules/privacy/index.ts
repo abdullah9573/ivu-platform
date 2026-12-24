@@ -55,5 +55,3 @@ export {
   runRetention,
 } from './retention/application/retention.js';
 export type { PrivacyCaller } from './shared/privacy-access.js';
-// The offboarding deletes nothing of a tenant under a legal hold (task 52).
-export { unlessTenantsOnHold } from './legal-holds/application/tenant-hold.js';

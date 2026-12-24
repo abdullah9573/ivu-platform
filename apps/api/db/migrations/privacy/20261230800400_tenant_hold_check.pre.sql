@@ -1,15 +1,15 @@
 -- Whether a tenant is under an active legal hold (Milestone 1 task 52;
 -- SRS TEN-09 "securely delete eligible local copies", SEC-08; task 46
 -- legal holds). The offboarding of an exited franchise deletes nothing of
--- a tenant under a hold: every local copy is kept with the basis
--- `legal_hold` until the hold is released.
+-- a tenant under a hold: the local copies are recorded with the basis
+-- `legal_hold_deletion_pending` and deleted by the admissions worker once
+-- the hold is released.
 --
 -- privacy.tenant_on_hold(tenant): a definer owned by fn_privacy_requests,
 -- which already reads privacy.legal_holds (the holds of task 46); it takes
 -- the holds lock (advisory key 24) like every other hold check, so a hold
--- placed at the same time is seen; the API destroys keys in the same
--- transaction, after the answer and before the lock is released, so a
--- hold placed meanwhile waits and is never missed. Only the offboarding
+-- placed at the same time is seen (the checklist guard asks it before the
+-- local-copies stamp). Only the offboarding
 -- caller (core.caller_may_offboard_tenant()) may ask; any other caller, or
 -- a tenant outside the caller's scope, is refused (fail closed).
 --

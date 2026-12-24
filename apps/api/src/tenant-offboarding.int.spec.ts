@@ -34,6 +34,11 @@ import { LocalKeyStore } from './platform/key-store/testing/local-key-store.js';
 import { moveExitStudents, openExitCase, removeExitAccess } from './modules/franchise/index.js';
 import { createCalendar, createIntake, createSession } from './modules/sis/index.js';
 import {
+  deleteOffboardedLeadsAfterHold,
+  deleteOffboardingLead,
+  offboardingExportAdmissions,
+} from './modules/admissions/index.js';
+import {
   checkOffboardingIdentities,
   createOffboardingExportLink,
   deleteOffboardingLocalCopies,
@@ -241,7 +246,10 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
   }
 
   /** A lead of the tenant whose name is encrypted under its own data key. */
-  async function lead(tenantId: string): Promise<{ dekId: string; name: Buffer }> {
+  async function lead(
+    tenantId: string,
+    converted = false,
+  ): Promise<{ dekId: string; name: Buffer }> {
     const dekId = await keyStore.createDataKey();
     const sealed = await keyStore.encrypt(personKeyId(dekId), Buffer.from('Example Lead'));
     const name = Buffer.from(sealed.bytes);
@@ -250,10 +258,23 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
       (client) =>
         client.query(
           `INSERT INTO admissions.leads (tenant_id, catalog_entry_id, campaign_source, status,
-           dek_id, given_name_enc, family_name_enc, email_enc, email_hmac, hmac_key_version,
-           created_by)
-         VALUES ($1, $2, 'example_fair', 'new', $3, $4, $4, $4, $5, 1, $6)`,
-          [tenantId, randomUUID(), dekId, name, randomBytes(32), randomUUID()],
+             dek_id, given_name_enc, family_name_enc, email_enc, email_hmac, hmac_key_version,
+             created_by, first_contact_at, first_contact_method, first_contact_by,
+             converted_application_id, converted_at)
+           VALUES ($1, $2, 'example_fair', $7, $3, $4, $4, $4, $5, 1, $6,
+                   CASE WHEN $8 THEN now() - interval '1 hour' END,
+                   CASE WHEN $8 THEN 'email' END, CASE WHEN $8 THEN $6::uuid END,
+                   CASE WHEN $8 THEN gen_random_uuid() END, CASE WHEN $8 THEN now() END)`,
+          [
+            tenantId,
+            randomUUID(),
+            dekId,
+            name,
+            randomBytes(32),
+            randomUUID(),
+            converted ? 'converted' : 'new',
+            converted,
+          ],
         ),
       true,
     );
@@ -307,7 +328,12 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
     const student = await registerFakePerson(api, keyStore, fakeEmail(`${label}-student`));
     const studentNumber = await enrol(student, franchise);
     const theLead = await lead(franchise);
+    const convertedLead = await lead(franchise, true);
     await domainAndAccount(franchise);
+    // A centre of the franchise with its own lead and domain.
+    const centre = await createNetworkTenant(DB, 'centre', franchise, `Example ${label} Centre`);
+    const centreLead = await lead(centre);
+    await domainAndAccount(centre);
     await setStatus(directorA, franchise, 'contracted');
     const termination = await setStatus(directorA, franchise, 'terminated');
     await asPerson(directorB, (tx) =>
@@ -325,7 +351,16 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
     await asPerson(directorB, (tx) =>
       tx.execute(sql`SELECT core.approve_tenant_status_change(${exit}::uuid)`),
     );
-    return { franchise, admin, student, studentNumber, lead: theLead };
+    return {
+      franchise,
+      centre,
+      admin,
+      student,
+      studentNumber,
+      lead: theLead,
+      convertedLead,
+      centreLead,
+    };
   }
 
   async function decideExport(by: FakePerson, exportId: string): Promise<void> {
@@ -390,6 +425,30 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
     const opened = await openOffboarding(api.writer, await writeOf(offboarder, tenantId));
     expect(opened.body).toMatchObject({ status: 'open', openedBy: offboarder.personId });
 
+    // Nothing new gets attached to the exited franchise: no domain, no
+    // provider account (the database refuses even the table owner).
+    const newDomain = await failureOf(
+      asTableOwner(['franchise.tenant_domains'], (client) =>
+        client.query(
+          `INSERT INTO franchise.tenant_domains (tenant_id, domain, verification_token, added_by)
+           VALUES ($1, 'late.example', $2, $3)`,
+          [tenantId, randomBytes(32).toString('base64url'), randomUUID()],
+        ),
+      ),
+    );
+    expect(newDomain.message).toContain('core.tenant_ended');
+    const newAccount = await failureOf(
+      asTableOwner(['finance.provider_accounts'], (client) =>
+        client.query(
+          `INSERT INTO finance.provider_accounts (tenant_id, provider, account_ref, currency,
+             time_zone, config_secret_ref, created_by)
+           VALUES ($1, 'fake', 'acct_late', 'XTS', 'UTC', 'example/secret', $2)`,
+          [tenantId, randomUUID()],
+        ),
+      ),
+    );
+    expect(newAccount.message).toContain('core.tenant_ended');
+
     // Submitting before the steps are done is refused.
     expect(
       await problemOf(submitOffboarding(api.writer, await writeOf(offboarder, tenantId))),
@@ -447,7 +506,7 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
       keyStore,
       await writeOf(offboarder, tenantId),
     );
-    expect(local.body.changed).toBe(1);
+    expect(local.body.changed).toBe(2);
     await expect(
       keyStore.decrypt(READER, storedCiphertext(f.lead.dekId, f.lead.name)),
     ).rejects.toThrow(KeyStoreError);
@@ -458,7 +517,45 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
          FROM admissions.leads l WHERE l.tenant_id = $1`,
       [tenantId],
     );
-    expect(shred).toEqual([{ shredded: true, hmac: false }]);
+    expect(shred).toEqual(
+      expect.arrayContaining([
+        { shredded: true, hmac: false },
+        { shredded: false, hmac: true },
+      ]),
+    );
+    // A converted lead is never claimed (the lead row is locked and checked).
+    const convertedRow = await ownerRows<{ id: string }>(
+      ['admissions.leads'],
+      `SELECT l.id::text FROM admissions.leads l WHERE l.dek_id = $1`,
+      [f.convertedLead.dekId],
+    );
+    const offboarderAccess = await callerOf(offboarder);
+    expect(
+      await deleteOffboardingLead(
+        api.writer,
+        {
+          tenantIds: offboarderAccess.tenantIds,
+          personId: offboarder.personId,
+          scopeAll: false,
+        },
+        tenantId,
+        convertedRow[0]!.id,
+        (dek) => keyStore.destroyDataKey(dek),
+      ),
+    ).toBe(false);
+    // The centre's lead is deleted too; the converted lead stays readable
+    // with the applicant's admissions record.
+    await expect(
+      keyStore.decrypt(READER, storedCiphertext(f.centreLead.dekId, f.centreLead.name)),
+    ).rejects.toThrow(KeyStoreError);
+    expect(
+      (
+        await keyStore.decrypt(
+          READER,
+          storedCiphertext(f.convertedLead.dekId, f.convertedLead.name),
+        )
+      ).toString(),
+    ).toBe('Example Lead');
     const kept = await ownerRows<{ n: number }>(
       ['sis.program_enrollments'],
       `SELECT count(*)::integer AS n FROM sis.program_enrollments e
@@ -471,7 +568,7 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
         expect.objectContaining({
           category: 'lead_personal_data',
           disposition: 'deleted',
-          itemCount: 1,
+          itemCount: 2,
         }),
         expect.objectContaining({
           category: 'student_academic_record',
@@ -518,6 +615,9 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
       containsPersonalData: true,
       lawfulBasis: 'exit_agreement',
       lawfulBasisRef: 'EXIT-2027-001',
+      // Every person-linked record counts until the release (three leads
+      // and one enrollment), so the caps and the bulk rule apply.
+      subjectCount: 4,
     });
     expect(
       await problemOf(readOffboardingExportDetails(api.writer, await callerOf(f.admin), exportId)),
@@ -629,9 +729,81 @@ describe('tenant offboarding (M1-52, TEN-09)', () => {
         expect.objectContaining({
           category: 'lead_personal_data',
           disposition: 'retained',
-          basisCode: 'legal_hold',
+          basisCode: 'legal_hold_deletion_pending',
         }),
       ]),
     );
+    // The step is done while the hold is honoured; the deletion is pending.
+    expect(local.body.offboarding.localCopiesDeletedAt).not.toBeNull();
+    expect((await deleteOffboardedLeadsAfterHold(worker.writerPool, keyStore)).deleted).toBe(0);
+    // Once the hold is released, the worker deletes the lead.
+    await asTableOwner(
+      ['privacy.legal_holds'],
+      (client) =>
+        client.query(
+          `UPDATE privacy.legal_holds
+              SET release_requested_by = $2, release_requested_at = now(),
+                  release_reason_code = 'case_closed', released_by = $3, released_at = now()
+            WHERE scope_id = $1`,
+          [f.franchise, randomUUID(), randomUUID()],
+        ),
+      true,
+    );
+    expect((await deleteOffboardedLeadsAfterHold(worker.writerPool, keyStore)).deleted).toBe(2);
+    await expect(
+      keyStore.decrypt(READER, storedCiphertext(f.lead.dekId, f.lead.name)),
+    ).rejects.toThrow(KeyStoreError);
+    const shred = await ownerRows<{ shredded: boolean; hmac: boolean }>(
+      ['admissions.leads'],
+      `SELECT l.pii_shredded_at IS NOT NULL AS shredded, l.email_hmac IS NOT NULL AS hmac
+         FROM admissions.leads l WHERE l.tenant_id = $1`,
+      [f.franchise],
+    );
+    expect(shred).toEqual(
+      expect.arrayContaining([
+        { shredded: true, hmac: false },
+        { shredded: false, hmac: true },
+      ]),
+    );
+
+    // Per-record rows are refused without an approved lawful export.
+    const offboarderCaller = await callerOf(offboarder);
+    const context = {
+      tenantIds: offboarderCaller.tenantIds,
+      personId: offboarder.personId,
+      scopeAll: false,
+    };
+    expect(
+      (await failureOf(offboardingExportAdmissions(api.writer, context, f.franchise, true))).code,
+    ).toBe('42501');
+    // An export without a lawful basis holds counts only: no id, no number.
+    const requested = await requestOffboardingExport(
+      api.writer,
+      await writeOf(offboarder, f.franchise),
+      {
+        purposeCode: 'franchise_exit_handover',
+        recipientPersonId: f.admin.personId,
+        includePersonalData: false,
+      },
+    );
+    const exportId = requested.body.exportId!;
+    await decideExport(approver, exportId);
+    await releaseOffboardingExport(api.writer, await writeOf(offboarder, f.franchise));
+    const link = await createOffboardingExportLink(
+      api.writer,
+      { personId: f.admin.personId },
+      idem(),
+      exportId,
+    );
+    const token = new URL(link.url, 'https://example.test').searchParams.get('token')!;
+    const file = await downloadOffboardingExport(
+      api.writer,
+      { personId: f.admin.personId },
+      exportId,
+      token,
+    );
+    expect(file.csv).toContain('"program_enrollment","","active"');
+    expect(file.csv).not.toContain(f.studentNumber);
+    expect(file.csv).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/);
   });
 });

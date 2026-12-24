@@ -146,6 +146,13 @@ const SIS_LINKS_OWNER = 'fn_sis_links';
  * external credits and holds (Milestone 1 task 29).
  */
 const SIS_COURSES_OWNER = 'fn_sis_courses';
+/** Owner of the academic history read (Milestone 1 task 67). */
+const SIS_RECORD_OWNER = 'fn_sis_record';
+/**
+ * Owner of the accommodation definers, the only reader and writer of
+ * sensitive.accommodations (Milestone 1 task 67, D15).
+ */
+const SIS_ACCOMMODATIONS_OWNER = 'fn_sis_accommodations';
 /** The NOLOGIN owner of the enrolment letter definers (Milestone 1 task 58). */
 const SIS_LETTERS_OWNER = 'fn_sis_letters';
 /** Owner of core.set_own_emergency_contact(), the person's own profile write (task 28). */
@@ -259,6 +266,9 @@ const auditWriterColumnGrants = Object.fromEntries(
     'fn_sis_links',
     // The course registration steps audit themselves (task 29).
     SIS_COURSES_OWNER,
+    // The student record reads and accommodations audit themselves (task 67).
+    SIS_RECORD_OWNER,
+    SIS_ACCOMMODATIONS_OWNER,
   ].map((role) => [
     role,
     Object.fromEntries(AUDIT_EVENT_WRITER_COLUMNS.map((column) => [column, ['INSERT'] as const])),
@@ -638,6 +648,8 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     grants: { app_api: ['SELECT'] },
     columnGrants: {
+      // The deferred deletion lists the offboardings whose local-copies step is done.
+      [TENANCY_OWNER]: columns('SELECT', ['tenant_id', 'local_copies_deleted_at']),
       app_api: {
         ...columns('INSERT', ['tenant_id', 'opened_by']),
         ...columns('UPDATE', [
@@ -944,6 +956,8 @@ const SIS_COURSES_CURRICULUM_READS: readonly string[] = [
 
 const REFDATA_TABLES: readonly ManifestTable[] = [
   'ref.languages',
+  // Configurable accommodation types (Milestone 1 task 67, Decisions 46).
+  'ref.accommodation_types',
   'curriculum.credit_types',
   'curriculum.grade_schemes',
   'curriculum.grade_scheme_versions',
@@ -1000,6 +1014,14 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
     ...(table === 'privacy.retention_rules' ? { fn_privacy_retention: ['SELECT'] as const } : {}),
     ...(table === 'curriculum.eligibility_rule_versions'
       ? { [ADMISSIONS_ELIGIBILITY_OWNER]: ['SELECT'] as const }
+      : {}),
+    // The academic history names programs and courses (task 67).
+    ...(['curriculum.programs', 'curriculum.program_versions', 'curriculum.courses'].includes(table)
+      ? { [SIS_RECORD_OWNER]: ['SELECT'] as const }
+      : {}),
+    // Accommodation types are checked by the accommodation owner (task 67).
+    ...(table === 'ref.accommodation_types'
+      ? { [SIS_ACCOMMODATIONS_OWNER]: ['SELECT'] as const }
       : {}),
     // The course enrollment definers enforce the curriculum rules (task 29).
     ...(SIS_COURSES_CURRICULUM_READS.includes(table)
@@ -1712,6 +1734,7 @@ const SIS_TABLES: readonly ManifestTable[] = [
       app_worker: ['SELECT'],
       [SIS_ENROLLMENT_OWNER]: ['SELECT'],
       [SIS_COURSES_OWNER]: ['SELECT'],
+      [SIS_RECORD_OWNER]: ['SELECT'],
     },
     columnGrants: {
       app_api: columns('INSERT', [
@@ -1739,7 +1762,11 @@ const SIS_TABLES: readonly ManifestTable[] = [
     table: 'sis.intakes',
     kind: 'G',
     scopeColumns: [],
-    grants: { ...SIS_STRUCTURE_READERS, [SIS_ENROLLMENT_OWNER]: ['SELECT'] },
+    grants: {
+      ...SIS_STRUCTURE_READERS,
+      [SIS_ENROLLMENT_OWNER]: ['SELECT'],
+      [SIS_RECORD_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       app_api: {
         ...columns('INSERT', ['program_version_id', 'session_id']),
@@ -1793,6 +1820,8 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
       app_api_hq: ['SELECT'],
       [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'],
       [SIS_COURSES_OWNER]: ['SELECT'],
+      [SIS_RECORD_OWNER]: ['SELECT'],
+      [SIS_ACCOMMODATIONS_OWNER]: ['SELECT'],
     },
     // Never first_enrolled_at or created_at to app_api: a franchise never
     // learns the person studied elsewhere (task 25). The letter definers
@@ -1826,6 +1855,7 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
       [SIS_ENROLLMENT_OWNER]: ['SELECT', 'INSERT'],
       [SIS_LINKS_OWNER]: ['SELECT'],
       [SIS_COURSES_OWNER]: ['SELECT'],
+      [SIS_RECORD_OWNER]: ['SELECT'],
     },
     // Column grants to app_api: the table-level grant is HQ's only (task 25
     // privacy review).
@@ -1883,7 +1913,11 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     table: 'sis.course_enrollments',
     kind: 'S',
     scopeColumns: ['student_id', 'delivering_tenant_id'],
-    grants: { ...STUDENT_READERS, [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+    grants: {
+      ...STUDENT_READERS,
+      [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'],
+      [SIS_RECORD_OWNER]: ['SELECT'],
+    },
     columnGrants: {
       [SIS_COURSES_OWNER]: columns('UPDATE', ['status', 'ended_at', 'deferred_to_id']),
     },
@@ -1920,7 +1954,20 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     table: 'sis.external_credits',
     kind: 'S',
     scopeColumns: ['student_id'],
-    grants: { ...STUDENT_READERS, [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+    grants: {
+      ...STUDENT_READERS,
+      [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'],
+      [SIS_RECORD_OWNER]: ['SELECT'],
+    },
+  },
+  // Accommodations (Milestone 1 task 67; D15, Decisions 46): special-category
+  // data in the sensitive schema; only the NOLOGIN fn_sis_accommodations reads
+  // and inserts, through audited definers; no login role has a grant.
+  {
+    table: 'sensitive.accommodations',
+    kind: 'S',
+    scopeColumns: ['student_id'],
+    grants: { [SIS_ACCOMMODATIONS_OWNER]: ['SELECT', 'INSERT'] },
   },
   {
     table: 'sis.holds',
@@ -2433,6 +2480,7 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       // The offboarding of an exited franchise (task 52).
       [OFFBOARDING_OWNER]: columns('SELECT', [
         'id',
+        'person_id',
         'handling_tenant_id',
         'status',
         'submitted_at',
@@ -3040,6 +3088,7 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
         'status',
         'issued_on',
         'due_on',
+        'bill_to_person_id',
       ]),
     },
   },
@@ -3677,6 +3726,13 @@ const PRIVACY_TABLES: readonly ManifestTable[] = [
       [PRIVACY_RETENTION_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deferred deletion of offboarded leads checks the tenant holds (task 52).
+      [OFFBOARDING_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'scope_type',
+        'scope_id',
+        'released_at',
+      ]),
       app_api: columnPrivileges([
         ['INSERT', ['tenant_id', 'scope_type', 'scope_id', 'reason_code', 'case_reference']],
         ['UPDATE', ['release_requested_by', 'release_reason_code', 'released_by']],
@@ -4318,6 +4374,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_COURSES_OWNER,
     FRANCHISE_RENEWAL_OWNER,
     SIS_LETTERS_OWNER,
+    SIS_RECORD_OWNER,
+    SIS_ACCOMMODATIONS_OWNER,
   ],
   'app.tenant_ids()': [
     ...ALL_LOGIN_ROLES,
@@ -4369,6 +4427,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
     OFFBOARDING_OWNER,
+    SIS_RECORD_OWNER,
+    SIS_ACCOMMODATIONS_OWNER,
   ],
   'app.scope_all()': [
     ...ALL_LOGIN_ROLES,
@@ -4401,6 +4461,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     FRANCHISE_EXIT_OWNER,
     SIS_LETTERS_OWNER,
     OFFBOARDING_OWNER,
+    SIS_RECORD_OWNER,
+    SIS_ACCOMMODATIONS_OWNER,
   ],
   // The acting service principal (task 13): every login role, as policies need it.
   'app.service_principal_id()': [...ALL_LOGIN_ROLES, LEDGER_OWNER],
@@ -5252,6 +5314,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'core.offboarding_export_details(uuid)': ['app_api'],
   'core.freeze_export_recipient()': [],
   'core.refuse_offboarded_resource()': [],
+  'core.refuse_exited_checkout()': [],
+  'core.offboarded_pending_tenants()': [OFFBOARDING_OWNER],
+  'core.offboarding_set_of(uuid)': [OFFBOARDING_OWNER],
+  'admissions.pending_offboarded_leads(integer)': ['app_worker'],
+  'admissions.claim_offboarded_lead(uuid, uuid)': ['app_worker'],
+  'admissions.mark_offboarded_lead_shredded(uuid, uuid)': ['app_worker'],
   'core.purge_offboarding_packages(integer)': ['app_worker'],
   'franchise.offboarding_live_domains(uuid)': ['app_api'],
   'finance.guard_provider_account_change()': [],
@@ -5261,7 +5329,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.offboarding_export_rows(uuid, boolean)': ['app_api'],
   'privacy.tenant_on_hold(uuid)': ['app_api'],
   'admissions.offboarding_leads(uuid)': ['app_api'],
-  'admissions.shred_offboarded_leads(uuid, uuid[])': ['app_api'],
+  'admissions.claim_offboarding_lead(uuid, uuid)': ['app_api'],
+  'admissions.mark_offboarding_lead_shredded(uuid, uuid)': ['app_api'],
   'admissions.offboarding_lead_counts(uuid)': ['app_api'],
   'admissions.offboarding_export_rows(uuid, boolean)': ['app_api'],
   'sis.offboarding_export_rows(uuid, boolean)': ['app_api'],
@@ -5302,6 +5371,15 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.copy_external_credits(uuid, uuid, integer, uuid)': [],
   'sis.record_external_credits(uuid, uuid)': ['app_api', 'app_worker'],
   'sis.sync_external_credits(uuid, integer)': ['app_worker'],
+  // The student record (Milestone 1 task 67): the history and accommodation
+  // definers for app_api; core's caller check, services' agreed case and
+  // admissions' evidence summary for their owners only.
+  'core.caller_holds_record_permission(text)': [SIS_RECORD_OWNER, SIS_ACCOMMODATIONS_OWNER],
+  'services.agreed_accessibility_case(uuid)': [SIS_ACCOMMODATIONS_OWNER],
+  'admissions.admission_evidence(uuid)': [SIS_RECORD_OWNER],
+  'sis.academic_history(uuid, uuid)': ['app_api'],
+  'sis.record_accommodation(uuid, text, uuid, bytea, timestamp with time zone, uuid)': ['app_api'],
+  'sis.student_accommodations(uuid, uuid)': ['app_api'],
   // Enrolment letters (Milestone 1 task 58): core answers the two letter
   // checks to the letter owner only; the helpers run as that owner; the
   // API calls the steps, the reads and the public verification.

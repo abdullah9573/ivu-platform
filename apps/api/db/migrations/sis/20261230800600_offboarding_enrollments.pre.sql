@@ -10,13 +10,13 @@
 -- centres per status; per enrollment (id, status, dates and the student
 -- number, all personal data) only while the caller holds an approved
 -- offboarding export with a recorded lawful basis
--- (core.offboarding_export_lawful(), 20261230600100).
+-- (core.offboarding_export_lawful(), 20261230800100).
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: one read definer owned by the NOLOGIN fn_tenant_offboarding (D3), executable only as FUNCTION_GRANTS lists, with the exact column grants and policies of the RLS manifest
 
 CREATE FUNCTION sis.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean)
   RETURNS TABLE (record_type text, record_id uuid, status text, code text, record_date date,
-                 end_date date, n bigint, student_id uuid)
+                 end_date date, n bigint, person_id uuid)
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER

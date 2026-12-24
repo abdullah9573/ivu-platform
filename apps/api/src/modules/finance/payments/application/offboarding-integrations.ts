@@ -6,7 +6,7 @@ import {
 } from '../../../../platform/index.js';
 
 // The finance side of offboarding an exited franchise (Milestone 1 task 52;
-// SRS TEN-09 "revoke ... keys, integrations"; migration 20261230600300).
+// SRS TEN-09 "revoke ... keys, integrations"; migration 20261230800300).
 // Each call is a finance transaction of its own (D9); the definers check
 // the offboarding caller again (core.offboarding_tenants()).
 
@@ -52,6 +52,8 @@ export interface OffboardingInvoiceRow {
   readonly date: string | null;
   readonly endDate: string | null;
   readonly count: number;
+  /** The person billed (per-record rows only), to count the people in the package. */
+  readonly personId: string | null;
 }
 
 /**
@@ -72,9 +74,10 @@ export async function offboardingExportInvoices(
       record_date: string | null;
       end_date: string | null;
       n: string;
+      person_id: string | null;
     }>(
       sql`SELECT r.record_id::text, r.status, r.code, r.record_date::text, r.end_date::text,
-                 r.n::text
+                 r.n::text, r.person_id::text
             FROM finance.offboarding_export_rows(${tenantId}::uuid, ${detailed}) r`,
     );
     return result.rows.map((row) => ({
@@ -85,6 +88,7 @@ export async function offboardingExportInvoices(
       date: row.record_date,
       endDate: row.end_date,
       count: Number(row.n),
+      personId: row.person_id,
     }));
   });
 }

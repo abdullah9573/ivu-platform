@@ -7,7 +7,7 @@ import {
 
 // What the offboarding of an exited franchise reads and records in
 // admissions (Milestone 1 task 52; SRS TEN-09; D14; migration
-// 20261230600500). Each call is an admissions transaction of its own (D9);
+// 20261230800500). Each call is an admissions transaction of its own (D9);
 // the definers check the offboarding caller again (core.offboarding_tenants()).
 
 /** A lead of the franchise not yet shredded, with its data key. */
@@ -38,23 +38,32 @@ export async function offboardingLeads(
 }
 
 /**
- * Records the shred of unconverted leads whose data keys were destroyed and
- * clears their blind indexes (no duplicate check matches them any more);
- * returns how many it shredded.
+ * Deletes one unconverted lead of the franchise in one admissions
+ * transaction: the claim takes the holds lock and refuses under a legal
+ * hold (`privacy.tenant_on_hold`), `destroy` destroys the data key, and the
+ * shred is recorded (blind indexes cleared, D14) before the commit, so a
+ * hold placed meanwhile waits. Returns false when the lead was converted or
+ * shredded meanwhile.
  */
-export async function shredOffboardedLeads(
+export async function deleteOffboardingLead(
   db: Database,
   context: TransactionContext,
   tenantId: string,
-  leadIds: readonly string[],
-): Promise<number> {
-  if (leadIds.length === 0) return 0;
+  leadId: string,
+  destroy: (dekId: string) => Promise<void>,
+): Promise<boolean> {
   return withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{ n: number }>(
-      sql`SELECT admissions.shred_offboarded_leads(${tenantId}::uuid,
-                                                   ${`{${leadIds.join(',')}}`}::uuid[]) AS n`,
+    const claimed = await tx.execute<{ dek_id: string | null }>(
+      sql`SELECT admissions.claim_offboarding_lead(${tenantId}::uuid, ${leadId}::uuid)::text
+                 AS dek_id`,
     );
-    return result.rows[0]?.n ?? 0;
+    const dekId = claimed.rows[0]?.dek_id ?? null;
+    if (dekId === null) return false;
+    await destroy(dekId);
+    await tx.execute(
+      sql`SELECT admissions.mark_offboarding_lead_shredded(${tenantId}::uuid, ${leadId}::uuid)`,
+    );
+    return true;
   });
 }
 
@@ -95,6 +104,8 @@ export interface OffboardingAdmissionsRow {
   readonly date: string | null;
   readonly endDate: string | null;
   readonly count: number;
+  /** The applicant (per-record application rows only), to count the people in the package. */
+  readonly personId: string | null;
 }
 
 /**
@@ -117,9 +128,10 @@ export async function offboardingExportAdmissions(
       record_date: string | null;
       end_date: string | null;
       n: string;
+      person_id: string | null;
     }>(
       sql`SELECT r.record_type, r.record_id::text, r.status, r.code, r.record_date::text,
-                 r.end_date::text, r.n::text
+                 r.end_date::text, r.n::text, r.person_id::text
             FROM admissions.offboarding_export_rows(${tenantId}::uuid, ${detailed}) r`,
     );
     return result.rows.map((row) => ({
@@ -130,6 +142,7 @@ export async function offboardingExportAdmissions(
       date: row.record_date,
       endDate: row.end_date,
       count: Number(row.n),
+      personId: row.person_id,
     }));
   });
 }

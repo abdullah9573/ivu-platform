@@ -33,7 +33,7 @@ import {
   offboardingExportAdmissions,
   offboardingLeadCounts,
   offboardingLeads,
-  shredOffboardedLeads,
+  deleteOffboardingLead,
 } from '../../../admissions/index.js';
 import {
   disableOffboardedAccounts,
@@ -41,12 +41,11 @@ import {
   offboardingOpenPayments,
 } from '../../../finance/index.js';
 import { revokeOffboardedDomains } from '../../../franchise/index.js';
-import { unlessTenantsOnHold } from '../../../privacy/index.js';
 import { offboardingExportEnrollments } from '../../../sis/index.js';
 import { offboardingCsv, type OffboardingCsvRow } from '../domain/offboarding-csv.js';
 
 // Tenant offboarding of an exited franchise (Milestone 1 task 52, go-live
-// gate (e); SRS TEN-09; migrations 20261230600000 to 20261230600600).
+// gate (e); SRS TEN-09; migrations 20261230800000 to 20261230800600).
 // Every HQ step needs `core.tenant.offboard` on the franchise (the route)
 // and the database checks it again (core.caller_may_offboard_tenant(): a
 // standard HQ grant, the franchise exited):
@@ -59,15 +58,17 @@ import { offboardingCsv, type OffboardingCsvRow } from '../domain/offboarding-cs
 //   integrations  disables every payment provider account (finance
 //                 transaction), refused while a payment, checkout or refund
 //                 is in progress, then records and stamps;
-//   local copies  destroys the data key of every lead that never became an
-//                 application inside the hold check (privacy transaction,
-//                 holds lock held), then shreds the rows (admissions), so
-//                 the lead's name and contact are unreadable and no
-//                 duplicate check matches it (D14); nothing is deleted under
-//                 a legal hold; records what was deleted and what is kept,
-//                 and why (the student record, finance and audit evidence
-//                 stay: HQ keeps the authoritative record and the legal
-//                 retention);
+//   local copies  deletes every lead that never became an application, one
+//                 per admissions transaction (deleteOffboardingLead()): the
+//                 claim takes the holds lock and refuses under a tenant
+//                 legal hold, the key is destroyed and the shred recorded
+//                 before the commit (D14), so the name and contact are
+//                 unreadable and no duplicate check matches the lead; under
+//                 a hold the leads are recorded as pending and the admissions
+//                 worker deletes them after the release; records what was
+//                 deleted and what is kept, and why (the student record,
+//                 finance and audit evidence stay: HQ keeps the
+//                 authoritative record and the legal retention);
 //   export        optional: the franchise's own operational records, through
 //                 core.data_exports (task 57: a second person approves at
 //                 /v1/data-exports after reading the recipient and basis at
@@ -150,6 +151,8 @@ const REFUSALS: Readonly<Record<string, number>> = {
   'core.export_no_auditor': 409,
   'core.export_not_found': 404,
   'core.offboarding_payments_open': 409,
+  'core.offboarding_leads_left': 409,
+  'privacy.tenant_on_hold': 409,
   'core.export_recipient_fixed': 409,
   'core.export_link_limit': 409,
   'core.export_approver_is_requester': 403,
@@ -588,25 +591,36 @@ export function deleteOffboardingLocalCopies(
   write: OffboardingWrite,
 ): Promise<OffboardingOutcome<OffboardingStepResult>> {
   return stampStep(db, write, 'local_copies', async (context) => {
-    const tenants = await offboardingTenants(db, context, write.tenantId);
     const leads = await offboardingLeads(db, context, write.tenantId);
     const eligible = leads.filter((lead) => !lead.converted);
-    // The holds are checked and the keys destroyed while the holds lock is
-    // held, so a hold placed meanwhile waits and is never missed (task 46).
-    const { held } = await unlessTenantsOnHold(db, context, tenants, async () => {
-      for (const lead of eligible) await keyStore.destroyDataKey(lead.dekId);
-    });
-    // The rows then record the shred and lose their blind indexes (D14).
-    const shredded = held
-      ? 0
-      : await shredOffboardedLeads(
-          db,
-          context,
-          write.tenantId,
-          eligible.map((lead) => lead.leadId),
+    // One lead per transaction: the claim holds the holds lock while the
+    // key is destroyed and the shred recorded, so a hold placed meanwhile
+    // waits and the evidence never calls a destroyed key "kept" (task 46).
+    // A lead converted meanwhile is skipped (its row was locked).
+    // TODO(M1-14): batch the claims before the cloud key store.
+    let held = false;
+    let shredded = 0;
+    for (const lead of eligible) {
+      try {
+        const done = await deleteOffboardingLead(db, context, write.tenantId, lead.leadId, (dek) =>
+          keyStore.destroyDataKey(dek),
         );
+        if (done) shredded += 1;
+      } catch (error) {
+        if (errorText(error).includes('privacy.tenant_on_hold:')) {
+          held = true;
+          break;
+        }
+        throw error;
+      }
+    }
     // The evidence is the final state, so a retry still counts every lead.
     const counts = await offboardingLeadCounts(db, context, write.tenantId);
+    // Without a hold every unconverted lead must be gone before the stamp
+    // (a lead that appeared meanwhile: run the step again).
+    if (!held && counts.unshredded > 0) {
+      throw new ConflictException({ code: 'core.offboarding_leads_left' });
+    }
     const evidence: EvidenceInput[] = [
       { category: 'lead_personal_data', disposition: 'deleted', itemCount: counts.shredded },
       ...(counts.unshredded > 0
@@ -615,7 +629,9 @@ export function deleteOffboardingLocalCopies(
               category: 'lead_personal_data',
               disposition: 'retained' as const,
               itemCount: counts.unshredded,
-              basisCode: held ? 'legal_hold' : 'deletion_pending',
+              // Under a hold the deletion is pending: the admissions worker
+              // deletes these leads once the hold is released (D14).
+              basisCode: 'legal_hold_deletion_pending',
             },
           ]
         : []),
@@ -684,10 +700,18 @@ async function exportRows(
     count: row.count,
   }));
   const records = rows.reduce((sum, row) => sum + row.count, 0);
-  // People in the package: the students of per-record rows; none in counts.
+  // People in the package (the export's size cap and bulk rule, task 57):
+  // per record, the distinct applicants, students and people billed plus
+  // one per unconverted lead (its person is unknown); for counts, the
+  // conservative sum of every person-linked record.
   const subjects = detailed
-    ? new Set(enrollments.map((row) => row.studentId).filter((id) => id !== null)).size
-    : 0;
+    ? new Set(
+        [...admissions, ...enrollments, ...invoices]
+          .map((row) => row.personId)
+          .filter((id) => id !== null),
+      ).size +
+      admissions.filter((row) => row.recordType === 'lead' && row.status !== 'converted').length
+    : records;
   return { rows, records, subjects };
 }
 
@@ -713,12 +737,12 @@ export async function requestOffboardingExport(
   // approval with a recorded lawful basis exists (at the release).
   const detailed = body.includePersonalData;
   const counted = await mapped(() => exportRows(db, context, write.tenantId, false));
-  const enrollments = counted.rows
-    .filter((row) => row.recordType === 'program_enrollment')
-    .reduce((sum, row) => sum + row.count, 0);
+  // Every person-linked record counts as a person until the release
+  // counts the distinct people (conservative, so the caps and the bulk
+  // rule of task 57 always apply).
   const sized = {
     rows: detailed ? counted.records : counted.rows.length,
-    subjects: detailed ? enrollments : 0,
+    subjects: counted.records,
   };
   const outcome = await offboardingWrite(db, write, 201, async (tx) => {
     const requested = await tx.execute<{ id: string }>(

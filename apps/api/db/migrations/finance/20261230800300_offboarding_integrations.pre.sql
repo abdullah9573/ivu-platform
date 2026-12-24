@@ -23,6 +23,9 @@
 --     book's invoices for the offboarding export: counts per status, or per
 --     invoice (id, number, status, dates) under a recorded lawful basis.
 --
+-- A disabled account still takes its late provider statements, so money
+-- already settled is reconciled (the statement guard is replaced below).
+--
 -- The provider secrets named by config_secret_ref live in the cloud secret
 -- store, which waits for the cloud account (wave 7): TODO(M1-14) delete the
 -- disabled accounts' secrets there.
@@ -55,7 +58,7 @@ COMMENT ON FUNCTION finance.guard_provider_account_change() IS
   'Row trigger: a provider account never changes, except active -> disabled by the offboarding of an exited franchise (task 52).';
 REVOKE ALL ON FUNCTION finance.guard_provider_account_change() FROM PUBLIC;
 -- The guard joins the append-only trigger now; the post-deploy half
--- (20261230600310) drops the append-only trigger, so until then every
+-- (20261230800310) drops the append-only trigger, so until then every
 -- change is still refused.
 CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON finance.provider_accounts
   FOR EACH ROW EXECUTE FUNCTION finance.guard_provider_account_change();
@@ -95,6 +98,11 @@ AS $fn$
 DECLARE
   v_tenants uuid[] := core.offboarding_tenants(p_tenant_id);
 BEGIN
+  -- The accounts are locked first, then the open work is counted before
+  -- and after the disabling, so a checkout opened in between is seen.
+  PERFORM 1 FROM finance.provider_accounts a
+    WHERE a.tenant_id = ANY (v_tenants) AND a.status = 'active'
+      FOR UPDATE;
   IF finance.offboarding_open_payments(p_tenant_id) <> 0 THEN
     RAISE EXCEPTION 'core.offboarding_payments_open: a payment, checkout or refund is still in progress'
       USING ERRCODE = '55000';
@@ -102,6 +110,10 @@ BEGIN
   UPDATE finance.provider_accounts a
      SET status = 'disabled'
    WHERE a.tenant_id = ANY (v_tenants) AND a.status = 'active';
+  IF finance.offboarding_open_payments(p_tenant_id) <> 0 THEN
+    RAISE EXCEPTION 'core.offboarding_payments_open: a payment, checkout or refund is still in progress'
+      USING ERRCODE = '55000';
+  END IF;
   -- The evidence is the final state: every disabled account of these tenants.
   RETURN (SELECT count(*) FROM finance.provider_accounts a
            WHERE a.tenant_id = ANY (v_tenants) AND a.status = 'disabled');
@@ -132,7 +144,7 @@ COMMENT ON FUNCTION finance.offboarding_active_accounts(uuid) IS
 -- tied to the person billed. Otherwise counts per status only.
 CREATE FUNCTION finance.offboarding_export_rows(p_tenant_id uuid, p_detailed boolean)
   RETURNS TABLE (record_type text, record_id uuid, status text, code text, record_date date,
-                 end_date date, n bigint)
+                 end_date date, n bigint, person_id uuid)
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER
@@ -147,7 +159,8 @@ BEGIN
         USING ERRCODE = '42501';
     END IF;
     RETURN QUERY
-      SELECT 'invoice'::text, i.id, i.status, i.invoice_number, i.issued_on, i.due_on, 1::bigint
+      SELECT 'invoice'::text, i.id, i.status, i.invoice_number, i.issued_on, i.due_on, 1::bigint,
+             i.bill_to_person_id
         FROM finance.invoices i
        WHERE i.tenant_id = ANY (v_tenants)
        ORDER BY i.id
@@ -155,7 +168,7 @@ BEGIN
   ELSE
     RETURN QUERY
       SELECT 'invoice'::text, NULL::uuid, i.status, NULL::text, NULL::date, NULL::date,
-             count(*)::bigint
+             count(*)::bigint, NULL::uuid
         FROM finance.invoices i
        WHERE i.tenant_id = ANY (v_tenants)
        GROUP BY i.status
@@ -166,6 +179,78 @@ $fn$;
 COMMENT ON FUNCTION finance.offboarding_export_rows(uuid, boolean) IS
   'The invoices of an exited franchise''s book for its offboarding export: counts per status, or per invoice under a recorded lawful basis (task 52).';
 
+-- Reconciliation after the disabling (money is exact): the provider's late
+-- statements of a disabled account are still imported and matched. The
+-- statement guard of task 32 (an invoker trigger owned by the migration
+-- role, not an fn_* definer) is replaced to accept `active` or `disabled`;
+-- every other rule is kept word for word.
+CREATE OR REPLACE FUNCTION finance.guard_provider_statement_insert() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  -- A disabled account (an offboarded franchise, task 52) still takes the
+  -- provider's late statements, so its settled money is reconciled; it only
+  -- takes no new checkout and no webhook.
+  NEW.imported_by := finance.document_actor();
+  PERFORM finance.lock_reconciliation(NEW.provider_account_id);
+  PERFORM 1
+    FROM finance.provider_accounts a
+   WHERE a.tenant_id = NEW.tenant_id AND a.id = NEW.provider_account_id
+     AND a.currency = NEW.currency AND a.status IN ('active', 'disabled');
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.statement_account_invalid: the provider account is not an account of the book'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.status <> 'active' OR NEW.voided_at IS NOT NULL THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: a statement starts active'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- One statement per day of a provider account: overlapping periods would
+  -- let the same provider movement be imported, matched and posted twice
+  -- (task 32 security review). Checked under the account's lock.
+  IF EXISTS (SELECT 1 FROM finance.provider_statements s
+              WHERE s.tenant_id = NEW.tenant_id
+                AND s.provider_account_id = NEW.provider_account_id AND s.status = 'active'
+                AND s.period_start <= NEW.period_end AND s.period_end >= NEW.period_start) THEN
+    RAISE EXCEPTION 'finance.statement_period_overlap: another statement of the account covers these days'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Strict sequence (task 32; decision log 2026-12-23): an account's first
+  -- statement starts on its approved opening cutoff, and every other one
+  -- starts the day after an active statement of the account ends, so the
+  -- statements are contiguous from the cutoff.
+  IF finance.reconciliation_cutoff(NEW.tenant_id, NEW.provider_account_id) IS NULL THEN
+    RAISE EXCEPTION 'finance.opening_cutoff_required: approve the account''s opening cutoff first'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.period_start <> finance.reconciliation_cutoff(NEW.tenant_id, NEW.provider_account_id)
+     AND NOT EXISTS (SELECT 1 FROM finance.provider_statements s
+                      WHERE s.tenant_id = NEW.tenant_id
+                        AND s.provider_account_id = NEW.provider_account_id
+                        AND s.status = 'active' AND s.period_end = NEW.period_start - 1) THEN
+    RAISE EXCEPTION 'finance.statement_not_contiguous: a statement starts on the cutoff or the day after the previous one'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Reconciliation moves forward: days before a posted statement are never
+  -- imported later (they could never post in order).
+  IF EXISTS (SELECT 1 FROM finance.provider_statements s
+               JOIN finance.reconciliation_runs r
+                 ON r.tenant_id = s.tenant_id AND r.statement_id = s.id
+              WHERE s.tenant_id = NEW.tenant_id
+                AND s.provider_account_id = NEW.provider_account_id AND s.status = 'active'
+                AND s.period_start > NEW.period_end AND r.status IN ('posted', 'closed')) THEN
+    RAISE EXCEPTION 'finance.statement_out_of_order: a later statement of the account is already posted'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.imported_at := pg_catalog.now();
+  NEW.created_xid := pg_catalog.pg_current_xact_id();
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION finance.guard_provider_statement_insert() IS
+  'Row trigger: a statement of an active or disabled (offboarded) provider account of the book, in its currency, imported by the acting person (tasks 32, 52).';
+
 GRANT USAGE ON SCHEMA app, finance TO fn_tenant_offboarding;
 GRANT SELECT (tenant_id, status) ON finance.provider_accounts TO fn_tenant_offboarding;
 GRANT UPDATE (status) ON finance.provider_accounts TO fn_tenant_offboarding;
@@ -173,7 +258,7 @@ CREATE POLICY offboarding_select ON finance.provider_accounts FOR SELECT
   TO fn_tenant_offboarding USING (true);
 CREATE POLICY offboarding_update ON finance.provider_accounts FOR UPDATE
   TO fn_tenant_offboarding USING (status = 'active') WITH CHECK (status = 'disabled');
-GRANT SELECT (tenant_id, id, invoice_number, status, issued_on, due_on)
+GRANT SELECT (tenant_id, id, invoice_number, status, issued_on, due_on, bill_to_person_id)
   ON finance.invoices TO fn_tenant_offboarding;
 CREATE POLICY offboarding_select ON finance.invoices FOR SELECT
   TO fn_tenant_offboarding USING (true);
