@@ -9,7 +9,7 @@
 -- insert, and only a lead's own `given` consent by `web`; the capturing id
 -- is then the fixed public-website id 019b2a00-0000-7000-8000-000000000033,
 -- never a person's. The trigger moves to the new function; the old trigger
--- goes in the post-deploy file 20270106000110 (both run during the deploy,
+-- goes in the post-deploy file 20270109000110 (both run during the deploy,
 -- and for a signed-in person they do the same).
 --
 -- migration-safety: allow GRANT -- reason: the inquiry owner's exact insert column grant and policy on privacy.consent_events and its reads of the notice tables, as the RLS manifest lists

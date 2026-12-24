@@ -5,7 +5,7 @@
 -- POST /v1/inquiries creates one lead from the public website, with the
 -- person's own consent to be contacted, and can do nothing else. It runs
 -- admissions.create_inquiry_lead(), a definer owned by the NOLOGIN
--- fn_admissions_inquiries (20270106000000), with no signed-in person:
+-- fn_admissions_inquiries (20270109000000), with no signed-in person:
 -- - the handling tenant is the published catalog entry's own, read here,
 --   never from the request;
 -- - the lead starts `new`, unassigned, with the campaign code the API
@@ -22,7 +22,7 @@
 -- exception: without a signed-in person, only fn_admissions_inquiries may
 -- insert a new lead, whose creator is then the fixed public-website id
 -- 019b2a00-0000-7000-8000-000000000033, never a person's. The trigger moves
--- to it; the old trigger goes in the post-deploy file 20270106000210.
+-- to it; the old trigger goes in the post-deploy file 20270109000210.
 -- The recruitment gate (the franchise may recruit) and the current notice
 -- are read by the API from core and privacy in their own transactions
 -- (D9), as for a counsellor's lead.

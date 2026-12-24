@@ -18360,6 +18360,7 @@ CREATE TABLE finance.credit_notes (
     journal_entry_id uuid,
     row_version integer DEFAULT 1 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    refund_id uuid,
     CONSTRAINT credit_notes_issued_fields CHECK ((((status = 'issued'::text) = (credit_note_number IS NOT NULL)) AND ((status = 'issued'::text) = (issued_on IS NOT NULL)) AND ((status = 'issued'::text) = (journal_entry_id IS NOT NULL)))),
     CONSTRAINT credit_notes_issued_range CHECK (((issued_on >= '2000-01-01'::date) AND (issued_on < '2200-01-01'::date))),
     CONSTRAINT credit_notes_number_format CHECK ((credit_note_number ~ '^CN-[0-9]{4}-[0-9]{6,12}$'::text)),
@@ -18469,6 +18470,12 @@ COMMENT ON COLUMN finance.credit_notes.row_version IS 'class=internal';
 --
 
 COMMENT ON COLUMN finance.credit_notes.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN credit_notes.refund_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.credit_notes.refund_id IS 'class=internal';
 
 --
 -- Name: check_credit_note_issue(finance.credit_notes); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -21105,6 +21112,82 @@ ALTER FUNCTION finance.guard_refund_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_refund_change() IS 'BEFORE trigger: refunds within the rules and the captured amount, decided and completed by a second person, posted on success (CMS-FIN-03, D16).';
 
 --
+-- Name: guard_refund_credit_note(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_refund_credit_note() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_refund record;
+  v_gross bigint;
+  v_lines integer;
+BEGIN
+  -- The link is a term of the note: never set, changed or cleared later
+  -- (every role, the table owner included; D6, D16).
+  IF TG_OP = 'UPDATE' AND NEW.refund_id IS DISTINCT FROM OLD.refund_id THEN
+    RAISE EXCEPTION 'finance.document_immutable: a credit note keeps its refund'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.refund_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT r.invoice_id, r.reason_code, r.status, r.entitlement_minor INTO v_refund
+    FROM finance.refunds r
+   WHERE r.tenant_id = NEW.tenant_id AND r.id = NEW.refund_id
+   FOR SHARE;
+  IF TG_OP = 'INSERT' THEN
+    IF NOT FOUND OR v_refund.invoice_id IS DISTINCT FROM NEW.invoice_id
+       OR v_refund.reason_code <> 'withdrawal' OR v_refund.status <> 'requested'
+       OR NEW.reason_code <> 'withdrawal' THEN
+      RAISE EXCEPTION 'finance.credit_note_refund_invalid: only a requested withdrawal refund of the invoice has a credit note'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.status = 'issued' AND OLD.status = 'requested' THEN
+    IF v_refund.status IS DISTINCT FROM 'succeeded' THEN
+      RAISE EXCEPTION 'finance.credit_note_waits_for_refund: the credit note is issued once its refund has succeeded'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    PERFORM 1 FROM finance.invoices i
+     WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.invoice_id
+     FOR UPDATE;
+    -- An issued credit note ends refunds of the invoice (task 54), so the
+    -- note waits while another refund of it is in flight or money paid on
+    -- it is still refundable under the rules (domain review of task 6).
+    IF EXISTS (SELECT 1 FROM finance.refunds r
+                WHERE r.tenant_id = NEW.tenant_id AND r.invoice_id = NEW.invoice_id
+                  AND r.status IN ('requested', 'approved', 'sent'))
+       OR finance.refund_allowance_minor(NEW.tenant_id, NEW.invoice_id,
+                                         v_refund.entitlement_minor, NULL) > 0 THEN
+      RAISE EXCEPTION 'finance.credit_note_refund_open: refund what is still refundable before issuing the credit note'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    SELECT coalesce(sum(l.amount_minor), 0)
+           + coalesce((SELECT sum(t.tax_minor) FROM finance.credit_note_line_taxes t
+                        WHERE t.tenant_id = NEW.tenant_id AND t.credit_note_id = NEW.id), 0),
+           count(*)
+      INTO v_gross, v_lines
+      FROM finance.credit_note_lines l
+     WHERE l.tenant_id = NEW.tenant_id AND l.credit_note_id = NEW.id;
+    IF v_gross > finance.invoice_open_minor(NEW.tenant_id, NEW.invoice_id) + 2 * v_lines THEN
+      RAISE EXCEPTION 'finance.credit_note_exceeds_open: the invoice was paid since the credit note was requested'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_refund_credit_note() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_refund_credit_note(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_refund_credit_note() IS 'A withdrawal refund''s credit note: requested with the refund, issued only once it succeeded and within the open balance (Milestone 2 task 6).';
+
+--
 -- Name: guard_refund_rule_version_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -22129,6 +22212,26 @@ ALTER FUNCTION finance.lookup_provider_account(p_provider text, p_account_ref te
 COMMENT ON FUNCTION finance.lookup_provider_account(p_provider text, p_account_ref text) IS 'Maps a verified webhook''s (provider, account reference) to its account id, tenant and secret name (02 D6).';
 
 --
+-- Name: mark_refund_notice_published(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_notices
+--
+
+CREATE FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  UPDATE finance.refund_notices SET published_at = pg_catalog.now()
+   WHERE id = p_notice_id AND published_at IS NULL
+$$;
+
+ALTER FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) OWNER TO fn_finance_notices;
+
+--
+-- Name: FUNCTION mark_refund_notice_published(p_notice_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_notices
+--
+
+COMMENT ON FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) IS 'Marks a refund notice published (Milestone 2 task 6).';
+
+--
 -- Name: document_series; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
@@ -22596,6 +22699,28 @@ ALTER FUNCTION finance.payer_checkout_session(p_session_id uuid) OWNER TO fn_fin
 COMMENT ON FUNCTION finance.payer_checkout_session(p_session_id uuid) IS 'The payer''s own checkout, with the receipt once the verified webhook posted it (CMS-FIN-02).';
 
 --
+-- Name: pending_refund_notices(integer); Type: FUNCTION; Schema: finance; Owner: fn_finance_notices
+--
+
+CREATE FUNCTION finance.pending_refund_notices(p_limit integer) RETURNS TABLE(notice_id uuid, tenant_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT n.id, n.tenant_id FROM finance.refund_notices n
+   WHERE n.published_at IS NULL
+   ORDER BY n.created_at, n.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500)
+$$;
+
+ALTER FUNCTION finance.pending_refund_notices(p_limit integer) OWNER TO fn_finance_notices;
+
+--
+-- Name: FUNCTION pending_refund_notices(p_limit integer); Type: COMMENT; Schema: finance; Owner: fn_finance_notices
+--
+
+COMMENT ON FUNCTION finance.pending_refund_notices(p_limit integer) IS 'Unpublished refund notices for the worker (Milestone 2 task 6).';
+
+--
 -- Name: post_journal_entry(uuid, text, date, text, text, text, text, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -22658,6 +22783,34 @@ ALTER FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) OWNER TO 
 --
 
 COMMENT ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of finance.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
+
+--
+-- Name: queue_refund_notice(); Type: FUNCTION; Schema: finance; Owner: fn_finance_notices
+--
+
+CREATE FUNCTION finance.queue_refund_notice() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.status = 'succeeded' AND OLD.status IS DISTINCT FROM 'succeeded' THEN
+    INSERT INTO finance.refund_notices (tenant_id, refund_id, person_id)
+    SELECT NEW.tenant_id, NEW.id, i.bill_to_person_id
+      FROM finance.invoices i
+     WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.invoice_id
+    ON CONFLICT (tenant_id, refund_id) DO NOTHING;
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION finance.queue_refund_notice() OWNER TO fn_finance_notices;
+
+--
+-- Name: FUNCTION queue_refund_notice(); Type: COMMENT; Schema: finance; Owner: fn_finance_notices
+--
+
+COMMENT ON FUNCTION finance.queue_refund_notice() IS 'Queues one notice for the student when a refund succeeds (Milestone 2 task 6).';
 
 --
 -- Name: reconciliation_openings; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -23372,6 +23525,26 @@ ALTER FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_i
 --
 
 COMMENT ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) IS 'True when a posted run queued a statement refund line of this reference (task 54).';
+
+--
+-- Name: refund_notice(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_notices
+--
+
+CREATE FUNCTION finance.refund_notice(p_notice_id uuid) RETURNS TABLE(notice_id uuid, tenant_id uuid, person_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT n.id, n.tenant_id, n.person_id FROM finance.refund_notices n
+   WHERE n.id = p_notice_id AND n.tenant_id = ANY (app.tenant_ids())
+$$;
+
+ALTER FUNCTION finance.refund_notice(p_notice_id uuid) OWNER TO fn_finance_notices;
+
+--
+-- Name: FUNCTION refund_notice(p_notice_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_notices
+--
+
+COMMENT ON FUNCTION finance.refund_notice(p_notice_id uuid) IS 'A refund notice for the notification job, in its own tenant (Milestone 2 task 6).';
 
 --
 -- Name: payments; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -24375,6 +24548,66 @@ ALTER FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_i
 --
 
 COMMENT ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) IS 'Moves an accounting period open -> closing -> closed; closing writes closing balances (D6).';
+
+--
+-- Name: withdrawal_credit_lines(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) RETURNS TABLE(invoice_line_no integer, amount_minor bigint)
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH refund AS (
+    SELECT r.invoice_id, r.entitlement_minor FROM finance.refunds r
+     WHERE r.tenant_id = p_tenant_id AND r.id = p_refund_id AND r.reason_code = 'withdrawal'
+       -- One open credit of the rest per invoice: none while another credit
+       -- note of the invoice is requested or issued.
+       AND NOT EXISTS (SELECT 1 FROM finance.credit_notes n
+                        WHERE n.tenant_id = r.tenant_id AND n.invoice_id = r.invoice_id
+                          AND n.status <> 'rejected')
+  ), paid AS (
+    SELECT coalesce(sum(a.amount_minor), 0) AS minor
+      FROM finance.payment_allocations a JOIN refund f ON a.invoice_id = f.invoice_id
+     WHERE a.tenant_id = p_tenant_id
+  ), target AS (
+    SELECT LEAST(f.entitlement_minor,
+                 GREATEST(0, finance.invoice_total_minor(p_tenant_id, f.invoice_id)
+                             - p.minor))::numeric AS gross
+      FROM refund f CROSS JOIN paid p
+  ), lines AS (
+    SELECT l.line_no, l.amount_minor::numeric AS net,
+           (l.amount_minor + coalesce((SELECT sum(x.tax_minor) FROM finance.invoice_line_taxes x
+                                        WHERE x.tenant_id = l.tenant_id
+                                          AND x.invoice_id = l.invoice_id
+                                          AND x.line_no = l.line_no), 0))::numeric AS gross,
+           pg_catalog.row_number() OVER (ORDER BY l.line_no DESC) AS from_last
+      FROM finance.invoice_lines l JOIN refund f ON l.invoice_id = f.invoice_id
+     WHERE l.tenant_id = p_tenant_id AND l.fee_kind = 'tuition' AND l.amount_minor > 0
+  ), totals AS (
+    SELECT sum(gross) AS gross FROM lines
+  ), parts AS (
+    SELECT l.line_no, l.net, l.gross,
+           CASE WHEN l.from_last = 1
+                THEN LEAST(t.gross, s.gross)
+                     - coalesce(sum(pg_catalog.trunc(LEAST(t.gross, s.gross) * l.gross / s.gross))
+                                  FILTER (WHERE l.from_last > 1) OVER (), 0)
+                ELSE pg_catalog.trunc(LEAST(t.gross, s.gross) * l.gross / s.gross) END AS part
+      FROM lines l CROSS JOIN target t CROSS JOIN totals s
+     WHERE s.gross > 0
+  )
+  SELECT p.line_no, LEAST(p.net, pg_catalog.ceil(p.part * p.net / p.gross))::bigint
+    FROM parts p
+   WHERE p.part > 0
+   ORDER BY p.line_no
+$$;
+
+ALTER FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) IS 'Net credit note lines of a withdrawal refund''s unpaid rest of the tuition (Milestone 2 task 6; CMS-FIN-03, REG-06).';
 
 --
 -- Name: write_journal_entry(uuid, text, date, text, text, text, text, text, uuid, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -43363,6 +43596,203 @@ COMMENT ON COLUMN admissions.public_catalog_listings.published_to IS 'class=publ
 COMMENT ON COLUMN admissions.public_catalog_listings.synced_at IS 'class=internal';
 
 --
+-- Name: section_memberships; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.section_memberships (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    student_id uuid NOT NULL,
+    course_enrollment_id uuid NOT NULL,
+    section_id uuid NOT NULL,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT section_memberships_valid_range CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))
+);
+
+ALTER TABLE ONLY sis.section_memberships FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sis.section_memberships OWNER TO app_migrator;
+
+--
+-- Name: TABLE section_memberships; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.section_memberships IS 'The section of a course enrollment over time; a section change is not a new attempt (task 29).';
+
+--
+-- Name: COLUMN section_memberships.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.id IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.course_enrollment_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.course_enrollment_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.section_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.section_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.valid_from; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.valid_to; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN section_memberships.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_memberships.created_at IS 'class=internal';
+
+--
+-- Name: section_staff; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.section_staff (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    section_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    roster_role text NOT NULL,
+    is_primary boolean DEFAULT false NOT NULL,
+    is_instructor_of_record boolean DEFAULT false NOT NULL,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT section_staff_roster_role_known CHECK ((roster_role = ANY (ARRAY['teacher'::text, 'marker'::text, 'moderator'::text, 'proctor'::text, 'administrator'::text]))),
+    CONSTRAINT section_staff_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT section_staff_valid_range CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))
+);
+
+ALTER TABLE sis.section_staff OWNER TO app_migrator;
+
+--
+-- Name: TABLE section_staff; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.section_staff IS 'Roster roles of a section over time; person ids only, read by app.scope_sections (task M2-13).';
+
+--
+-- Name: COLUMN section_staff.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.id IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.section_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.section_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.person_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.roster_role; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.roster_role IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.is_primary; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.is_primary IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.is_instructor_of_record; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.is_instructor_of_record IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.valid_from; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.valid_to; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.created_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.updated_by; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.updated_by IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.updated_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN section_staff.row_version; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.section_staff.row_version IS 'class=internal';
+
+--
+-- Name: scope_sections; Type: VIEW; Schema: app; Owner: app_migrator
+--
+
+CREATE VIEW app.scope_sections WITH (security_invoker='true') AS
+ SELECT m.section_id
+   FROM sis.section_memberships m
+  WHERE ((m.student_id = ( SELECT app.person_id() AS person_id)) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())))
+UNION ALL
+ SELECT s.section_id
+   FROM sis.section_staff s
+  WHERE ((s.person_id = ( SELECT app.person_id() AS person_id)) AND (s.valid_from <= now()) AND ((s.valid_to IS NULL) OR (s.valid_to > now())));
+
+ALTER VIEW app.scope_sections OWNER TO app_migrator;
+
+--
+-- Name: VIEW scope_sections; Type: COMMENT; Schema: app; Owner: app_migrator
+--
+
+COMMENT ON VIEW app.scope_sections IS 'The sections the caller studies in or staffs now (data model 2.19.1, task M2-13).';
+
+--
 -- Name: scope_students; Type: VIEW; Schema: app; Owner: app_migrator
 --
 
@@ -48793,6 +49223,65 @@ COMMENT ON COLUMN finance.reconciliation_refund_matches.line_no IS 'class=intern
 COMMENT ON COLUMN finance.reconciliation_refund_matches.refund_id IS 'class=internal';
 
 --
+-- Name: refund_notices; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.refund_notices (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    refund_id uuid NOT NULL,
+    person_id uuid NOT NULL,
+    published_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY finance.refund_notices FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.refund_notices OWNER TO app_migrator;
+
+--
+-- Name: TABLE refund_notices; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.refund_notices IS 'One notice per succeeded refund for the invoice''s student (Milestone 2 task 6; CMS-FIN-03).';
+
+--
+-- Name: COLUMN refund_notices.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refund_notices.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN refund_notices.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refund_notices.id IS 'class=internal';
+
+--
+-- Name: COLUMN refund_notices.refund_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refund_notices.refund_id IS 'class=internal';
+
+--
+-- Name: COLUMN refund_notices.person_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refund_notices.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN refund_notices.published_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refund_notices.published_at IS 'class=internal';
+
+--
+-- Name: COLUMN refund_notices.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.refund_notices.created_at IS 'class=internal';
+
+--
 -- Name: refund_rule_versions; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
@@ -48811,6 +49300,7 @@ CREATE TABLE finance.refund_rule_versions (
     decided_at timestamp with time zone,
     row_version integer DEFAULT 1 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT refund_rule_versions_floor CHECK (((pre_term_refund_bp >= 10000) AND (pro_rata_until_bp >= 2500))),
     CONSTRAINT refund_rule_versions_from_range CHECK (((effective_from >= '2000-01-01'::date) AND (effective_from < '2200-01-01'::date))),
     CONSTRAINT refund_rule_versions_no_range CHECK (((version_no >= 1) AND (version_no <= 100000))),
     CONSTRAINT refund_rule_versions_pre_term_range CHECK (((pre_term_refund_bp >= 0) AND (pre_term_refund_bp <= 10000))),
@@ -55716,73 +56206,6 @@ COMMENT ON COLUMN sis.idempotency_keys.created_at IS 'class=internal';
 COMMENT ON COLUMN sis.idempotency_keys.expires_at IS 'class=internal';
 
 --
--- Name: section_memberships; Type: TABLE; Schema: sis; Owner: app_migrator
---
-
-CREATE TABLE sis.section_memberships (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    student_id uuid NOT NULL,
-    course_enrollment_id uuid NOT NULL,
-    section_id uuid NOT NULL,
-    valid_from timestamp with time zone DEFAULT now() NOT NULL,
-    valid_to timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT section_memberships_valid_range CHECK (((valid_to IS NULL) OR (valid_to >= valid_from)))
-);
-
-ALTER TABLE ONLY sis.section_memberships FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE sis.section_memberships OWNER TO app_migrator;
-
---
--- Name: TABLE section_memberships; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON TABLE sis.section_memberships IS 'The section of a course enrollment over time; a section change is not a new attempt (task 29).';
-
---
--- Name: COLUMN section_memberships.id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.id IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.student_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.student_id IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.course_enrollment_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.course_enrollment_id IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.section_id; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.section_id IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.valid_from; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.valid_from IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.valid_to; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.valid_to IS 'class=internal';
-
---
--- Name: COLUMN section_memberships.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
---
-
-COMMENT ON COLUMN sis.section_memberships.created_at IS 'class=internal';
-
---
 -- Name: sections; Type: TABLE; Schema: sis; Owner: app_migrator
 --
 
@@ -57727,6 +58150,20 @@ ALTER TABLE ONLY finance.reconciliation_runs
     ADD CONSTRAINT reconciliation_runs_statement_key UNIQUE (tenant_id, id, statement_id);
 
 --
+-- Name: refund_notices refund_notices_once; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refund_notices
+    ADD CONSTRAINT refund_notices_once UNIQUE (tenant_id, refund_id);
+
+--
+-- Name: refund_notices refund_notices_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refund_notices
+    ADD CONSTRAINT refund_notices_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: refund_rule_versions refund_rule_versions_no_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -58791,6 +59228,20 @@ ALTER TABLE ONLY sis.section_memberships
     ADD CONSTRAINT section_memberships_student_id_unique UNIQUE (student_id, id);
 
 --
+-- Name: section_staff section_staff_no_overlap; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.section_staff
+    ADD CONSTRAINT section_staff_no_overlap EXCLUDE USING gist (section_id WITH =, person_id WITH =, roster_role WITH =, tstzrange(valid_from, valid_to) WITH &&);
+
+--
+-- Name: section_staff section_staff_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.section_staff
+    ADD CONSTRAINT section_staff_pkey PRIMARY KEY (id);
+
+--
 -- Name: sections sections_code_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
 --
 
@@ -59610,6 +60061,12 @@ CREATE INDEX credit_note_lines_invoice_line_idx ON finance.credit_note_lines USI
 CREATE INDEX credit_notes_invoice_idx ON finance.credit_notes USING btree (tenant_id, invoice_id);
 
 --
+-- Name: credit_notes_refund_once; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX credit_notes_refund_once ON finance.credit_notes USING btree (tenant_id, refund_id) WHERE (refund_id IS NOT NULL);
+
+--
 -- Name: fee_schedule_versions_one_in_force; Type: INDEX; Schema: finance; Owner: app_migrator
 --
 
@@ -59800,6 +60257,12 @@ CREATE INDEX reconciliation_runs_account_idx ON finance.reconciliation_runs USIN
 --
 
 CREATE UNIQUE INDEX reconciliation_runs_one_live ON finance.reconciliation_runs USING btree (tenant_id, statement_id) WHERE (status <> 'superseded'::text);
+
+--
+-- Name: refund_notices_pending_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX refund_notices_pending_idx ON finance.refund_notices USING btree (tenant_id, created_at) WHERE (published_at IS NULL);
 
 --
 -- Name: refund_rule_versions_in_force_idx; Type: INDEX; Schema: finance; Owner: app_migrator
@@ -60372,10 +60835,22 @@ CREATE INDEX program_enrollments_intake_idx ON sis.program_enrollments USING btr
 CREATE INDEX program_enrollments_via_idx ON sis.program_enrollments USING btree (enrolled_via_tenant_id, student_id);
 
 --
+-- Name: section_memberships_scope_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX section_memberships_scope_idx ON sis.section_memberships USING btree (student_id, section_id) INCLUDE (valid_from, valid_to);
+
+--
 -- Name: section_memberships_section_idx; Type: INDEX; Schema: sis; Owner: app_migrator
 --
 
 CREATE INDEX section_memberships_section_idx ON sis.section_memberships USING btree (section_id) WHERE (valid_to IS NULL);
+
+--
+-- Name: section_staff_person_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX section_staff_person_idx ON sis.section_staff USING btree (person_id, section_id) INCLUDE (valid_from, valid_to);
 
 --
 -- Name: student_tenant_links_scope_idx; Type: INDEX; Schema: sis; Owner: app_migrator
@@ -61974,6 +62449,12 @@ CREATE TRIGGER guard_insert BEFORE INSERT ON finance.reconciliation_refund_match
 CREATE TRIGGER guard_insert BEFORE INSERT ON finance.statement_lines FOR EACH ROW EXECUTE FUNCTION finance.guard_statement_line_insert();
 
 --
+-- Name: credit_notes guard_refund_link; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_refund_link BEFORE INSERT OR UPDATE ON finance.credit_notes FOR EACH ROW EXECUTE FUNCTION finance.guard_refund_credit_note();
+
+--
 -- Name: reconciliation_runs guard_refunds; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -62236,6 +62717,12 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.status_history FOR EACH ST
 --
 
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.student_awards FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: refunds queue_notice; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER queue_notice AFTER UPDATE OF status ON finance.refunds FOR EACH ROW EXECUTE FUNCTION finance.queue_refund_notice();
 
 --
 -- Name: credit_notes record_status; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -63612,6 +64099,12 @@ CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.course_offer
 CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.intakes FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
 
 --
+-- Name: section_staff guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.section_staff FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
 -- Name: sections guard_structure_write; Type: TRIGGER; Schema: sis; Owner: app_migrator
 --
 
@@ -64449,6 +64942,13 @@ ALTER TABLE ONLY finance.credit_note_lines
     ADD CONSTRAINT credit_note_lines_tenant_id_invoice_id_invoice_line_no_fkey FOREIGN KEY (tenant_id, invoice_id, invoice_line_no) REFERENCES finance.invoice_lines(tenant_id, invoice_id, line_no);
 
 --
+-- Name: credit_notes credit_notes_refund_fk; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.credit_notes
+    ADD CONSTRAINT credit_notes_refund_fk FOREIGN KEY (tenant_id, refund_id) REFERENCES finance.refunds(tenant_id, id);
+
+--
 -- Name: credit_notes credit_notes_tenant_id_invoice_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -64790,6 +65290,13 @@ ALTER TABLE ONLY finance.reconciliation_refund_matches
 
 ALTER TABLE ONLY finance.reconciliation_runs
     ADD CONSTRAINT reconciliation_runs_tenant_id_statement_id_provider_accoun_fkey FOREIGN KEY (tenant_id, statement_id, provider_account_id, currency) REFERENCES finance.provider_statements(tenant_id, id, provider_account_id, currency);
+
+--
+-- Name: refund_notices refund_notices_refund_fk; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.refund_notices
+    ADD CONSTRAINT refund_notices_refund_fk FOREIGN KEY (tenant_id, refund_id) REFERENCES finance.refunds(tenant_id, id);
 
 --
 -- Name: refunds refunds_tenant_id_invoice_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -65294,6 +65801,13 @@ ALTER TABLE ONLY sis.section_memberships
 
 ALTER TABLE ONLY sis.section_memberships
     ADD CONSTRAINT section_memberships_section_id_fkey FOREIGN KEY (section_id) REFERENCES sis.sections(id);
+
+--
+-- Name: section_staff section_staff_section_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.section_staff
+    ADD CONSTRAINT section_staff_section_id_fkey FOREIGN KEY (section_id) REFERENCES sis.sections(id);
 
 --
 -- Name: sections sections_course_offering_id_fkey; Type: FK CONSTRAINT; Schema: sis; Owner: app_migrator
@@ -68279,6 +68793,30 @@ CREATE POLICY ledger_accounts_owner_select ON finance.ledger_accounts FOR SELECT
 CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: refund_notices notices_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY notices_insert ON finance.refund_notices FOR INSERT TO fn_finance_notices WITH CHECK (true);
+
+--
+-- Name: invoices notices_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY notices_select ON finance.invoices FOR SELECT TO fn_finance_notices USING (true);
+
+--
+-- Name: refund_notices notices_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY notices_select ON finance.refund_notices FOR SELECT TO fn_finance_notices USING (true);
+
+--
+-- Name: refund_notices notices_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY notices_update ON finance.refund_notices FOR UPDATE TO fn_finance_notices USING ((published_at IS NULL)) WITH CHECK (true);
+
+--
 -- Name: checkout_sessions offboarding_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -68559,6 +69097,12 @@ CREATE POLICY reconciliation_runs_select ON finance.reconciliation_runs FOR SELE
 --
 
 CREATE POLICY reconciliation_runs_update ON finance.reconciliation_runs FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: refund_notices; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.refund_notices ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: refund_rule_versions; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -71179,6 +71723,7 @@ GRANT USAGE ON SCHEMA app TO fn_sis_accommodations;
 GRANT USAGE ON SCHEMA app TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA app TO fn_admissions_release;
 GRANT USAGE ON SCHEMA app TO fn_sis_transfers;
+GRANT USAGE ON SCHEMA app TO fn_finance_notices;
 GRANT USAGE ON SCHEMA app TO fn_admissions_inquiries;
 
 --
@@ -71292,6 +71837,7 @@ GRANT USAGE ON SCHEMA finance TO fn_finance_webhooks;
 GRANT USAGE ON SCHEMA finance TO fn_finance_payments;
 GRANT USAGE ON SCHEMA finance TO fn_franchise_exit;
 GRANT USAGE ON SCHEMA finance TO fn_tenant_offboarding;
+GRANT USAGE ON SCHEMA finance TO fn_finance_notices;
 
 --
 -- Name: SCHEMA franchise; Type: ACL; Schema: -; Owner: app_migrator
@@ -71467,6 +72013,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_record;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_accommodations;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_transfers;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_notices;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_inquiries;
 
 --
@@ -72658,6 +73205,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_franchise_exit;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_transfers;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_notices;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_inquiries;
 
 --
@@ -75378,6 +75926,12 @@ GRANT UPDATE(issued_on) ON TABLE finance.credit_notes TO app_api;
 GRANT UPDATE(journal_entry_id) ON TABLE finance.credit_notes TO app_api;
 
 --
+-- Name: COLUMN credit_notes.refund_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(refund_id) ON TABLE finance.credit_notes TO app_api;
+
+--
 -- Name: FUNCTION check_credit_note_issue(p_new finance.credit_notes); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -75397,12 +75951,14 @@ GRANT SELECT ON TABLE finance.invoices TO fn_finance_payments;
 
 GRANT INSERT(tenant_id) ON TABLE finance.invoices TO app_api;
 GRANT SELECT(tenant_id) ON TABLE finance.invoices TO fn_tenant_offboarding;
+GRANT SELECT(tenant_id) ON TABLE finance.invoices TO fn_finance_notices;
 
 --
 -- Name: COLUMN invoices.id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT SELECT(id) ON TABLE finance.invoices TO fn_tenant_offboarding;
+GRANT SELECT(id) ON TABLE finance.invoices TO fn_finance_notices;
 
 --
 -- Name: COLUMN invoices.invoice_number; Type: ACL; Schema: finance; Owner: app_migrator
@@ -75417,6 +75973,7 @@ GRANT SELECT(invoice_number) ON TABLE finance.invoices TO fn_tenant_offboarding;
 
 GRANT INSERT(bill_to_person_id) ON TABLE finance.invoices TO app_api;
 GRANT SELECT(bill_to_person_id) ON TABLE finance.invoices TO fn_tenant_offboarding;
+GRANT SELECT(bill_to_person_id) ON TABLE finance.invoices TO fn_finance_notices;
 
 --
 -- Name: COLUMN invoices.fee_tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -75689,6 +76246,12 @@ REVOKE ALL ON FUNCTION finance.guard_reconciliation_run_refunds() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.guard_refund_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_refund_credit_note(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_refund_credit_note() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_refund_rule_version_change(); Type: ACL; Schema: finance; Owner: app_migrator
@@ -76076,6 +76639,13 @@ REVOKE ALL ON FUNCTION finance.lookup_provider_account(p_provider text, p_accoun
 GRANT ALL ON FUNCTION finance.lookup_provider_account(p_provider text, p_account_ref text) TO app_api;
 
 --
+-- Name: FUNCTION mark_refund_notice_published(p_notice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_notices
+--
+
+REVOKE ALL ON FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) TO app_worker;
+
+--
 -- Name: TABLE document_series; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -76183,6 +76753,13 @@ REVOKE ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) FROM PU
 GRANT ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION pending_refund_notices(p_limit integer); Type: ACL; Schema: finance; Owner: fn_finance_notices
+--
+
+REVOKE ALL ON FUNCTION finance.pending_refund_notices(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.pending_refund_notices(p_limit integer) TO app_worker;
+
+--
 -- Name: FUNCTION post_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_source_module text, p_source_type text, p_source_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
 --
 
@@ -76196,6 +76773,12 @@ GRANT ALL ON FUNCTION finance.post_journal_entry(p_tenant_id uuid, p_idempotency
 
 REVOKE ALL ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION queue_refund_notice(); Type: ACL; Schema: finance; Owner: fn_finance_notices
+--
+
+REVOKE ALL ON FUNCTION finance.queue_refund_notice() FROM PUBLIC;
 
 --
 -- Name: TABLE reconciliation_openings; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76472,6 +77055,13 @@ GRANT INSERT(booked_on) ON TABLE finance.statement_lines TO app_api;
 
 REVOKE ALL ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.refund_line_queued(p_tenant_id uuid, p_provider_account_id uuid, p_provider_refund_ref text, p_money_only boolean) TO app_api;
+
+--
+-- Name: FUNCTION refund_notice(p_notice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_notices
+--
+
+REVOKE ALL ON FUNCTION finance.refund_notice(p_notice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.refund_notice(p_notice_id uuid) TO app_worker;
 
 --
 -- Name: TABLE payments; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76860,6 +77450,13 @@ GRANT ALL ON FUNCTION finance.run_postings_valid(p_tenant_id uuid, p_run_id uuid
 REVOKE ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_api;
 GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
@@ -81606,6 +82203,32 @@ GRANT UPDATE(published_to) ON TABLE admissions.public_catalog_listings TO fn_adm
 GRANT UPDATE(synced_at) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
 
 --
+-- Name: TABLE section_memberships; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.section_memberships TO app_api;
+GRANT SELECT ON TABLE sis.section_memberships TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE sis.section_memberships TO fn_sis_courses;
+
+--
+-- Name: COLUMN section_memberships.valid_to; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(valid_to) ON TABLE sis.section_memberships TO fn_sis_courses;
+
+--
+-- Name: TABLE section_staff; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE sis.section_staff TO app_api;
+
+--
+-- Name: TABLE scope_sections; Type: ACL; Schema: app; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE app.scope_sections TO app_api;
+
+--
 -- Name: TABLE scope_students; Type: ACL; Schema: app; Owner: app_migrator
 --
 
@@ -84201,6 +84824,18 @@ GRANT INSERT(line_no) ON TABLE finance.reconciliation_refund_matches TO app_api;
 --
 
 GRANT INSERT(refund_id) ON TABLE finance.reconciliation_refund_matches TO app_api;
+
+--
+-- Name: TABLE refund_notices; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE finance.refund_notices TO fn_finance_notices;
+
+--
+-- Name: COLUMN refund_notices.published_at; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(published_at) ON TABLE finance.refund_notices TO fn_finance_notices;
 
 --
 -- Name: TABLE refund_rule_versions; Type: ACL; Schema: finance; Owner: app_migrator
@@ -87334,20 +87969,6 @@ GRANT INSERT(resource_type) ON TABLE sis.idempotency_keys TO app_api;
 GRANT INSERT(resource_id) ON TABLE sis.idempotency_keys TO app_api;
 
 --
--- Name: TABLE section_memberships; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE sis.section_memberships TO app_api;
-GRANT SELECT ON TABLE sis.section_memberships TO app_api_hq;
-GRANT SELECT,INSERT ON TABLE sis.section_memberships TO fn_sis_courses;
-
---
--- Name: COLUMN section_memberships.valid_to; Type: ACL; Schema: sis; Owner: app_migrator
---
-
-GRANT UPDATE(valid_to) ON TABLE sis.section_memberships TO fn_sis_courses;
-
---
 -- Name: TABLE sections; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
@@ -87470,7 +88091,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -87498,6 +88119,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_core_tenancy NOLOGIN NOINHERIT
 -- fn_finance_catalog NOLOGIN NOINHERIT
 -- fn_finance_ledger NOLOGIN NOINHERIT
+-- fn_finance_notices NOLOGIN NOINHERIT
 -- fn_finance_payments NOLOGIN NOINHERIT
 -- fn_finance_retention NOLOGIN NOINHERIT
 -- fn_finance_webhooks NOLOGIN NOINHERIT

@@ -96,6 +96,8 @@ describe('notification job set (M1-7)', () => {
       ),
       // Milestone 1 task 30: the completed-transfer notice.
       'notifications.sis-transfer-completed': 'notifications-email-failed',
+      // Milestone 2 task 6: the refund notice.
+      'notifications.finance-refund-succeeded': 'notifications-email-failed',
     });
     expect(jobs.scheduledTasks?.map((task) => [task.name, task.cron])).toEqual([
       ['notifications-delivery-key-purge', '0 30 2 * * *'],

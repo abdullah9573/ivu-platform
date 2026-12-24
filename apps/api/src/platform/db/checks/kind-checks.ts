@@ -130,9 +130,27 @@ function checkRegistryPolicies(table: string, policies: readonly PolicyFact[], a
 }
 
 /**
+ * Kind C (section-scoped, Milestone 2 task 13): the wall is the section, so
+ * section_id is a scope column and an index leads with it (the policy's
+ * "section_id = ANY (sections in scope)" is then an index condition).
+ */
+function checkSectionKeys(
+  entry: ManifestTable,
+  indexes: readonly IndexFact[],
+  add: AddFinding,
+): void {
+  if (!entry.scopeColumns.includes('section_id')) {
+    add('section-key', entry.table, 'a kind C table lists section_id among its scope columns');
+  }
+  if (!indexes.some((index) => index.first_column === 'section_id')) {
+    add('section-key', entry.table, 'no index starts with section_id');
+  }
+}
+
+/**
  * Kind-specific rules of D2: scope columns exist; T tables lead every index
  * (the primary key included) with tenant_id; S tables have an index leading
- * with student_id; G tables hold no pii, sensitive or exam_content column;
+ * with student_id; C tables key on section_id; G tables hold no pii, sensitive or exam_content column;
  * Gx tables are never granted to the excluded roles; Gr tables give app roles
  * SELECT policies only.
  */
@@ -154,6 +172,9 @@ export function checkKind(
       if (!indexes.some((index) => index.first_column === 'student_id')) {
         add('student-key', table, 'no index starts with student_id');
       }
+      break;
+    case 'C':
+      checkSectionKeys(entry, indexes, add);
       break;
     case 'G':
       checkGlobalColumns(table, columns, add);
