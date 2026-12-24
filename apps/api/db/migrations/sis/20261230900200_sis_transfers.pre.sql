@@ -105,6 +105,9 @@ CREATE TABLE sis.transfers (
   effective_at timestamptz,
   -- When the links moved.
   completed_at timestamptz,
+  -- When the worker last found an approved transfer unable to complete
+  -- (it tries again a day later, so a stuck one never floods the audit).
+  completion_checked_at timestamptz,
   -- A decline (the receiving franchise) or a rejection (HQ).
   decided_by uuid,
   decided_at timestamptz,
@@ -145,7 +148,11 @@ CREATE TABLE sis.transfers (
   CONSTRAINT transfers_approver_not_acceptor
     CHECK (approved_by IS NULL OR approved_by IS DISTINCT FROM accepted_by),
   CONSTRAINT transfers_approver_not_commenter
-    CHECK (approved_by IS NULL OR approved_by IS DISTINCT FROM sender_commented_by)
+    CHECK (approved_by IS NULL OR approved_by IS DISTINCT FROM sender_commented_by),
+  CONSTRAINT transfers_commenter_not_party CHECK (
+    sender_commented_by IS NULL
+    OR (sender_commented_by IS DISTINCT FROM requested_by
+        AND sender_commented_by IS DISTINCT FROM accepted_by))
 );
 COMMENT ON TABLE sis.transfers IS
   'Student transfers between franchises: links move, no academic row changes, no money moves (OPS-06, Decisions 18; task 30).';
@@ -168,6 +175,7 @@ COMMENT ON COLUMN sis.transfers.approved_by IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.approved_at IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.effective_at IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.completed_at IS 'class=internal';
+COMMENT ON COLUMN sis.transfers.completion_checked_at IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.decided_by IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.decided_at IS 'class=internal';
 COMMENT ON COLUMN sis.transfers.decision_reason_code IS 'class=internal';
@@ -356,7 +364,7 @@ GRANT USAGE ON SCHEMA sis TO fn_sis_transfers;
 GRANT SELECT, INSERT ON sis.transfers TO fn_sis_transfers;
 GRANT UPDATE (status, sender_comment_code, sender_commented_by, sender_commented_at, accepted_by,
               accepted_at, receiving_authorization_id, approved_by, approved_at, effective_at,
-              completed_at, decided_by, decided_at, decision_reason_code)
+              completed_at, completion_checked_at, decided_by, decided_at, decision_reason_code)
   ON sis.transfers TO fn_sis_transfers;
 GRANT SELECT, INSERT ON sis.transfer_events TO fn_sis_transfers;
 GRANT SELECT, INSERT ON sis.transfer_notices TO fn_sis_transfers;

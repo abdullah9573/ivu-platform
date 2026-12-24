@@ -4,13 +4,12 @@ import {
   HQ_TENANT_ID,
   withTransactionContext,
   writeOutboxEvent,
-  type ContextTransaction,
   type Database,
   type TransactionContext,
 } from '../../../../platform/index.js';
 
 // Telling the student that their transfer is complete (Milestone 1 task 30;
-// OPS-06 "the student is notified"; migration 20261230900300). The approval
+// OPS-06 "the student is notified"; migration 20261230900320). The completion
 // queues one notice on the receiving franchise (sis.transfer_notices); the
 // worker publishes it as a core outbox event on that tenant in a core
 // transaction (D9), and the notification trigger sends one in-app notice
@@ -83,41 +82,4 @@ export async function publishTransferNotices(
     if (pending.length < batchSize) break;
   }
   return total;
-}
-
-/** A transfer notice, as the notification job reads it in its tenant. */
-export interface TransferNoticeFacts {
-  readonly noticeId: string;
-  readonly tenantId: string;
-  readonly studentId: string;
-  readonly transferId: string;
-  /** False once a later transfer of the same program enrollment completed. */
-  readonly current: boolean;
-}
-
-/** Reads a transfer notice through its definer, in the notice's own tenant. */
-export async function readTransferNotice(
-  tx: ContextTransaction,
-  noticeId: string,
-): Promise<TransferNoticeFacts | undefined> {
-  const result = await tx.execute<{
-    notice_id: string;
-    tenant_id: string;
-    student_id: string;
-    transfer_id: string;
-    current_transfer: boolean;
-  }>(
-    sql`SELECT n.notice_id::text, n.tenant_id::text, n.student_id::text, n.transfer_id::text,
-               n.current_transfer
-          FROM sis.transfer_notice(${noticeId}::uuid) n`,
-  );
-  const row = result.rows[0];
-  if (row === undefined) return undefined;
-  return {
-    noticeId: row.notice_id,
-    tenantId: row.tenant_id,
-    studentId: row.student_id,
-    transferId: row.transfer_id,
-    current: row.current_transfer,
-  };
 }

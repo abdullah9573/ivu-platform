@@ -17,9 +17,9 @@ import {
 import { LetterVerificationLimiter } from './letters/application/letter-verification.js';
 import { StudentRecordController } from './student-record/api/student-record.controller.js';
 import { StudentsController } from './students/api/students.controller.js';
+import { TenantTransfersController } from './transfers/api/tenant-transfers.controller.js';
 import {
   StudentTransfersController,
-  TenantTransfersController,
   TransfersController,
 } from './transfers/api/transfers.controller.js';
 

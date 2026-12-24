@@ -8,7 +8,8 @@ import { InstantSchema } from './academic-structure.js';
 // 2026-12-19; Q-20). The HQ registrar requests a transfer of one program
 // enrollment; the receiving franchise accepts or declines; the sending
 // franchise may comment once within the time limit and can never refuse;
-// a second HQ registrar approves, which completes it. Reasons and comments
+// a second HQ registrar approves, effective now or on a later day when the
+// worker completes it. Reasons and comments
 // are fixed codes, never free text. A franchise never sees the other
 // franchise's id: its own list says only whether a transfer is incoming
 // or outgoing.

@@ -4,10 +4,8 @@ import {
   syncExternalCredits,
 } from './course-registration/application/course-registration.js';
 import { publishEnrollmentAlerts } from './students/application/enrollment-alerts.js';
-import {
-  completeDueTransfers,
-  repairTransferLinks,
-} from './transfers/application/transfer-links.js';
+import { completeDueTransfers } from './transfers/application/transfer-completions.js';
+import { repairTransferLinks } from './transfers/application/transfer-links.js';
 import { publishTransferNotices } from './transfers/application/transfer-notices.js';
 import {
   reconcileStudentPersonLinks,
@@ -35,8 +33,8 @@ import {
 // transfer credit a path missed into sis.external_credits.
 // `sis-transfer-notices` (every minute, task 30) publishes each completed
 // transfer's notice to the student as a core outbox event (D9).
-// `sis-transfer-completions` (every 5 minutes, task 30) completes approved
-// transfers whose effective day has come; `sis-transfer-links` (every 15
+// `sis-transfer-completions` (every 5 minutes, task 30) runs the gate again
+// and completes approved transfers whose effective day has come; `sis-transfer-links` (every 15
 // minutes) closes a link of a franchise a transfer left once it serves no
 // program of the student.
 
@@ -78,7 +76,7 @@ export function sisJobSet(): ModuleJobSet {
           name: 'sis-transfer-completions',
           everyMs: 5 * 60 * 1000,
           run: async () => {
-            await completeDueTransfers(context.pool);
+            await completeDueTransfers(context.db);
           },
         },
         {
