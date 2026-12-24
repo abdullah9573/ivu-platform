@@ -31,28 +31,33 @@
 -- The deposit fee kind
 -- ---------------------------------------------------------------------------
 
+-- The wider checks are added NOT VALID here; the narrower ones they replace
+-- are dropped after the deploy, where these are validated (20270114000210,
+-- D20). Until then no deposit item can be saved, so the deposit stays off.
 ALTER TABLE finance.fee_items
-  DROP CONSTRAINT fee_items_kind_known,
   ADD CONSTRAINT fee_items_kind_known_v2 CHECK (kind = ANY (ARRAY[
     'tuition', 'application', 'royalty', 'marketing', 'service', 'initial', 'renewal',
-    'per_student', 'deposit'])),
-  ADD CONSTRAINT fee_items_deposit_intake CHECK (kind <> 'deposit' OR intake_id IS NOT NULL);
+    'per_student', 'deposit'])) NOT VALID,
+  ADD CONSTRAINT fee_items_deposit_intake CHECK (kind <> 'deposit' OR intake_id IS NOT NULL)
+    NOT VALID;
 
 -- finance.intake_deposit()'s owner sees HQ default schedules, their
 -- approved versions and deposit items only.
 CREATE POLICY fee_schedules_deposit_select ON finance.fee_schedules FOR SELECT
   TO fn_finance_deposits
-  USING (scope = 'hq_default');
+  USING (tenant_id = (SELECT app.hq_tenant_id()) AND scope = 'hq_default');
 CREATE POLICY fee_schedule_versions_deposit_select ON finance.fee_schedule_versions FOR SELECT
   TO fn_finance_deposits
-  USING (status = 'approved');
+  USING (tenant_id = (SELECT app.hq_tenant_id()) AND status = 'approved');
 CREATE POLICY fee_items_deposit_select ON finance.fee_items FOR SELECT
   TO fn_finance_deposits
-  USING (kind = 'deposit');
+  USING (tenant_id = (SELECT app.hq_tenant_id()) AND kind = 'deposit');
 
 -- The deposit of an intake on a day: the `deposit` item for p_intake_id in
 -- an HQ `hq_default` schedule's approved version in force on p_on (the
--- latest start on or before it). No row: the intake asks for no deposit.
+-- latest start on or before it; NULL: today in UTC, the database's clock,
+-- the same clock that dates the offer). No row: the intake asks for no
+-- deposit.
 CREATE FUNCTION finance.intake_deposit(p_intake_id uuid, p_on date)
   RETURNS TABLE (fee_schedule_version_id uuid, fee_item_id uuid, currency text,
                  amount_minor bigint)
@@ -63,9 +68,10 @@ CREATE FUNCTION finance.intake_deposit(p_intake_id uuid, p_on date)
 AS $fn$
 DECLARE
   v_hq uuid := app.hq_tenant_id();
+  v_on date := COALESCE(p_on, (pg_catalog.now() AT TIME ZONE 'UTC')::date);
 BEGIN
-  IF p_intake_id IS NULL OR p_on IS NULL THEN
-    RAISE EXCEPTION 'finance.request_invalid: intake and day are required'
+  IF p_intake_id IS NULL THEN
+    RAISE EXCEPTION 'finance.request_invalid: the intake is required'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   RETURN QUERY
@@ -75,7 +81,7 @@ BEGIN
         JOIN finance.fee_schedule_versions v
           ON v.tenant_id = s.tenant_id AND v.fee_schedule_id = s.id
        WHERE s.tenant_id = v_hq AND s.scope = 'hq_default'
-         AND v.status = 'approved' AND v.effective_from <= p_on
+         AND v.status = 'approved' AND v.effective_from <= v_on
        ORDER BY s.id, v.effective_from DESC
     )
     SELECT f.v_id, i.id, f.v_currency, i.amount_minor
@@ -95,17 +101,14 @@ COMMENT ON FUNCTION finance.intake_deposit(uuid, date) IS
 
 ALTER TABLE finance.invoices
   ADD COLUMN deposit_condition_id uuid,
-  DROP CONSTRAINT invoices_bill_to_kind_known,
   ADD CONSTRAINT invoices_bill_to_kind_known_v2 CHECK (bill_to_kind = ANY (ARRAY[
-    'student', 'applicant'])),
+    'student', 'applicant'])) NOT VALID,
   ADD CONSTRAINT invoices_applicant_deposit CHECK (
-    (bill_to_kind = 'applicant') = (deposit_condition_id IS NOT NULL));
+    (bill_to_kind = 'applicant') = (deposit_condition_id IS NOT NULL)) NOT VALID;
 COMMENT ON COLUMN finance.invoices.deposit_condition_id IS 'class=internal; the admissions deposit condition a deposit invoice bills (loose reference, D9)';
 
--- One live deposit invoice per condition: a cancelled one may be drafted again.
-CREATE UNIQUE INDEX invoices_deposit_condition_live ON finance.invoices
-  (tenant_id, deposit_condition_id)
-  WHERE deposit_condition_id IS NOT NULL AND status <> 'cancelled';
+-- One live deposit invoice per condition: the unique index of
+-- 20270114000205 (built CONCURRENTLY, D20).
 
 GRANT INSERT (bill_to_kind, deposit_condition_id) ON finance.invoices TO app_api;
 
@@ -166,19 +169,19 @@ CREATE TRIGGER guard_deposit BEFORE INSERT ON finance.invoice_lines
 
 CREATE POLICY invoices_deposit_select ON finance.invoices FOR SELECT
   TO fn_finance_deposits
-  USING (bill_to_kind = 'applicant' AND status = 'issued');
+  USING (tenant_id = (SELECT app.hq_tenant_id()) AND bill_to_kind = 'applicant' AND status = 'issued');
 CREATE POLICY invoice_lines_deposit_select ON finance.invoice_lines FOR SELECT
   TO fn_finance_deposits
-  USING (fee_kind = 'deposit');
+  USING (tenant_id = (SELECT app.hq_tenant_id()) AND fee_kind = 'deposit');
 CREATE POLICY invoice_line_taxes_deposit_select ON finance.invoice_line_taxes FOR SELECT
   TO fn_finance_deposits
-  USING (true);
+  USING (tenant_id = (SELECT app.hq_tenant_id()));
 CREATE POLICY payment_allocations_deposit_select ON finance.payment_allocations FOR SELECT
   TO fn_finance_deposits
-  USING (true);
+  USING (tenant_id = (SELECT app.hq_tenant_id()));
 CREATE POLICY payments_deposit_select ON finance.payments FOR SELECT
   TO fn_finance_deposits
-  USING (status = 'succeeded' AND checkout_session_id IS NOT NULL);
+  USING (tenant_id = (SELECT app.hq_tenant_id()) AND status = 'succeeded' AND checkout_session_id IS NOT NULL);
 GRANT USAGE ON SCHEMA finance, app TO fn_finance_deposits;
 GRANT EXECUTE ON FUNCTION app.hq_tenant_id() TO fn_finance_deposits;
 GRANT SELECT (tenant_id, id, scope) ON finance.fee_schedules TO fn_finance_deposits;
@@ -196,9 +199,26 @@ GRANT SELECT (tenant_id, payment_id, invoice_id, amount_minor)
 GRANT SELECT (tenant_id, id, status, checkout_session_id) ON finance.payments
   TO fn_finance_deposits;
 
+-- Issued credit notes lower what is owed, as finance.invoice_open_minor().
+CREATE POLICY credit_notes_deposit_select ON finance.credit_notes FOR SELECT
+  TO fn_finance_deposits
+  USING (tenant_id = (SELECT app.hq_tenant_id()) AND status = 'issued');
+CREATE POLICY credit_note_lines_deposit_select ON finance.credit_note_lines FOR SELECT
+  TO fn_finance_deposits
+  USING (tenant_id = (SELECT app.hq_tenant_id()));
+CREATE POLICY credit_note_line_taxes_deposit_select ON finance.credit_note_line_taxes FOR SELECT
+  TO fn_finance_deposits
+  USING (tenant_id = (SELECT app.hq_tenant_id()));
+GRANT SELECT (tenant_id, id, invoice_id, status) ON finance.credit_notes TO fn_finance_deposits;
+GRANT SELECT (tenant_id, credit_note_id, invoice_id, amount_minor)
+  ON finance.credit_note_lines TO fn_finance_deposits;
+GRANT SELECT (tenant_id, credit_note_id, tax_minor) ON finance.credit_note_line_taxes
+  TO fn_finance_deposits;
+
 -- Of the given deposit conditions (at most 500), those with an issued
--- deposit invoice whose net allocations from succeeded hosted-checkout
--- payments cover its total (lines plus taxes). Condition ids only.
+-- deposit invoice of HQ's book still owing something before payments (its
+-- total less issued credit notes) that net allocations from succeeded
+-- hosted-checkout payments cover. Condition ids only; exact minor units.
 CREATE FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[])
   RETURNS TABLE (condition_id uuid)
   LANGUAGE plpgsql
@@ -212,20 +232,33 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   RETURN QUERY
-    SELECT DISTINCT i.deposit_condition_id
-      FROM finance.invoices i
-     WHERE i.deposit_condition_id = ANY (p_condition_ids)
-       AND i.bill_to_kind = 'applicant' AND i.status = 'issued'
+    WITH owed AS (
+      SELECT i.tenant_id AS t_id, i.id AS i_id, i.deposit_condition_id AS c_id,
+             (SELECT coalesce(sum(l.amount_minor), 0) FROM finance.invoice_lines l
+               WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id)
+           + (SELECT coalesce(sum(t.tax_minor), 0) FROM finance.invoice_line_taxes t
+               WHERE t.tenant_id = i.tenant_id AND t.invoice_id = i.id)
+           - (SELECT coalesce(sum(cl.amount_minor), 0)
+                FROM finance.credit_note_lines cl
+                JOIN finance.credit_notes cn
+                  ON cn.tenant_id = cl.tenant_id AND cn.id = cl.credit_note_id
+               WHERE cl.tenant_id = i.tenant_id AND cl.invoice_id = i.id)
+           - (SELECT coalesce(sum(ct.tax_minor), 0)
+                FROM finance.credit_note_line_taxes ct
+                JOIN finance.credit_notes cn
+                  ON cn.tenant_id = ct.tenant_id AND cn.id = ct.credit_note_id
+               WHERE ct.tenant_id = i.tenant_id AND cn.invoice_id = i.id) AS owed_minor
+        FROM finance.invoices i
+       WHERE i.deposit_condition_id = ANY (p_condition_ids)
+         AND i.bill_to_kind = 'applicant' AND i.status = 'issued'
+    )
+    SELECT DISTINCT o.c_id
+      FROM owed o
+     WHERE o.owed_minor > 0
        AND (SELECT coalesce(sum(a.amount_minor), 0)
               FROM finance.payment_allocations a
               JOIN finance.payments p ON p.tenant_id = a.tenant_id AND p.id = a.payment_id
-             WHERE a.tenant_id = i.tenant_id AND a.invoice_id = i.id)
-           >= (SELECT coalesce(sum(l.amount_minor), 0) FROM finance.invoice_lines l
-                WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id)
-            + (SELECT coalesce(sum(t.tax_minor), 0) FROM finance.invoice_line_taxes t
-                WHERE t.tenant_id = i.tenant_id AND t.invoice_id = i.id)
-       AND EXISTS (SELECT 1 FROM finance.invoice_lines l
-                    WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id);
+             WHERE a.tenant_id = o.t_id AND a.invoice_id = o.i_id) >= o.owed_minor;
 END
 $fn$;
 COMMENT ON FUNCTION finance.paid_deposit_conditions(uuid[]) IS

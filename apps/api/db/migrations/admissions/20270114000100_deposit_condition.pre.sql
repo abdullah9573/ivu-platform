@@ -22,12 +22,13 @@
 -- admissions.issue_offer() is owned by the NOINHERIT fn_admissions_offers
 -- and cannot be replaced, so admissions.issue_offer_v2() sits beside it
 -- with the deposit flag (the API asks finance for it, D9). The old one
--- could issue an offer without the deposit an intake asks for, so its
--- EXECUTE is taken from app_api (as its owner, which the migrator may act
--- as for the hand-over).
+-- could issue an offer without the deposit an intake asks for, and only its
+-- owner could revoke app_api's grant (migrations never switch roles), so it
+-- stays callable: no code calls it any more, and a new caller is a reviewed
+-- change (decision log 2026-12-26).
 --
 -- migration-safety: allow AUDIT_SCHEMA -- reason: the text gate reads the functions' `SELECT ... INTO` as unqualified DML in a file whose functions set search_path; every table is schema-qualified and nothing touches the audit schema
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_admissions_offers (D3), executable only by app_api or app_worker as FUNCTION_GRANTS lists; the old issue_offer() loses app_api's EXECUTE
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_admissions_offers (D3), executable only by app_api or app_worker as FUNCTION_GRANTS lists
 
 -- ---------------------------------------------------------------------------
 -- The condition code and the `payment` and `unpaid` methods
@@ -178,36 +179,40 @@ COMMENT ON FUNCTION admissions.issue_offer_v2(uuid, text[], integer, uuid, boole
   'The counsellor issues an offer, with the deposit condition when the intake asks for one (CMS-ADM-04; Milestone 2 task 5).';
 
 -- ---------------------------------------------------------------------------
--- What finance needs to bill the deposit (app_api, app_api_hq)
+-- What finance needs to bill the deposit (app_api, HQ's book only)
 -- ---------------------------------------------------------------------------
 
--- A deposit condition that may be billed: pending, on an accepted offer.
--- Answers the applicant and the intake only, so finance can check the
--- bill-to person and the deposit fee item; no row otherwise.
+-- A deposit condition that may be billed: pending, on an accepted offer,
+-- asked in HQ's scope (HQ collects pilot fees, Q-8). Answers the applicant,
+-- the intake and the offer's issue day (UTC), so finance checks the bill-to
+-- person and bills the deposit fee item in force when the offer was made;
+-- no row otherwise.
 CREATE FUNCTION admissions.deposit_billing_facts(p_condition_id uuid)
-  RETURNS TABLE (person_id uuid, intake_id uuid)
+  RETURNS TABLE (person_id uuid, intake_id uuid, offer_issued_on date)
   LANGUAGE sql
   STABLE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
-  SELECT a.person_id, a.intake_id
+  SELECT a.person_id, a.intake_id, (o.issued_at AT TIME ZONE 'UTC')::date
     FROM admissions.offer_conditions c
     JOIN admissions.offers o ON o.id = c.offer_id
     JOIN admissions.applications a ON a.id = o.application_id
    WHERE c.id = p_condition_id AND c.code = 'deposit' AND c.status = 'pending'
      AND o.status = 'accepted'
+     AND app.hq_tenant_id() = ANY (app.tenant_ids())
 $fn$;
 COMMENT ON FUNCTION admissions.deposit_billing_facts(uuid) IS
-  'The applicant and intake of a pending deposit condition of an accepted offer, for the deposit invoice (Milestone 2 task 5).';
+  'The applicant, intake and offer day of a pending deposit condition of an accepted offer, for HQ''s deposit invoice (Milestone 2 task 5).';
 
 -- ---------------------------------------------------------------------------
 -- The worker: pending deposits, and meeting one once it is paid (app_worker)
 -- ---------------------------------------------------------------------------
 
 -- Pending deposit conditions of accepted offers in id order after p_after
--- (NULL: from the start), at most p_limit (1 to 500): condition ids only,
--- keyset pages so unpaid ones never hide the rest.
+-- (NULL: from the start), at most p_limit (1 to 500): condition ids only.
+-- The worker keeps its place between runs, so unpaid ones never hide the
+-- rest.
 CREATE FUNCTION admissions.pending_deposit_conditions(p_after uuid, p_limit integer)
   RETURNS TABLE (condition_id uuid)
   LANGUAGE sql
@@ -261,6 +266,48 @@ $fn$;
 COMMENT ON FUNCTION admissions.meet_deposit_condition(uuid) IS
   'The worker marks a pending deposit condition met once its invoice is paid through hosted checkout (Milestone 2 task 5).';
 
+-- Fails, unpaid, every pending deposit condition of an offer accepted more
+-- than 30 days ago (at most p_limit, 1 to 500), so the offer can end: the
+-- counsellor may then withdraw it with `conditions_cannot_be_met`. Each is
+-- told to the applicant. Returns the conditions and their applications
+-- (for the audit events); a second run finds nothing. The 30 days are a
+-- decision taken under standing authority, for owner review (decision log
+-- 2026-12-26).
+CREATE FUNCTION admissions.fail_overdue_deposits(p_limit integer)
+  RETURNS TABLE (condition_id uuid, application_id uuid)
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_row record;
+  v_app admissions.applications%ROWTYPE;
+BEGIN
+  FOR v_row IN
+    SELECT c.id AS c_id, o.application_id AS a_id
+      FROM admissions.offer_conditions c
+      JOIN admissions.offers o ON o.id = c.offer_id
+     WHERE c.code = 'deposit' AND c.status = 'pending' AND o.status = 'accepted'
+       AND o.decided_at <= pg_catalog.now() - interval '30 days'
+     ORDER BY o.decided_at, c.id
+     LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
+     FOR UPDATE OF c SKIP LOCKED
+  LOOP
+    UPDATE admissions.offer_conditions c
+       SET status = 'failed', method = 'unpaid', decided_at = pg_catalog.now()
+     WHERE c.id = v_row.c_id AND c.status = 'pending';
+    SELECT a.* INTO v_app FROM admissions.applications a WHERE a.id = v_row.a_id;
+    PERFORM admissions.queue_applicant_notice(v_app, 'condition_decided', v_row.c_id);
+    condition_id := v_row.c_id;
+    application_id := v_row.a_id;
+    RETURN NEXT;
+  END LOOP;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.fail_overdue_deposits(integer) IS
+  'The worker fails deposits still unpaid 30 days after the offer was accepted (Milestone 2 task 5, for owner review).';
+
 -- ---------------------------------------------------------------------------
 -- Grants (they must match apps/api/src/platform/db/checks/rls-manifest.ts)
 -- ---------------------------------------------------------------------------
@@ -270,13 +317,15 @@ REVOKE ALL ON FUNCTION
   admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean),
   admissions.deposit_billing_facts(uuid),
   admissions.pending_deposit_conditions(uuid, integer),
-  admissions.meet_deposit_condition(uuid)
+  admissions.meet_deposit_condition(uuid),
+  admissions.fail_overdue_deposits(integer)
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)
   TO app_api;
-GRANT EXECUTE ON FUNCTION admissions.deposit_billing_facts(uuid) TO app_api, app_api_hq;
+GRANT EXECUTE ON FUNCTION admissions.deposit_billing_facts(uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.pending_deposit_conditions(uuid, integer),
-  admissions.meet_deposit_condition(uuid)
+  admissions.meet_deposit_condition(uuid),
+  admissions.fail_overdue_deposits(integer)
   TO app_worker;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
@@ -287,4 +336,5 @@ ALTER FUNCTION admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)
 ALTER FUNCTION admissions.deposit_billing_facts(uuid) OWNER TO fn_admissions_offers;
 ALTER FUNCTION admissions.pending_deposit_conditions(uuid, integer) OWNER TO fn_admissions_offers;
 ALTER FUNCTION admissions.meet_deposit_condition(uuid) OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.fail_overdue_deposits(integer) OWNER TO fn_admissions_offers;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_offers;

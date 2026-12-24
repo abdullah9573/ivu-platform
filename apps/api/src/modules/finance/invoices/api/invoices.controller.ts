@@ -35,6 +35,7 @@ import {
   type Principal,
   type RequestAuthorization,
 } from '../../../../platform/index.js';
+import type { DepositFactsReader } from '../../shared/application/billed-deposit.js';
 import { financeCaller, financeWriteRequest } from '../../shared/application/finance-access.js';
 import {
   decideCreditNote,
@@ -62,6 +63,8 @@ import {
 export const FINANCE_KEY_STORE = Symbol('FINANCE_KEY_STORE');
 /** Injection token of the clock that checks document dates. */
 export const FINANCE_CLOCK = Symbol('FINANCE_CLOCK');
+/** Injection token of admissions' deposit facts reader, or null (Milestone 2 task 5). */
+export const DEPOSIT_FACTS = Symbol('DEPOSIT_FACTS');
 
 /** Path of the book's routes. */
 export class InvoiceTenantParamsDto extends createZodDto(BillingTenantParamsSchema) {}
@@ -90,6 +93,7 @@ export class InvoicesController {
     @Inject(API_DATABASE) private readonly api: DatabaseClients,
     @Inject(FINANCE_KEY_STORE) private readonly keyStore: PersonalDataKeyStore,
     @Inject(FINANCE_CLOCK) private readonly now: () => Date,
+    @Inject(DEPOSIT_FACTS) private readonly depositFacts: DepositFactsReader | null,
   ) {}
 
   @Post('invoices')
@@ -111,7 +115,13 @@ export class InvoicesController {
     @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
   ): Promise<IdempotentResponse<Invoice>> {
     const request = financeWriteRequest(principal, authorization, params.tenantId, idempotency);
-    const created = await draftInvoice(this.api.writer, this.keyStore, request, body);
+    const created = await draftInvoice(
+      this.api.writer,
+      this.keyStore,
+      request,
+      body,
+      this.depositFacts,
+    );
     return idempotentResponse(created.outcome, created.invoice);
   }
 
@@ -187,6 +197,7 @@ export class InvoicesController {
       params.invoiceId,
       body.issuedOn,
       this.now,
+      this.depositFacts,
     );
     return idempotentResponse(issued.outcome, issued.invoice);
   }

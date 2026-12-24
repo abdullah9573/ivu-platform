@@ -21,7 +21,10 @@ import {
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
 import { requireIssueDate } from '../domain/issue-date.js';
-import { requireBillableDeposit } from '../../shared/application/billed-deposit.js';
+import {
+  requireBillableDeposit,
+  type DepositFactsReader,
+} from '../../shared/application/billed-deposit.js';
 import { requireBillableStudent } from '../../shared/application/billed-student.js';
 import { ensureBillingAccounts } from './billing-accounts.js';
 import { encryptBillTo, insertDraftHeader, insertDraftLine } from './invoice-draft-steps.js';
@@ -108,6 +111,7 @@ export async function draftInvoice(
   keyStore: PersonalDataKeyStore,
   request: FinanceWriteRequest,
   body: DraftInvoiceRequest,
+  readFacts: DepositFactsReader | null = null,
 ): Promise<InvoiceOutcome> {
   // The book bills only its own students (task 28b), asked of sis before
   // anything is written; an applicant only by a deposit invoice (Milestone
@@ -125,6 +129,7 @@ export async function draftInvoice(
             feeItemIds: body.lines.map((line) => line.feeItemId),
           },
           'finance.invoice.draft',
+          readFacts,
         ),
   );
   // The book key and the ciphertext come before the business transaction:
@@ -172,6 +177,7 @@ async function prepareIssue(
   db: Database,
   request: FinanceWriteRequest,
   invoiceId: string,
+  readFacts: DepositFactsReader | null,
 ): Promise<void> {
   const draft = await financeRead(db, request.caller, async (tx) => {
     const result = await tx.execute<PrepareRow>(
@@ -202,6 +208,7 @@ async function prepareIssue(
             feeItemIds: draft.fee_item_ids,
           },
           'finance.invoice.issue',
+          readFacts,
         ),
   );
   await refusalsMapped(() =>
@@ -226,10 +233,11 @@ export async function issueInvoice(
   invoiceId: string,
   issuedOn: string,
   now: () => Date,
+  readFacts: DepositFactsReader | null = null,
 ): Promise<InvoiceOutcome> {
   await refusalsMapped(async () => requireIssueDate(issuedOn, now()));
   // The accounts exist before the posting transaction (billing-accounts.ts).
-  await prepareIssue(db, request, invoiceId);
+  await prepareIssue(db, request, invoiceId, readFacts);
   const outcome = await financeWrite(
     db,
     request,

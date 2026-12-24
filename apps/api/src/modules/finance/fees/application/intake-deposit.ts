@@ -20,7 +20,8 @@ export interface IntakeDeposit {
 }
 
 /**
- * The deposit `intakeId` asks for on the civil day `on` (`YYYY-MM-DD`), or
+ * The deposit `intakeId` asks for on the civil day `on` (`YYYY-MM-DD`;
+ * undefined: today by the database's clock, which also dates offers), or
  * undefined when it asks for none (the default: no deposit item in HQ's
  * approved fee version in force).
  */
@@ -28,7 +29,7 @@ export async function readIntakeDeposit(
   db: Database,
   context: TransactionContext,
   intakeId: string,
-  on: string,
+  on?: string,
 ): Promise<IntakeDeposit | undefined> {
   return withTransactionContext(db, context, async (tx) => {
     const result = await tx.execute<{
@@ -39,7 +40,7 @@ export async function readIntakeDeposit(
     }>(
       sql`SELECT d.fee_schedule_version_id::text, d.fee_item_id::text, d.currency,
                  d.amount_minor::text
-            FROM finance.intake_deposit(${intakeId}::uuid, ${on}::date) d`,
+            FROM finance.intake_deposit(${intakeId}::uuid, ${on ?? null}::date) d`,
     );
     const row = result.rows[0];
     return row === undefined

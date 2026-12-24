@@ -3383,10 +3383,14 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     // The payer's checkout definers read the open balance (task 31).
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
     // refund_id: the withdrawal refund a note belongs to (Milestone 2 task 6).
-    columnGrants: apiInserts(
-      ['tenant_id', 'invoice_id', 'reason_code', 'refund_id'],
-      ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
-    ),
+    columnGrants: {
+      ...apiInserts(
+        ['tenant_id', 'invoice_id', 'reason_code', 'refund_id'],
+        ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
+      ),
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'invoice_id', 'status']),
+    },
   },
   {
     table: 'finance.credit_note_lines',
@@ -3394,14 +3398,23 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'credit_note_id',
-      'invoice_id',
-      'line_no',
-      'invoice_line_no',
-      'amount_minor',
-    ]),
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'credit_note_id',
+        'invoice_id',
+        'line_no',
+        'invoice_line_no',
+        'amount_minor',
+      ]),
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'credit_note_id',
+        'invoice_id',
+        'amount_minor',
+      ]),
+    },
   },
   {
     table: 'finance.credit_note_line_taxes',
@@ -3409,14 +3422,18 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'credit_note_id',
-      'line_no',
-      'tax_rate_version_id',
-      'base_minor',
-      'tax_minor',
-    ]),
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'credit_note_id',
+        'line_no',
+        'tax_rate_version_id',
+        'base_minor',
+        'tax_minor',
+      ]),
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', ['tenant_id', 'credit_note_id', 'tax_minor']),
+    },
   },
 ];
 
@@ -5334,7 +5351,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.issue_offer(uuid, text[], integer, uuid)': ['app_api'],
   // The deposit condition (Milestone 2 task 5).
   'admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)': ['app_api'],
-  'admissions.deposit_billing_facts(uuid)': ['app_api', 'app_api_hq'],
+  'admissions.deposit_billing_facts(uuid)': ['app_api'],
+  'admissions.fail_overdue_deposits(integer)': ['app_worker'],
   'admissions.pending_deposit_conditions(uuid, integer)': ['app_worker'],
   'admissions.meet_deposit_condition(uuid)': ['app_worker'],
   'admissions.guard_deposit_condition()': [],

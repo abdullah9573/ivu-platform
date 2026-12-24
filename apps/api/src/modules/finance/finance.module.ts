@@ -1,9 +1,11 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import type { AccountingExport } from './accounting-export/domain/accounting-export.js';
 import type { PersonalDataKeyStore } from '../../platform/index.js';
+import type { DepositFactsReader } from './shared/application/billed-deposit.js';
 import { AwardsController } from './awards/api/awards.controller.js';
 import { FeesController } from './fees/api/fees.controller.js';
 import {
+  DEPOSIT_FACTS,
   FINANCE_CLOCK,
   FINANCE_KEY_STORE,
   InvoicesController,
@@ -60,6 +62,12 @@ export interface FinanceModuleOptions {
   readonly statementParser: StatementParser | undefined;
   /** Where the out-of-balance alert goes; defaults to the logging sink (task 32). */
   readonly alert?: AlertSink;
+  /**
+   * Admissions' deposit facts (readDepositBillingFacts, Milestone 2 task 5),
+   * wired by the app shell so finance never imports admissions; without it
+   * no deposit invoice can be drafted or issued.
+   */
+  readonly depositFacts?: DepositFactsReader;
 }
 
 /**
@@ -113,6 +121,7 @@ export class FinanceModule {
         },
         { provide: FINANCE_KEY_STORE, useValue: options.keyStore },
         { provide: FINANCE_CLOCK, useValue: options.now ?? (() => new Date()) },
+        { provide: DEPOSIT_FACTS, useValue: options.depositFacts ?? null },
         { provide: RECONCILIATION_FILE_STORAGE, useValue: options.fileStorage },
         { provide: STATEMENT_PARSER, useValue: options.statementParser },
         { provide: RECONCILIATION_ALERT_SINK, useValue: options.alert ?? loggingAlertSink() },

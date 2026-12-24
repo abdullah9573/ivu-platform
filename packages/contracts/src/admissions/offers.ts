@@ -112,7 +112,8 @@ export const CounsellorConditionCodeSchema = z.enum([
  * What must be shown or done for a conditional offer: the counsellor's
  * codes, and `deposit`, added by the server when the intake asks for a
  * deposit (Milestone 2 task 5, Q-8); a deposit is met only by its payment
- * through hosted checkout (method `payment`) or an approved HQ waiver.
+ * through hosted checkout (method `payment`) or an approved HQ waiver, and
+ * fails unpaid 30 days after the offer was accepted (method `unpaid`).
  */
 export const OfferConditionCodeSchema = z.enum([
   ...CounsellorConditionCodeSchema.options,
@@ -181,7 +182,9 @@ export const OfferConditionSchema = z.strictObject({
   id: UUID,
   code: OfferConditionCodeSchema,
   status: z.enum(['pending', 'met', 'failed', 'waived']),
-  method: z.enum(['document', 'video_call', 'post', 'waiver', 'payment']).nullable(),
+  method: z
+    .enum(['document', 'video_call', 'post', 'waiver', 'payment', 'unpaid'])
+    .nullable(),
   documentId: UUID.nullable(),
   decidedAt: z.iso.datetime().nullable(),
 });

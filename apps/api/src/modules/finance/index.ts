@@ -69,6 +69,10 @@ export {
   readPaidDepositConditions,
 } from './fees/application/intake-deposit.js';
 export type { IntakeDeposit } from './fees/application/intake-deposit.js';
+export type {
+  DepositFacts,
+  DepositFactsReader,
+} from './shared/application/billed-deposit.js';
 // A book's monthly totals for the franchise dashboard (Milestone 1 task 34).
 export { readBookStatement } from './invoices/application/book-statement.js';
 export type { BookStatementTotal } from './invoices/application/book-statement.js';

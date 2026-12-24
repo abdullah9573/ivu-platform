@@ -4,8 +4,7 @@ import {
   withTransactionContext,
   writeAuditEvent,
 } from '../../../../platform/index.js';
-import type { Database } from '../../../../platform/index.js';
-import { readDepositBillingFacts } from '../../../admissions/index.js';
+import type { Database, TransactionContext } from '../../../../platform/index.js';
 import { BillingError } from '../../billing/domain/billing-error.js';
 import { readIntakeDeposit } from '../../fees/application/intake-deposit.js';
 import { isStoredReplay } from './billed-student.js';
@@ -16,12 +15,33 @@ import { financeContext, type FinanceWriteRequest } from './finance-access.js';
 // record, so the task 28b check cannot pass; the only invoice that may bill
 // one is a deposit invoice: in the HQ book (HQ collects pilot fees, Q-8),
 // for the pending deposit condition of the applicant's accepted offer
-// (admissions answers, its own transaction, D9), with one line that is the
-// intake's deposit item in force (finance.intake_deposit()). Anything else
+// (admissions answers through the DepositFactsReader the app shell wires,
+// its own transaction, D9; finance never imports admissions), with one line
+// that is the intake's deposit item in force on the day the offer was made
+// (finance.intake_deposit()), so a later fee change never strands an offer. Anything else
 // is refused with one fixed code and audited on the book's stream in a
 // transaction of its own (SEC-07: ids and codes only). The database checks
 // the shape again (one deposit line, HQ book, one live invoice per
 // condition).
+
+/** What admissions answers about a deposit condition finance may bill. */
+export interface DepositFacts {
+  readonly personId: string;
+  readonly intakeId: string;
+  /** The UTC day the offer was issued (`YYYY-MM-DD`): the deposit's price day. */
+  readonly offerIssuedOn: string;
+}
+
+/**
+ * Reads a pending deposit condition of an accepted offer in the caller's
+ * scope, or undefined: admissions' readDepositBillingFacts(), wired by the
+ * app shell (FinanceModuleOptions.depositFacts).
+ */
+export type DepositFactsReader = (
+  db: Database,
+  context: TransactionContext,
+  conditionId: string,
+) => Promise<DepositFacts | undefined>;
 
 /** What the deposit invoice draft or issue names. */
 export interface DepositBilling {
@@ -39,17 +59,14 @@ async function isBillableDeposit(
   db: Database,
   request: FinanceWriteRequest,
   billing: DepositBilling,
+  readFacts: DepositFactsReader | null,
 ): Promise<boolean> {
+  if (readFacts === null) return false;
   if (request.tenantId !== HQ_TENANT_ID || billing.feeItemIds.length !== 1) return false;
   const context = financeContext(request.caller);
-  const facts = await readDepositBillingFacts(db, context, billing.conditionId);
+  const facts = await readFacts(db, context, billing.conditionId);
   if (facts?.personId !== billing.personId) return false;
-  const deposit = await readIntakeDeposit(
-    db,
-    context,
-    facts.intakeId,
-    new Date().toISOString().slice(0, 10),
-  );
+  const deposit = await readIntakeDeposit(db, context, facts.intakeId, facts.offerIssuedOn);
   return (
     deposit !== undefined &&
     deposit.feeScheduleVersionId === billing.feeScheduleVersionId &&
@@ -68,10 +85,11 @@ export async function requireBillableDeposit(
   request: FinanceWriteRequest,
   billing: DepositBilling,
   action: BilledDepositAction,
+  readFacts: DepositFactsReader | null,
 ): Promise<void> {
   const context = financeContext(request.caller);
   if (await isStoredReplay(db, request)) return;
-  if (await isBillableDeposit(db, request, billing)) return;
+  if (await isBillableDeposit(db, request, billing, readFacts)) return;
   const correlationId = getCorrelationId();
   await withTransactionContext(db, context, (tx) =>
     writeAuditEvent(tx, {
