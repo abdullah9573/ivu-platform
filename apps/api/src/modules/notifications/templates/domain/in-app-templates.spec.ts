@@ -50,6 +50,13 @@ const RENEWAL_MIGRATION = fileURLToPath(
   ),
 );
 
+const WINDOW_MIGRATION = fileURLToPath(
+  new URL(
+    '../../../../../db/migrations/notifications/20261231700400_enrollment_window_templates.pre.sql',
+    import.meta.url,
+  ),
+);
+
 const ADMISSIONS_MIGRATION = fileURLToPath(
   new URL(
     '../../../../../db/migrations/notifications/20261224200500_admissions_notice_templates.pre.sql',
@@ -94,6 +101,7 @@ describe('in-app templates (M1-59)', () => {
       (await readFile(ADMISSIONS_MIGRATION, 'utf8')) +
       (await readFile(SAFEGUARDING_MIGRATION, 'utf8')) +
       (await readFile(ENROLLMENT_ALERT_MIGRATION, 'utf8')) +
+      (await readFile(WINDOW_MIGRATION, 'utf8')) +
       (await readFile(RENEWAL_MIGRATION, 'utf8'));
     for (const template of Object.values(IN_APP_TEMPLATES)) {
       expect(sql).toContain(`'\\x${inAppContentHash(template).toString('hex')}'::bytea`);
