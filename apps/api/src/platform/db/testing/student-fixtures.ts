@@ -23,6 +23,13 @@ export interface TestStudentFacts {
   readonly intakeId?: string;
   /** The program version of that enrollment. */
   readonly programVersionId?: string;
+  /**
+   * The enrollment's program authorization (a made-up id unless given): a
+   * real one gives an invoice its award text at issue (Milestone 2 task 7).
+   */
+  readonly programAuthorizationId?: string;
+  /** The tenant the student enrolled through; the linked franchise unless given. */
+  readonly enrolledViaTenantId?: string;
   /** The link reason; `delivering` unless a test needs another. */
   readonly reason?: 'delivering' | 'successor' | 'teach_out' | 'exam_centre' | 'support_centre';
 }
@@ -61,9 +68,9 @@ export async function makeTestStudent(
           facts.personId,
           facts.programVersionId ?? randomUUID(),
           facts.intakeId,
-          facts.tenantId,
+          facts.enrolledViaTenantId ?? facts.tenantId,
           randomUUID(),
-          randomUUID(),
+          facts.programAuthorizationId ?? randomUUID(),
         ],
       );
       sourceId = enrolled.rows[0]!.id;

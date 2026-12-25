@@ -19,6 +19,7 @@ import {
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
 import { billingAccounts } from './billing-accounts.js';
+import type { InvoiceAward } from './invoice-award.js';
 
 // Steps of issuing an invoice (Milestone 1 task 18; database design D6,
 // D13; FINF-01, FINF-03). Each step takes the issue transaction: the tax
@@ -270,6 +271,8 @@ export interface IssueFinish {
   readonly dueOn: string | null;
   readonly rounding: LineTax | undefined;
   readonly journalEntryId: string;
+  /** The award text recorded at issue (Milestone 2 task 7), or null. */
+  readonly award: InvoiceAward | null;
 }
 
 /**
@@ -296,7 +299,11 @@ export async function finishIssue(
                issued_on = ${issuedOn}::date, due_on = ${dueOn}::date,
                tax_rounding_scope = ${rounding?.roundingScope ?? null},
                tax_rounding_mode = ${rounding?.roundingMode ?? null},
-               journal_entry_id = ${finish.journalEntryId}::uuid
+               journal_entry_id = ${finish.journalEntryId}::uuid,
+               program_enrollment_id = ${finish.award?.programEnrollmentId ?? null}::uuid,
+               award_disclosure_id = ${finish.award?.disclosureId ?? null}::uuid,
+               award_awarding_body = ${finish.award?.awardingBody ?? null}::text,
+               award_recognition_notes = ${finish.award?.recognitionNotes ?? null}::text
          WHERE i.tenant_id = ${request.tenantId}::uuid AND i.id = ${invoiceId}::uuid`,
   );
   await auditFinanceWrite(tx, request, {
