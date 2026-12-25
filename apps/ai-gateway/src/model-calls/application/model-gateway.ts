@@ -30,7 +30,7 @@ export type { VerifiedCaller } from './run-record.js';
 //   2. the agent configuration version must be approved and allow the
 //      purpose; it pins the provider and the model (AI-TEACH-01, OPS-07);
 //   3. the tenant's quotas admit the call and reserve its tokens (SRS §18
-//      cost quotas, TEN-08);
+//      cost quotas, TEN-08), before any redaction work;
 //   4. personal data is redacted before anything leaves the process;
 //   5. the redacted prompt is stored, the provider is called with a timeout
 //      and bounded retries, the tokens are settled, and the answer is stored
@@ -147,12 +147,19 @@ export class ModelGateway {
     const provider = this.deps.providers.get(version.provider);
     if (provider === undefined) throw new ModelCallError('provider_unavailable');
 
-    const messages = redactMessages(request.messages, request.redactTerms);
-    const characters = messages.reduce((total, message) => total + message.content.length, 0);
+    // The quota admits the call before redaction, so a flood over the
+    // per-minute limit never costs redaction work (commit review of task
+    // 17); the estimate uses the original length, which redaction barely
+    // changes.
+    const characters = request.messages.reduce(
+      (total, message) => total + message.content.length,
+      0,
+    );
     progress.reservation = await this.deps.quota.admit(
       request.tenantId,
       estimatePromptTokens(characters) + request.maxOutputTokens,
     );
+    const messages = redactMessages(request.messages, request.redactTerms);
 
     const call = { modelId: version.modelId, messages, maxOutputTokens: request.maxOutputTokens };
     progress.input = await this.store(payloadKey(request.tenantId, runId, 'input'), call);
