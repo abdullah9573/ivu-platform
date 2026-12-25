@@ -423,9 +423,10 @@ COMMENT ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid, uuid
   'At exit: withdraws the ended franchise''s catalog entries and moves its live applications to HQ (task M2-10; FMS-10).';
 
 -- The accepted applications the franchise and its centres handle, for the
--- API to ask sis which still wait for their enrollment (ids only, at most
--- 5000, for a caller who may work the exit).
-CREATE FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid)
+-- API to ask sis which still wait for their enrollment: one page of at
+-- most 5000 ids after `p_after` (the API pages until a short page, so
+-- none is missed), for a caller who may work the exit.
+CREATE FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid, p_after uuid)
   RETURNS SETOF uuid
   LANGUAGE plpgsql
   STABLE
@@ -442,25 +443,26 @@ BEGIN
   RETURN QUERY
     SELECT a.id FROM admissions.applications a
      WHERE a.handling_tenant_id = ANY (v_tenants) AND a.status = 'accepted'
+       AND (p_after IS NULL OR a.id > p_after)
      ORDER BY a.id
      LIMIT 5000;
 END
 $fn$;
-COMMENT ON FUNCTION admissions.exit_accepted_applications(uuid) IS
+COMMENT ON FUNCTION admissions.exit_accepted_applications(uuid, uuid) IS
   'The accepted applications an ended franchise handles, for the exit''s enrollment check (task M2-10).';
 
 -- Privileges first: the ACL moves with the ownership. The trigger function
 -- runs without an EXECUTE check.
 REVOKE ALL ON FUNCTION admissions.refuse_recruitment_under_ended_franchise() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid, uuid[]) FROM PUBLIC;
-REVOKE ALL ON FUNCTION admissions.exit_accepted_applications(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION admissions.exit_accepted_applications(uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid, uuid[]),
-  admissions.exit_accepted_applications(uuid) TO app_api;
+  admissions.exit_accepted_applications(uuid, uuid) TO app_api;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA admissions TO fn_admissions_exit;
 ALTER FUNCTION admissions.refuse_recruitment_under_ended_franchise() OWNER TO fn_admissions_exit;
 ALTER FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid, uuid[]) OWNER TO fn_admissions_exit;
-ALTER FUNCTION admissions.exit_accepted_applications(uuid) OWNER TO fn_admissions_exit;
+ALTER FUNCTION admissions.exit_accepted_applications(uuid, uuid) OWNER TO fn_admissions_exit;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_exit;

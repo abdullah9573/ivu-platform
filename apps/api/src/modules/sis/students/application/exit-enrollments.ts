@@ -13,12 +13,14 @@ import {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * The given application ids that have a program enrollment (HQ callers
- * only; at most 5000 ids). `context` is the exit operator's HQ context.
+ * The given application ids that have a program enrollment (the operator
+ * of `tenantId`'s exit only; at most 5000 ids). `context` is the exit
+ * operator's HQ context with the franchise in scope.
  */
 export async function enrolledApplicationIds(
   db: Database,
   context: TransactionContext,
+  tenantId: string,
   applicationIds: readonly string[],
 ): Promise<Set<string>> {
   const ids = applicationIds.filter((id) => UUID.test(id));
@@ -26,7 +28,8 @@ export async function enrolledApplicationIds(
   return withTransactionContext(db, context, async (tx) => {
     const result = await tx.execute<{ id: string }>(
       sql`SELECT e.id::text AS id
-            FROM sis.enrolled_application_ids(${`{${ids.join(',')}}`}::uuid[]) e(id)`,
+            FROM sis.enrolled_application_ids(
+                   ${tenantId}::uuid, ${`{${ids.join(',')}}`}::uuid[]) e(id)`,
     );
     return new Set(result.rows.map((row) => row.id));
   });

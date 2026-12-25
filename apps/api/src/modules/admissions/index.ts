@@ -196,6 +196,7 @@ export type {
 // catalog entries withdrawn, its live applications moved to HQ.
 export {
   closeEndedFranchiseAdmissions,
+  EXIT_ACCEPTED_PAGE,
   listExitAcceptedApplications,
 } from './applications/application/franchise-exit.js';
 export type { FranchiseAdmissionsClosed } from './applications/application/franchise-exit.js';

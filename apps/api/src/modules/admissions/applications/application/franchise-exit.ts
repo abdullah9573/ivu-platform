@@ -28,19 +28,25 @@ export interface FranchiseAdmissionsClosed {
   readonly applicationsLeft: number;
 }
 
+/** The size of one page of accepted application ids (the definer's limit). */
+export const EXIT_ACCEPTED_PAGE = 5000;
+
 /**
- * The accepted applications an ended franchise and its centres handle (at
- * most 5000), so the exit can ask sis which still wait for their
- * enrollment. `context` is the exit operator's HQ context.
+ * One page of the accepted applications an ended franchise and its
+ * centres handle, in id order after `after` (at most 5000), so the exit
+ * can ask sis which still wait for their enrollment; the caller pages
+ * until a short page. `context` is the exit operator's HQ context.
  */
 export async function listExitAcceptedApplications(
   db: Database,
   context: TransactionContext,
   tenantId: string,
+  after: string | null,
 ): Promise<string[]> {
   return withTransactionContext(db, context, async (tx) => {
     const result = await tx.execute<{ id: string }>(
-      sql`SELECT a.id::text AS id FROM admissions.exit_accepted_applications(${tenantId}::uuid) a(id)`,
+      sql`SELECT a.id::text AS id
+            FROM admissions.exit_accepted_applications(${tenantId}::uuid, ${after}::uuid) a(id)`,
     );
     return result.rows.map((row) => row.id);
   });

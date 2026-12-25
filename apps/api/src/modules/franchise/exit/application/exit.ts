@@ -13,6 +13,7 @@ import {
 } from '../../../../platform/index.js';
 import {
   closeEndedFranchiseAdmissions,
+  EXIT_ACCEPTED_PAGE,
   listExitAcceptedApplications,
 } from '../../../admissions/index.js';
 import { readExitRefundObligations } from '../../../finance/index.js';
@@ -321,6 +322,28 @@ export function removeExitAccess(
 }
 
 /**
+ * The franchise's accepted applications still waiting for their
+ * enrollment: every page of its accepted applications (admissions), less
+ * those sis says are enrolled (D9). The database trusts this list (it
+ * cannot read sis); the step is the exit operator's only.
+ */
+async function pendingAcceptedApplications(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+): Promise<string[]> {
+  const pending: string[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const page = await listExitAcceptedApplications(db, context, tenantId, after);
+    const enrolled = await enrolledApplicationIds(db, context, tenantId, page);
+    pending.push(...page.filter((id) => !enrolled.has(id)));
+    if (page.length < EXIT_ACCEPTED_PAGE) return pending;
+    after = page[page.length - 1]!;
+  }
+}
+
+/**
  * Moves every applicant and student out of the franchise: its catalog
  * entries are withdrawn and its live applications move to HQ (task M2-10);
  * its student links close (their record, enrollments and own access stay;
@@ -334,15 +357,11 @@ export function moveExitStudents(
   write: OnboardingWrite,
 ): Promise<ExitOutcome<ExitStepResult>> {
   return stampStep(db, write, 'students', async (context, row) => {
-    // An accepted application moves only while it waits for its
-    // enrollment (sis answers which are enrolled, D9).
-    const accepted = await listExitAcceptedApplications(db, context, write.tenantId);
-    const enrolled = await enrolledApplicationIds(db, context, accepted);
     const admissions = await closeEndedFranchiseAdmissions(
       db,
       context,
       write.tenantId,
-      accepted.filter((id) => !enrolled.has(id)),
+      await pendingAcceptedApplications(db, context, write.tenantId),
     );
     const moved = await endFranchiseStudentLinks(db, context, {
       tenantId: write.tenantId,

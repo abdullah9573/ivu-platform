@@ -15,9 +15,10 @@
 --   fn_core_identity.
 --
 -- All three are for fn_admissions_exit (20270126000000), the dedicated
--- owner of the exit's admissions step (20270126000100).
+-- owner of the exit's admissions step (20270126000100); the exit caller
+-- check also for fn_sis_enrollment (20270126000060).
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: two definers handed to the NOLOGIN owners of the functions they call (D3), executable only by fn_admissions_exit as FUNCTION_GRANTS lists; the temporary CREATE for the hand-over
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: two definers handed to the NOLOGIN owners of the functions they call (D3), executable only by fn_admissions_exit (and the caller check by fn_sis_enrollment) as FUNCTION_GRANTS lists; the temporary CREATE for the hand-over
 
 CREATE FUNCTION core.franchise_ended_for(p_tenant_id uuid)
   RETURNS boolean
@@ -57,6 +58,8 @@ REVOKE ALL ON FUNCTION core.franchise_ended_for(uuid), core.caller_exit_tenants(
   core.person_held_for_admissions(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION core.franchise_ended_for(uuid), core.caller_exit_tenants(uuid),
   core.person_held_for_admissions(uuid) TO fn_admissions_exit;
+-- The sis enrollment check of the same exit step asks the same question.
+GRANT EXECUTE ON FUNCTION core.caller_exit_tenants(uuid) TO fn_sis_enrollment;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.

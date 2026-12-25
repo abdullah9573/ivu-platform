@@ -6,14 +6,14 @@
 -- database of admissions cannot read sis (D9), so the API asks here first,
 -- in a sis transaction of its own.
 --
--- sis.enrolled_application_ids(ids): the given application ids that have
--- a program enrollment; ids only, at most 5000 per call, for a caller with
--- HQ in scope (the exit operator). Owner fn_sis_enrollment, which already
+-- sis.enrolled_application_ids(tenant, ids): the given application ids
+-- that have a program enrollment; ids only, at most 5000 per call, for the
+-- operator of that franchise's exit (core.caller_exit_tenants()). Owner fn_sis_enrollment, which already
 -- reads program enrollments; executable by app_api only.
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: one read definer owned by the NOLOGIN fn_sis_enrollment (D3), executable only by app_api as FUNCTION_GRANTS lists; the temporary CREATE for the hand-over
 
-CREATE FUNCTION sis.enrolled_application_ids(p_application_ids uuid[])
+CREATE FUNCTION sis.enrolled_application_ids(p_tenant_id uuid, p_application_ids uuid[])
   RETURNS SETOF uuid
   LANGUAGE plpgsql
   STABLE
@@ -21,8 +21,10 @@ CREATE FUNCTION sis.enrolled_application_ids(p_application_ids uuid[])
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 BEGIN
-  IF NOT (app.hq_tenant_id() = ANY (app.tenant_ids())) THEN
-    RAISE EXCEPTION 'sis.permission_denied: HQ asks which applications are enrolled'
+  -- Only the operator of this franchise's exit (franchise.exit.approve on
+  -- HQ, the franchise ended), as every exit step (D3).
+  IF core.caller_exit_tenants(p_tenant_id) IS NULL THEN
+    RAISE EXCEPTION 'sis.permission_denied: only the exit operator asks which applications are enrolled'
       USING ERRCODE = '42501';
   END IF;
   IF pg_catalog.cardinality(p_application_ids) > 5000 THEN
@@ -34,14 +36,14 @@ BEGIN
      WHERE e.application_id = ANY (COALESCE(p_application_ids, ARRAY[]::uuid[]));
 END
 $fn$;
-COMMENT ON FUNCTION sis.enrolled_application_ids(uuid[]) IS
-  'The given application ids that have a program enrollment, for HQ (task M2-10).';
+COMMENT ON FUNCTION sis.enrolled_application_ids(uuid, uuid[]) IS
+  'The given application ids that have a program enrollment, for the exit operator (task M2-10).';
 
-REVOKE ALL ON FUNCTION sis.enrolled_application_ids(uuid[]) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION sis.enrolled_application_ids(uuid[]) TO app_api;
+REVOKE ALL ON FUNCTION sis.enrolled_application_ids(uuid, uuid[]) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION sis.enrolled_application_ids(uuid, uuid[]) TO app_api;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA sis TO fn_sis_enrollment;
-ALTER FUNCTION sis.enrolled_application_ids(uuid[]) OWNER TO fn_sis_enrollment;
+ALTER FUNCTION sis.enrolled_application_ids(uuid, uuid[]) OWNER TO fn_sis_enrollment;
 REVOKE CREATE ON SCHEMA sis FROM fn_sis_enrollment;
