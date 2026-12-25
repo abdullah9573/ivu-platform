@@ -38,6 +38,25 @@ const HTTPS_AUTH = {
   FILES_BUCKET: 'ivu-pilot-files-fake',
 };
 
+describe('the video provider (Milestone 2 task 26)', () => {
+  it('fails to start in production with the local fake', () => {
+    expect(() =>
+      parseConfig({
+        ...HTTPS_AUTH,
+        NODE_ENV: 'production',
+        VIDEO_PROVIDER: 'local-fake',
+        VIDEO_SIGNING_SECRET: 'example-video-signing-secret-for-tests-00',
+      }),
+    ).toThrow(/VIDEO_PROVIDER/);
+  });
+
+  it('needs the signing key with a provider', () => {
+    expect(() => parseConfig({ ...validEnv, VIDEO_PROVIDER: 'local-fake' })).toThrow(
+      /VIDEO_SIGNING_SECRET/,
+    );
+  });
+});
+
 describe('parseConfig', () => {
   it('applies safe defaults when only NODE_ENV is set', () => {
     const config = parseConfig(validEnv);
@@ -66,6 +85,8 @@ describe('parseConfig', () => {
       PAYMENT_PROVIDER: 'none',
       PAYMENT_WEBHOOK_TOLERANCE_SECONDS: 300,
       PAYMENT_WEBHOOK_RATE_LIMIT_PER_MINUTE: 600,
+      VIDEO_PROVIDER: 'none',
+      VIDEO_PLAYBACK_TTL_SECONDS: 300,
       AUTH_ALGORITHMS: ['RS256'],
       AUTH_CLOCK_TOLERANCE_SECONDS: 10,
       AUTH_MAX_TOKEN_AGE_SECONDS: 300,
