@@ -55,7 +55,7 @@ const PATTERNS: readonly (readonly [RegExp, string, ((match: string) => boolean)
   // separated groups with 9 to 15 digits in all, so a year range such as
   // 1990-2000 or a date such as 2026-12-25 (8 digits) stays.
   [
-    /(?:\+|(?<!\d)00)?\(?(?<!\d)\d{1,4}\)?(?:[ .-]\(?\d{2,8}\)?){1,5}(?!\d)/g,
+    /(?:\+|(?<!\d)00|(?<!\d))\(?\d{1,4}\)?(?:[ .-]\(?\d{2,8}\)?){1,5}(?!\d)/g,
     PLACEHOLDERS.phone,
     (match) => digitCount(match) >= 9 && digitCount(match) <= 15,
   ],
