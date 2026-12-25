@@ -925,7 +925,7 @@ export const liveApi = {
   },
   /**
    * Staff memberships of the tenant with each display name, for same-tenant staff administrators
-   * only; no emails (task 3 contract plus its follow-up, `TODO(M1-3)` in features/franchise/model.ts).
+   * only; no emails (task 3 contract, display names since Milestone 2 task 4).
    */
   staffMemberships: (viewer: Viewer, cursor?: string) =>
     http<fr.StaffMemberPage>(
