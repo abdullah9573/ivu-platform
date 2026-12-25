@@ -90,7 +90,7 @@ export const InvitationSchema = z.strictObject({
  * a POST (task 2), never in a URL.
  */
 export const CreatedInvitationSchema = InvitationSchema.extend({
-  // TODO(M1-7): send the invitation by email from the notification job and
+  // TODO(M2-3): send the invitation by email from the notification job and
   // stop answering the token here (decision log 2026-12-20, Q3).
   token: z
     .string()

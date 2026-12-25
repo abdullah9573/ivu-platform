@@ -192,7 +192,7 @@ export function FranchisePage() {
           programmes before IVU confirms they may be offered there.
         </Banner>
         <div>
-          <Button variant="primary" href="/login">
+          <Button variant="primary" href="/franchise-apply">
             Start an application
           </Button>
         </div>

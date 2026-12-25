@@ -1428,7 +1428,7 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
       }
     });
 
-    it("applies HQ's own rules to HQ default tuition on the HQ book (settles TODO(M1-51))", async () => {
+    it("applies HQ's own rules to HQ default tuition on the HQ book (settles the task 54 follow-up on HQ rules)", async () => {
       const hq: Book = {
         tenantId: HQ_TENANT_ID,
         accountId: '',
