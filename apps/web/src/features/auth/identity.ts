@@ -48,6 +48,11 @@ export interface MeResponse {
     object: { type: ObjectType; id: string } | null;
     permissions: string[];
   }[];
+  /**
+   * The codes of the person's own (self-scope) grants, such as a student's or an applicant's, which
+   * belong to no tenant. Optional here only so older answers still parse.
+   */
+  selfPermissions?: string[];
 }
 
 /** What one person may do in one tenant, as the screens use it. */
@@ -65,6 +70,8 @@ export interface Me {
   personId: string;
   displayName: string;
   memberships: Membership[];
+  /** The codes of the person's own (self-scope) grants, the web app's known ones only. */
+  selfPermissions?: string[];
 }
 
 /** A tenant's name and type, from `GET /v1/tenants/{id}` where the person may read it. */
@@ -113,6 +120,8 @@ export function parseMeResponse(value: unknown): MeResponse | null {
   if (typeof value.displayName === 'string' && value.displayName.length > 200) return null;
   if (!Array.isArray(value.memberships) || !value.memberships.every(isMembership)) return null;
   if (!Array.isArray(value.access) || !value.access.every(isAccess)) return null;
+  const self = value.selfPermissions;
+  if (self !== undefined && (!Array.isArray(self) || !self.every(isString))) return null;
   return value as unknown as MeResponse;
 }
 
@@ -120,12 +129,11 @@ export function parseMeResponse(value: unknown): MeResponse | null {
 export const isTenantType = (value: unknown): value is TenantType =>
   typeof value === 'string' && TENANT_TYPES.includes(value);
 
-// TODO(M1-37b): GET /v1/me must include the self-scope roles of students and applicants
-// (`sis.record.read_own`, `admissions.application.write_own`), or their menus stay empty.
 /**
  * Builds the screens' view of the person from `GET /v1/me`. Every place of one tenant (the tenant,
  * its subtree, or one object of it) adds its codes to that tenant; object scopes are kept so a
- * screen can show the objects, and the API checks each one. Codes the web app does not know are
+ * screen can show the objects, and the API checks each one. The person's own codes (`selfPermissions`,
+ * a student's or applicant's) are kept apart, with no tenant. Codes the web app does not know are
  * dropped, so they never open a page (deny by default, SEC-02). The menus are a display aid: the
  * API decides every request (CONTRIBUTING.md section 4).
  */
@@ -152,8 +160,29 @@ export function meFromResponse(
         permissions: [...entry.codes].sort(),
         objectScopes: entry.scopes,
       })),
+    selfPermissions: [
+      ...new Set((response.selfPermissions ?? []).filter(isKnownPermission)),
+    ].sort(),
   };
 }
+
+/**
+ * The person's own codes as one place without a tenant (an empty id). The student portal and the
+ * applicant pages use it: a student's or applicant's grants belong to the person, not to a tenant,
+ * and their screens call `/v1/me` and `/v1/students/me` routes that name no tenant.
+ */
+export const ownPlaceOf = (me: Me): Membership[] =>
+  me.selfPermissions?.length
+    ? [
+        {
+          tenantId: '',
+          tenantType: null,
+          tenantName: 'Your record',
+          permissions: me.selfPermissions,
+          objectScopes: [],
+        },
+      ]
+    : [];
 
 /** The permission codes a person holds in one tenant. Another tenant's codes never count. */
 export const grantedIn = (me: Me, tenantId: string): string[] =>
