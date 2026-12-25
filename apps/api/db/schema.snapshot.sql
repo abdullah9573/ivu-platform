@@ -24246,6 +24246,51 @@ ALTER FUNCTION finance.payer_checkout_session(p_session_id uuid) OWNER TO fn_fin
 COMMENT ON FUNCTION finance.payer_checkout_session(p_session_id uuid) IS 'The payer''s own checkout, with the receipt once the verified webhook posted it (CMS-FIN-02).';
 
 --
+-- Name: payer_invoice(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_invoice(p_invoice_id uuid) RETURNS TABLE(invoice_id uuid, invoice_number text, description text, currency text, issued_on date, due_on date, total_minor bigint, credited_minor bigint, paid_minor bigint, lines json, installments json, program_id uuid, award_disclosure_id uuid, award_awarding_body text, award_recognition_notes text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  -- One invoice read directly (task review: never the whole list for one row).
+  SELECT i.id, i.invoice_number,
+         coalesce((SELECT l.description FROM finance.invoice_lines l
+                    WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id
+                    ORDER BY l.line_no LIMIT 1), ''),
+         i.currency, i.issued_on, i.due_on,
+         finance.invoice_total_minor(i.tenant_id, i.id),
+         finance.payer_invoice_credited_minor(i.tenant_id, i.id),
+         (SELECT coalesce(sum(a.amount_minor), 0) FROM finance.payment_allocations a
+           WHERE a.tenant_id = i.tenant_id AND a.invoice_id = i.id)::bigint,
+         coalesce((SELECT json_agg(json_build_object(
+                            'lineNo', l.line_no, 'feeKind', l.fee_kind,
+                            'description', l.description, 'amountMinor', l.amount_minor::text)
+                          ORDER BY l.line_no)
+                     FROM finance.invoice_lines l
+                    WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id), '[]'::json),
+         coalesce((SELECT json_agg(json_build_object(
+                            'dueOn', s.due_on::text, 'amountMinor', s.amount_minor::text)
+                          ORDER BY s.installment_no)
+                     FROM finance.invoice_installments s
+                    WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.id), '[]'::json),
+         (SELECT s.program_id FROM finance.fee_schedule_versions v
+            JOIN finance.fee_schedules s ON s.tenant_id = v.tenant_id AND s.id = v.fee_schedule_id
+           WHERE v.tenant_id = i.fee_tenant_id AND v.id = i.fee_schedule_version_id),
+         i.award_disclosure_id, i.award_awarding_body, i.award_recognition_notes
+    FROM finance.invoices i
+   WHERE i.id = p_invoice_id AND i.bill_to_person_id = app.person_id() AND i.status = 'issued'
+$$;
+
+ALTER FUNCTION finance.payer_invoice(p_invoice_id uuid) OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_invoice(p_invoice_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_invoice(p_invoice_id uuid) IS 'One of the signed-in student''s issued invoices with its lines, installments and recorded award text (CMS-FIN-01, HEF-03).';
+
+--
 -- Name: payer_invoice_award(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
 --
 
@@ -24265,6 +24310,115 @@ ALTER FUNCTION finance.payer_invoice_award(p_invoice_id uuid) OWNER TO fn_financ
 --
 
 COMMENT ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) IS 'The award disclosure recorded on the caller''s own issued invoice, or NULL (HEF-03, Milestone 2 task 7).';
+
+--
+-- Name: payer_invoice_credited_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_invoice_credited_minor(p_tenant_id uuid, p_invoice_id uuid) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (((SELECT COALESCE(sum(cl.amount_minor), (0)::numeric) AS "coalesce" FROM (finance.credit_note_lines cl JOIN finance.credit_notes c ON (((c.tenant_id = cl.tenant_id) AND (c.id = cl.credit_note_id)))) WHERE ((cl.tenant_id = payer_invoice_credited_minor.p_tenant_id) AND (cl.invoice_id = payer_invoice_credited_minor.p_invoice_id) AND (c.status = 'issued'::text))) + (SELECT COALESCE(sum(ct.tax_minor), (0)::numeric) AS "coalesce" FROM (finance.credit_note_line_taxes ct JOIN finance.credit_notes c ON (((c.tenant_id = ct.tenant_id) AND (c.id = ct.credit_note_id)))) WHERE ((ct.tenant_id = payer_invoice_credited_minor.p_tenant_id) AND (c.invoice_id = payer_invoice_credited_minor.p_invoice_id) AND (c.status = 'issued'::text)))))::bigint;
+
+ALTER FUNCTION finance.payer_invoice_credited_minor(p_tenant_id uuid, p_invoice_id uuid) OWNER TO fn_finance_payments;
+
+--
+-- Name: payer_invoices(); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_invoices() RETURNS TABLE(invoice_id uuid, invoice_number text, description text, currency text, issued_on date, due_on date, total_minor bigint, credited_minor bigint, paid_minor bigint, installments json)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT i.id, i.invoice_number,
+         coalesce((SELECT l.description FROM finance.invoice_lines l
+                    WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id
+                    ORDER BY l.line_no LIMIT 1), ''),
+         i.currency, i.issued_on, i.due_on,
+         finance.invoice_total_minor(i.tenant_id, i.id),
+         finance.payer_invoice_credited_minor(i.tenant_id, i.id),
+         (SELECT coalesce(sum(a.amount_minor), 0) FROM finance.payment_allocations a
+           WHERE a.tenant_id = i.tenant_id AND a.invoice_id = i.id)::bigint,
+         coalesce((SELECT json_agg(json_build_object(
+                            'dueOn', s.due_on::text, 'amountMinor', s.amount_minor::text)
+                          ORDER BY s.installment_no)
+                     FROM finance.invoice_installments s
+                    WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.id), '[]'::json)
+    FROM finance.invoices i
+   WHERE i.bill_to_person_id = app.person_id() AND i.status = 'issued'
+   ORDER BY i.issued_on DESC, i.id
+   LIMIT 200
+$$;
+
+ALTER FUNCTION finance.payer_invoices() OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_invoices(); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_invoices() IS 'The signed-in student''s own issued invoices with their totals, credits and payments (CMS-FIN-01).';
+
+--
+-- Name: payer_payments(); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_payments() RETURNS TABLE(entry_id uuid, kind text, invoice_number text, received_on date, amount_minor bigint, currency text, state text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT e.entry_id, e.kind, e.invoice_number, e.received_on, e.amount_minor, e.currency,
+         e.state
+    FROM (SELECT p.id AS entry_id, 'payment'::text AS kind,
+                 (SELECT i.invoice_number FROM finance.checkout_sessions cs
+                    JOIN finance.invoices i ON i.tenant_id = cs.tenant_id AND i.id = cs.invoice_id
+                   WHERE cs.tenant_id = p.tenant_id AND cs.id = p.checkout_session_id)
+                   AS invoice_number,
+                 p.payment_date AS received_on,
+                 p.amount_minor, p.currency,
+                 CASE p.status WHEN 'succeeded' THEN 'paid' ELSE 'pending' END AS state
+            FROM finance.payments p
+           WHERE p.payer_person_id = app.person_id() AND p.status IN ('pending', 'succeeded')
+          UNION ALL
+          SELECT r.id, 'refund',
+                 (SELECT i.invoice_number FROM finance.invoices i
+                   WHERE i.tenant_id = r.tenant_id AND i.id = r.invoice_id),
+                 r.refund_date, -r.amount_minor, r.currency, 'refunded'
+            FROM finance.refunds r
+           WHERE r.payer_person_id = app.person_id() AND r.status = 'succeeded') e
+   ORDER BY e.received_on DESC, e.entry_id
+   LIMIT 200
+$$;
+
+ALTER FUNCTION finance.payer_payments() OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_payments(); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_payments() IS 'The signed-in student''s own payments and succeeded refunds, a refund as a negative amount (CMS-FIN-02).';
+
+--
+-- Name: payer_plans(); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_plans() RETURNS TABLE(invoice_id uuid, invoice_number text, currency text, total_minor bigint, credited_minor bigint, paid_minor bigint, installments json)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT p.invoice_id, p.invoice_number, p.currency, p.total_minor, p.credited_minor,
+         p.paid_minor, p.installments
+    FROM finance.payer_invoices() p
+   WHERE p.total_minor - p.credited_minor - p.paid_minor > 0
+     AND json_array_length(p.installments) >= 2
+$$;
+
+ALTER FUNCTION finance.payer_plans() OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_plans(); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_plans() IS 'The installments of the signed-in student''s open invoices that have a plan (CMS-FIN-01).';
 
 --
 -- Name: pending_refund_notices(integer); Type: FUNCTION; Schema: finance; Owner: fn_finance_notices
@@ -74508,6 +74662,12 @@ ALTER TABLE finance.refunds ENABLE ROW LEVEL SECURITY;
 CREATE POLICY refunds_insert ON finance.refunds FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: refunds refunds_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY refunds_payer_select ON finance.refunds FOR SELECT TO fn_finance_payments USING ((payer_person_id = ( SELECT app.person_id() AS person_id)));
+
+--
 -- Name: refunds refunds_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -82632,11 +82792,45 @@ REVOKE ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) FROM PU
 GRANT ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION payer_invoice(p_invoice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_invoice(p_invoice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_invoice(p_invoice_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION payer_invoice_award(p_invoice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
 --
 
 REVOKE ALL ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION payer_invoice_credited_minor(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_invoice_credited_minor(p_tenant_id uuid, p_invoice_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION payer_invoices(); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_invoices() FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_invoices() TO app_api;
+
+--
+-- Name: FUNCTION payer_payments(); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_payments() FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_payments() TO app_api;
+
+--
+-- Name: FUNCTION payer_plans(); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_plans() FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_plans() TO app_api;
 
 --
 -- Name: FUNCTION pending_refund_notices(p_limit integer); Type: ACL; Schema: finance; Owner: fn_finance_notices
@@ -83057,6 +83251,13 @@ GRANT SELECT ON TABLE finance.refunds TO app_api;
 GRANT INSERT(tenant_id) ON TABLE finance.refunds TO app_api;
 GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_franchise_exit;
 GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_tenant_offboarding;
+GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_finance_payments;
+
+--
+-- Name: COLUMN refunds.id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE finance.refunds TO fn_finance_payments;
 
 --
 -- Name: COLUMN refunds.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -83065,16 +83266,35 @@ GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_tenant_offboarding;
 GRANT INSERT(payment_id) ON TABLE finance.refunds TO app_api;
 
 --
+-- Name: COLUMN refunds.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(invoice_id) ON TABLE finance.refunds TO fn_finance_payments;
+
+--
 -- Name: COLUMN refunds.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(provider_account_id) ON TABLE finance.refunds TO app_api;
 
 --
+-- Name: COLUMN refunds.payer_person_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(payer_person_id) ON TABLE finance.refunds TO fn_finance_payments;
+
+--
 -- Name: COLUMN refunds.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(amount_minor) ON TABLE finance.refunds TO app_api;
+GRANT SELECT(amount_minor) ON TABLE finance.refunds TO fn_finance_payments;
+
+--
+-- Name: COLUMN refunds.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(currency) ON TABLE finance.refunds TO fn_finance_payments;
 
 --
 -- Name: COLUMN refunds.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
@@ -83107,6 +83327,7 @@ GRANT INSERT(term_ends_on) ON TABLE finance.refunds TO app_api;
 GRANT UPDATE(status) ON TABLE finance.refunds TO app_api;
 GRANT SELECT(status) ON TABLE finance.refunds TO fn_franchise_exit;
 GRANT SELECT(status) ON TABLE finance.refunds TO fn_tenant_offboarding;
+GRANT SELECT(status) ON TABLE finance.refunds TO fn_finance_payments;
 
 --
 -- Name: COLUMN refunds.provider_refund_ref; Type: ACL; Schema: finance; Owner: app_migrator
@@ -83119,6 +83340,7 @@ GRANT UPDATE(provider_refund_ref) ON TABLE finance.refunds TO app_api;
 --
 
 GRANT UPDATE(refund_date) ON TABLE finance.refunds TO app_api;
+GRANT SELECT(refund_date) ON TABLE finance.refunds TO fn_finance_payments;
 
 --
 -- Name: COLUMN refunds.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
