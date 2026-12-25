@@ -49,15 +49,23 @@ const PATTERNS: readonly (readonly [RegExp, string, ((match: string) => boolean)
   // letter (abc123456789) is still found (commit review of task 17).
   // A Pakistani CNIC (12345-1234567-1) and similar grouped identity numbers.
   [/(?<!\d)\d{5}-\d{7}-\d(?!\d)/g, PLACEHOLDERS.nationalId],
+  // An international number (+ or 00 and a country code) before the card
+  // rule, which would otherwise take a long one such as 00971 50 1234567.
+  [
+    /(?:\+|(?<!\d)00)\(?\d{1,4}\)?(?:[ .-]\(?\d{2,8}\)?){1,5}(?!\d)/g,
+    PLACEHOLDERS.phone,
+    (match) => digitCount(match) >= 9,
+  ],
   [/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, PLACEHOLDERS.card],
   [/(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/g, PLACEHOLDERS.ip],
   // Grouped phone numbers (0300-1234567, +92 300 123 4567, (021) 555-0100):
-  // separated groups with 9 to 15 digits in all, so a year range such as
-  // 1990-2000 or a date such as 2026-12-25 (8 digits) stays.
+  // separated groups with 9 digits or more in all (no upper limit:
+  // matching too much is the safe side), so a year range such as 1990-2000
+  // or a date such as 2026-12-25 (8 digits) stays.
   [
-    /(?:\+|(?<!\d)00)?\(?(?<!\d)\d{1,4}\)?(?:[ .-]\(?\d{2,8}\)?){1,5}(?!\d)/g,
+    /(?:\+|(?<!\d)00|(?<!\d))\(?\d{1,4}\)?(?:[ .-]\(?\d{2,8}\)?){1,5}(?!\d)/g,
     PLACEHOLDERS.phone,
-    (match) => digitCount(match) >= 9 && digitCount(match) <= 15,
+    (match) => digitCount(match) >= 9,
   ],
   [/(?<!\d)\d{9,}(?!\d)/g, PLACEHOLDERS.number],
 ];

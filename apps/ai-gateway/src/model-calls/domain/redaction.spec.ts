@@ -188,6 +188,16 @@ describe('redaction (SRS §19, SEC-11)', () => {
     expect(redactText(`call ${phone} now`)).toBe('call [PHONE] now');
   });
 
+  it.each([
+    '00354 555 1234',
+    '00974.3312.3456',
+    '00971 50 1234567',
+    '00123 (021) 3456-7890',
+    '00123 0300.123.4567',
+  ])('redacts the international number %s with its 00 prefix', (phone) => {
+    expect(redactText(phone)).toBe('[PHONE]');
+  });
+
   it('redacts an email written with full-width punctuation', () => {
     expect(redactText('mail amina.test\uFF20example.org')).toBe('mail [EMAIL]');
   });
