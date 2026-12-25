@@ -138,7 +138,7 @@
     },
     {
       "id": "m2-12-milestone-2-catalog",
-      "summary": "Milestone 2 task 12: confirms 10 task 64 codes, adds 38 codes (curriculum, classroom, library, AI agents, kill switch, tutor, lesson review, AI governance, royalty rules, settlements, disputes, payouts, statements, arrears, financial aid, staff records, surveys, quality cases), 12 HQ roles (ai_governance_lead, settlement_approver and payout_officer privileged), their grantability, removability and 35 conflicts. Pending the owner's approval on the pull request.",
+      "summary": "Milestone 2 task 12: confirms 10 task 64 codes, adds 38 codes (curriculum, classroom, library, AI agents, kill switch, tutor, lesson review, AI governance, royalty rules, settlements, disputes, payouts, statements, arrears, financial aid, staff records, surveys, quality cases), 12 HQ roles (ai_governance_lead, settlement_approver and payout_officer privileged), their grantability, removability and 35 conflicts. Approved by the owner on PR #169 on 2026-12-25.",
       "preparedBy": "lead_agent",
       "approver": "owner",
       "pullRequest": 169,
