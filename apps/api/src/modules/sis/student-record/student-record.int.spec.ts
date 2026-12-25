@@ -26,8 +26,11 @@ import {
 import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
 import { LocalKeyStore } from '../../../platform/key-store/testing/local-key-store.js';
 import {
+  TICKET_KEY_SWEEP,
   closeTicket,
+  destroyTicketKeysForErasure,
   openApplicantTicket,
+  readMyTicket,
   readStaffTicket,
   routeWaitingSensitiveCases,
 } from '../../services/index.js';
@@ -287,6 +290,15 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
     const ticketId = opened.body.id;
     await routeWaitingSensitiveCases(worker.writerPool, (raised) => alerts.push(raised));
     if (outcome === null) return ticketId;
+    await closeCase(ticketId, outcome);
+    return ticketId;
+  }
+
+  /** The specialist closes an accessibility case with its outcome. */
+  async function closeCase(
+    ticketId: string,
+    outcome: 'accommodation_agreed' | 'accommodation_declined',
+  ): Promise<void> {
     const access = await loadCallerAccess(api.writer, specialist.personId);
     const caller = { personId: specialist.personId, tenantIds: access.tenantIds };
     const detail = await readStaffTicket(
@@ -304,7 +316,6 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       ticketId,
       { outcome, rowVersion: detail.rowVersion },
     );
-    return ticketId;
   }
 
   beforeAll(async () => {
@@ -1067,6 +1078,140 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       expect(await auditOf(ids[student.personId]!)).toContainEqual({
         action: 'sis.accommodation.key_destroyed',
         reason: 'retention',
+      });
+    });
+
+    /** The ticket keys destroyed so far, of these tickets (read as the owner). */
+    async function destroyedTickets(ticketIds: string[]): Promise<string[]> {
+      let ids: string[] = [];
+      await asMigrator(async (client) => {
+        await client.query(
+          'ALTER TABLE services.ticket_key_destructions NO FORCE ROW LEVEL SECURITY',
+        );
+        const { rows } = await client.query<{ ticket_id: string }>(
+          `SELECT ticket_id::text FROM services.ticket_key_destructions
+            WHERE ticket_id = ANY ($1::uuid[]) ORDER BY ticket_id`,
+          [ticketIds],
+        );
+        ids = rows.map((row) => row.ticket_id);
+        await client.query('ALTER TABLE services.ticket_key_destructions FORCE ROW LEVEL SECURITY');
+      });
+      return ids;
+    }
+
+    it('keeps an accessibility case key while its accommodation applies (follow-up)', async () => {
+      const student = await registerFakePerson(api, keyStore, fakeEmail('student-case-kept'));
+      await newStudent(student.personId, franchise);
+      const caseId = await agreedCase(student);
+      const body = { accommodationType: 'extra_time_25', details: 'Example (fake).' };
+      const recorded = await recordAccommodation(
+        api.writer,
+        keyStore,
+        await writeOf(specialist, body),
+        caseId,
+        body,
+      );
+      const sync = await connect('app_refdata_sync', DB);
+      try {
+        await sync.query(
+          `INSERT INTO privacy.retention_rules (id, data_category, country_code, version_no,
+             legal_basis, keep_for_months, trigger_event, action, legal_review, valid_from, status)
+           VALUES ($1, 'helpdesk_ticket', NULL, 1, 'legitimate_interest', 72, 'closed', 'shred',
+                   'pending', current_date - 1, 'published')
+           ON CONFLICT DO NOTHING`,
+          [randomUUID()],
+        );
+      } finally {
+        await sync.end();
+      }
+      // Closed seven years ago (as the owner, test-only).
+      await asOwner(
+        'services.tickets',
+        `UPDATE services.tickets SET closed_at = now() - interval '7 years' WHERE id = $1`,
+        [caseId],
+        true,
+      );
+      const sweep = () =>
+        runRowKeySweep(worker.writerPool, keyStore, TICKET_KEY_SWEEP, (raised) =>
+          alerts.push(raised),
+        );
+      expect((await sweep()).failed).toBe(0);
+      // The accommodation still applies: the case keeps its key.
+      expect(await destroyedTickets([caseId])).toEqual([]);
+      const endBody = { reasonCode: 'no_longer_needed' as const };
+      await endAccommodation(
+        api.writer,
+        { ...(await writeOf(registrar, endBody)), idempotency: idem(END, endBody) },
+        { accommodationId: recorded.id, studentId: student.personId },
+        endBody,
+      );
+      expect((await sweep()).failed).toBe(0);
+      expect(await destroyedTickets([caseId])).toEqual([caseId]);
+    });
+
+    it('destroys the person\u2019s own ticket keys under an approved erasure, after the accommodations (follow-up)', async () => {
+      const student = await registerFakePerson(api, keyStore, fakeEmail('student-ticket-erase'));
+      await newStudent(student.personId, franchise);
+      const caseId = await agreedCase(student);
+      const body = { accommodationType: 'extra_time_25', details: 'Example (fake).' };
+      await recordAccommodation(
+        api.writer,
+        keyStore,
+        await writeOf(specialist, body),
+        caseId,
+        body,
+      );
+      // A second case, still open (never routed to an outcome).
+      const openCase = await agreedCase(student, null);
+      const officer = (await staffOf(privacyOfficer)).context;
+      const failure = (call: Promise<unknown>) =>
+        call.then(
+          () => 'allowed',
+          (error: Error) =>
+            String((error.cause as Error | undefined)?.message ?? error.message) +
+            JSON.stringify((error as { response?: unknown }).response ?? null),
+        );
+      // Without an approved erasure, or as the registrar: nothing.
+      const approved = await privacyRequest('erase', 'approved', student.personId);
+      const erasure = { personId: student.personId, requestId: approved };
+      expect(
+        await failure(
+          destroyTicketKeysForErasure(api.writer, keyStore, officer, {
+            personId: student.personId,
+            requestId: randomUUID(),
+          }),
+        ),
+      ).toContain('privacy.permission_denied');
+      expect(
+        await failure(
+          destroyTicketKeysForErasure(
+            api.writer,
+            keyStore,
+            (await staffOf(registrar)).context,
+            erasure,
+          ),
+        ),
+      ).toContain('privacy.permission_denied');
+      // The accommodation still has its key, or a case is still open: the
+      // step stays pending.
+      const first = await failure(
+        destroyTicketKeysForErasure(api.writer, keyStore, officer, erasure),
+      );
+      expect(first).toMatch(/privacy\.(erasure_incomplete|ticket_open)/);
+      await destroyAccommodationKeys(api.writer, keyStore, officer, erasure);
+      expect(
+        await failure(destroyTicketKeysForErasure(api.writer, keyStore, officer, erasure)),
+      ).toContain('privacy.ticket_open');
+      // Once the specialist closes it, every own key goes, safe to repeat.
+      await closeCase(openCase, 'accommodation_declined');
+      expect(await destroyTicketKeysForErasure(api.writer, keyStore, officer, erasure)).toBe(1);
+      expect(await destroyTicketKeysForErasure(api.writer, keyStore, officer, erasure)).toBe(0);
+      expect(await destroyedTickets([caseId, openCase])).toEqual([caseId, openCase].sort());
+      const mine = await readMyTicket(api.writer, keyStore, student.personId, caseId);
+      expect(mine.messages.every((message) => message.text === null)).toBe(true);
+      expect(await auditOf(caseId)).toContainEqual({
+        action: 'services.ticket.key_destroyed',
+        reason: 'erasure',
       });
     });
   });

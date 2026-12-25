@@ -23,6 +23,7 @@ import {
   type RetentionRuleFacts,
 } from '../domain/request-rules.js';
 import { leadKeysPending, shredConvertedLeads } from '../../../admissions/index.js';
+import { destroyTicketKeysForErasure } from '../../../services/index.js';
 import { destroyAccommodationKeys } from '../../../sis/index.js';
 import { requestRow } from '../infrastructure/request-store.js';
 import { openInvitationCandidates } from './invitation-candidates.js';
@@ -41,7 +42,9 @@ import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js
 //    (core.erase_person_identity(), allowed only by privacy for this
 //    approved request without a hold), the blind indexes and keys of leads
 //    converted from the person (admissions, task 24), then the own keys of
-//    the person's accommodations (sis, task 67c) and the person's data key are
+//    the person's accommodations (sis, task 67c), the own keys of the
+//    person's helpdesk tickets (services, task 67c follow-ups) and the
+//    person's data key are
 //    destroyed in the key store while the privacy holds lock is held, and
 //    each task is marked done with who and when. The identity-provider
 //    account is a manual step an officer confirms. The request completes
@@ -439,6 +442,14 @@ export async function executeErasure(
       // asking privacy again (under the holds lock) whether this approved
       // erasure allows it. A failure keeps the key step pending.
       await destroyAccommodationKeys(db, keyStore, context, {
+        personId: state.subject,
+        requestId,
+      });
+      // Then the keys of the person's own helpdesk tickets (services, task
+      // 67c follow-ups; never safeguarding cases): after the accommodations,
+      // so an accessibility case's accommodation no longer keeps it. An open
+      // ticket or a hold keeps the key step pending.
+      await destroyTicketKeysForErasure(db, keyStore, context, {
         personId: state.subject,
         requestId,
       });
