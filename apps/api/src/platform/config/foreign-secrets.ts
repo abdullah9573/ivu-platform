@@ -139,6 +139,9 @@ const WORKER_FOREIGN_KEYS = [
   'OPENFGA_SYNC_KEY',
   'OPENFGA_DEPLOY_KEY',
   'AUTHZ_CONTEXT_SIGNING_KEY',
+  // The AI call scope signing key (Milestone 2 task 18a): no worker code
+  // calls the gateway yet; a worker caller gets its own key and key id.
+  'AI_CALL_SCOPE_SIGNING_JWK',
   // The API's database logins (task 14 review S2): the worker has its own
   // and must never act as app_api or, with all-tenant scope, app_api_hq.
   'DATABASE_API_PASSWORD',

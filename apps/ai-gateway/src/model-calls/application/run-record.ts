@@ -1,7 +1,7 @@
 import type { ModelCallRequest } from '@ivu/contracts';
 import type { ModelCallError } from '../domain/model-call-error.js';
 import type { TokenReservation } from '../domain/tenant-quota.js';
-import type { AgentRunRecord, ApprovedAgentVersion, ModelResult, StoredPayload } from './ports.js';
+import type { AgentRunRecord, CallableAgentVersion, ModelResult, StoredPayload } from './ports.js';
 
 /** The verified calling service (from its Keycloak token). */
 export interface VerifiedCaller {
@@ -11,7 +11,7 @@ export interface VerifiedCaller {
 /** What one call has done so far; a failure still records all of it. */
 export interface RunProgress {
   claimed: boolean;
-  version: ApprovedAgentVersion | null;
+  version: CallableAgentVersion | null;
   reservation: TokenReservation | null;
   input: StoredPayload | null;
   output: StoredPayload | null;

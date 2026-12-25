@@ -1,8 +1,9 @@
+import type { ModelCallPurpose } from '@ivu/contracts';
 import type {
   AgentConfigRegistry,
   AgentRunRecord,
   AgentRunStore,
-  ApprovedAgentVersion,
+  CallableAgentVersion,
   ModelProvider,
   ModelRequest,
   ModelResult,
@@ -31,12 +32,27 @@ export class MemoryPayloadStore implements PayloadStore {
   }
 }
 
-/** A registry of fixed approved versions, for tests (the real one is task 18). */
-export class StaticAgentRegistry implements AgentConfigRegistry {
-  constructor(private readonly versions: readonly ApprovedAgentVersion[]) {}
+/** One version of the static registry: approved, with the purposes its agent allows. */
+export interface StaticAgentVersion {
+  readonly id: string;
+  readonly provider: string;
+  readonly modelId: string;
+  readonly purposes: readonly ModelCallPurpose[];
+}
 
-  findApproved(versionId: string): Promise<ApprovedAgentVersion | null> {
-    return Promise.resolve(this.versions.find((version) => version.id === versionId) ?? null);
+/** A registry of fixed approved versions, for tests (the real one reads ai.callable_agent_version()). */
+export class StaticAgentRegistry implements AgentConfigRegistry {
+  constructor(private readonly versions: readonly StaticAgentVersion[]) {}
+
+  findCallable(versionId: string, purpose: ModelCallPurpose): Promise<CallableAgentVersion | null> {
+    const found = this.versions.find((version) => version.id === versionId);
+    if (found === undefined) return Promise.resolve(null);
+    return Promise.resolve({
+      id: found.id,
+      provider: found.provider,
+      modelId: found.modelId,
+      purposeAllowed: found.purposes.includes(purpose),
+    });
   }
 }
 

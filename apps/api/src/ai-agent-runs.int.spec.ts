@@ -3,6 +3,7 @@ import {
   FakeModelProvider,
   ModelCallError,
   ModelGateway,
+  PostgresAgentRegistry,
   PostgresRunStore,
   TenantQuota,
   type IdempotencyStore,
@@ -10,6 +11,7 @@ import {
 } from '@ivu/ai-gateway';
 import { sql } from 'drizzle-orm';
 import pg from 'pg';
+import { approvedVersion } from './platform/db/testing/ai-registry-fixtures.js';
 import { checkStudentScopeIsolation } from './platform/db/testing/cross-tenant-kit.js';
 import { connect, databaseInfo } from './platform/db/testing/test-database.js';
 
@@ -252,13 +254,16 @@ function memoryParts(): { counter: QuotaCounter; idempotency: IdempotencyStore }
   };
 }
 
-describe('the gateway call path on the real run store (Milestone 2 task 17)', () => {
+describe('the gateway call path on the real run store and registry (Milestone 2 tasks 17, 18a)', () => {
   let pool: pg.Pool;
   let gatewayFor: (
     provider?: FakeModelProvider | { code: string; complete: () => Promise<never> },
   ) => ModelGateway;
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    // The approved tutor version every call below pins, taken the lawful
+    // way through the registry lifecycle (task 18a).
+    await approvedVersion(owner, 'tutor', { id: VERSION });
     const info = databaseInfo();
     pool = new pg.Pool({
       host: info.host,
@@ -271,14 +276,7 @@ describe('the gateway call path on the real run store (Milestone 2 task 17)', ()
     gatewayFor = (provider = new FakeModelProvider()) => {
       const { counter, idempotency } = memoryParts();
       return new ModelGateway({
-        registry: {
-          findApproved: (id) =>
-            Promise.resolve(
-              id === VERSION
-                ? { id, provider: 'fake', modelId: 'fake-tutor-1', purposes: ['tutoring'] }
-                : null,
-            ),
-        },
+        registry: new PostgresAgentRegistry(pool),
         providers: new Map([['fake', provider]]),
         quota: new TenantQuota(counter, { callsPerMinute: 100, tokensPerDay: 1_000_000 }),
         idempotency,
