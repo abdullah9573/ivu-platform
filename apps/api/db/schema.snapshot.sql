@@ -1194,10 +1194,10 @@ ALTER FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uui
 COMMENT ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) IS 'The data key of an unconverted, unshredded lead of an exited franchise while no legal hold covers it, holding the holds lock; for the offboarding caller only (task 52).';
 
 --
--- Name: close_ended_franchise_admissions(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_exit
+-- Name: close_ended_franchise_admissions(uuid, uuid, uuid[]); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_exit
 --
 
-CREATE FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) RETURNS TABLE(entries_withdrawn integer, applications_moved integer, applications_left integer)
+CREATE FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) RETURNS TABLE(entries_withdrawn integer, applications_moved integer, applications_left integer)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -1208,6 +1208,7 @@ DECLARE
   v_moved integer;
   v_left integer;
   v_row record;
+  v_ids uuid[];
 BEGIN
   v_tenants := core.caller_exit_tenants(p_tenant_id);
   IF v_me IS NULL OR v_tenants IS NULL THEN
@@ -1224,14 +1225,22 @@ BEGIN
   -- reassignment (row lock, then the holds lock 24), so the two never wait
   -- in a cycle. At most 500 per call, so one call never holds lock 24 long;
   -- the step runs again for the rest.
+  -- The whole batch is locked in one statement before the first hold
+  -- check (a cursor loop would lock each row only when fetched).
   v_moved := 0;
+  SELECT pg_catalog.array_agg(b.id ORDER BY b.id) INTO v_ids
+    FROM (SELECT a.id FROM admissions.applications a
+           WHERE a.handling_tenant_id = ANY (v_tenants)
+             AND (a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+                  OR (a.status = 'accepted'
+                      AND a.id = ANY (COALESCE(p_pending_accepted, ARRAY[]::uuid[]))))
+           ORDER BY a.id
+           LIMIT 500
+             FOR UPDATE) b;
   FOR v_row IN
     SELECT a.id, a.status, a.person_id FROM admissions.applications a
-     WHERE a.handling_tenant_id = ANY (v_tenants)
-       AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+     WHERE a.id = ANY (COALESCE(v_ids, ARRAY[]::uuid[]))
      ORDER BY a.id
-     LIMIT 500
-       FOR UPDATE
   LOOP
     CONTINUE WHEN core.person_held_for_admissions(v_row.person_id);
     UPDATE admissions.applications a SET handling_tenant_id = app.hq_tenant_id()
@@ -1246,18 +1255,20 @@ BEGIN
   -- What is still with the franchise: held persons and any batch left.
   SELECT pg_catalog.count(*)::integer INTO v_left FROM admissions.applications a
    WHERE a.handling_tenant_id = ANY (v_tenants)
-     AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made');
+     AND (a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+          OR (a.status = 'accepted'
+              AND a.id = ANY (COALESCE(p_pending_accepted, ARRAY[]::uuid[]))));
   RETURN QUERY SELECT v_entries, v_moved, v_left;
 END
 $$;
 
-ALTER FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) OWNER TO fn_admissions_exit;
+ALTER FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) OWNER TO fn_admissions_exit;
 
 --
--- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_exit
+-- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]); Type: COMMENT; Schema: admissions; Owner: fn_admissions_exit
 --
 
-COMMENT ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) IS 'At exit: withdraws the ended franchise''s catalog entries and moves its live applications to HQ (task M2-10; FMS-10).';
+COMMENT ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) IS 'At exit: withdraws the ended franchise''s catalog entries and moves its live applications to HQ (task M2-10; FMS-10).';
 
 --
 -- Name: complete_link_release(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_release
@@ -2712,6 +2723,37 @@ ALTER FUNCTION admissions.evaluate_eligibility(p_application_id uuid, p_program_
 COMMENT ON FUNCTION admissions.evaluate_eligibility(p_application_id uuid, p_program_authorization_id uuid) IS 'The rule decides eligibility from the counsellor''s findings, computed in the database (CMS-ADM-03, OPS-03; task 26).';
 
 --
+-- Name: exit_accepted_applications(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_exit
+--
+
+CREATE FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid) RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_tenants uuid[] := core.caller_exit_tenants(p_tenant_id);
+BEGIN
+  IF app.person_id() IS NULL OR v_tenants IS NULL THEN
+    RAISE EXCEPTION 'admissions.permission_denied: the caller may not close this franchise''s admissions'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT a.id FROM admissions.applications a
+     WHERE a.handling_tenant_id = ANY (v_tenants) AND a.status = 'accepted'
+     ORDER BY a.id
+     LIMIT 5000;
+END
+$$;
+
+ALTER FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid) OWNER TO fn_admissions_exit;
+
+--
+-- Name: FUNCTION exit_accepted_applications(p_tenant_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_exit
+--
+
+COMMENT ON FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid) IS 'The accepted applications an ended franchise handles, for the exit''s enrollment check (task M2-10).';
+
+--
 -- Name: expire_offers(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
 --
 
@@ -3115,10 +3157,11 @@ BEGIN
   ELSIF CURRENT_USER = 'fn_admissions_exit' THEN
     -- close_ended_franchise_admissions() (Milestone 2 task 10): only the
     -- handling tenant, from an ended franchise (or its centre) to HQ, of a
-    -- live application, offers included, so the applicant's review and
-    -- offer continue with HQ (FMS-10, REG-06).
+    -- live application (with an offer, or accepted and waiting for its
+    -- enrollment), so the applicant's review, offer and enrollment continue
+    -- with HQ (FMS-10, REG-06).
     IF NEW.status IS DISTINCT FROM OLD.status
-       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
        OR NEW.handling_tenant_id IS DISTINCT FROM app.hq_tenant_id()
        OR core.franchise_ended_for(OLD.handling_tenant_id) IS NOT TRUE
        OR (pg_catalog.to_jsonb(NEW) - ARRAY['handling_tenant_id', 'row_version', 'updated_at'])
@@ -37558,6 +37601,37 @@ ALTER FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_
 COMMENT ON FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid) IS 'Turns an accepted, ready application into the student record, its program enrollment, history and delivering link, once (CMS-ADM-05; task 28).';
 
 --
+-- Name: enrolled_application_ids(uuid[]); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
+--
+
+CREATE FUNCTION sis.enrolled_application_ids(p_application_ids uuid[]) RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT (app.hq_tenant_id() = ANY (app.tenant_ids())) THEN
+    RAISE EXCEPTION 'sis.permission_denied: HQ asks which applications are enrolled'
+      USING ERRCODE = '42501';
+  END IF;
+  IF pg_catalog.cardinality(p_application_ids) > 5000 THEN
+    RAISE EXCEPTION 'sis.input_too_large: at most 5000 application ids'
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN QUERY
+    SELECT DISTINCT e.application_id FROM sis.program_enrollments e
+     WHERE e.application_id = ANY (COALESCE(p_application_ids, ARRAY[]::uuid[]));
+END
+$$;
+
+ALTER FUNCTION sis.enrolled_application_ids(p_application_ids uuid[]) OWNER TO fn_sis_enrollment;
+
+--
+-- Name: FUNCTION enrolled_application_ids(p_application_ids uuid[]); Type: COMMENT; Schema: sis; Owner: fn_sis_enrollment
+--
+
+COMMENT ON FUNCTION sis.enrolled_application_ids(p_application_ids uuid[]) IS 'The given application ids that have a program enrollment, for HQ (task M2-10).';
+
+--
 -- Name: enrollment_alert(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
 --
 
@@ -66538,7 +66612,7 @@ CREATE POLICY exit_insert ON admissions.status_history FOR INSERT TO fn_admissio
 -- Name: applications exit_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY exit_select ON admissions.applications FOR SELECT TO fn_admissions_exit USING (((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text])) AND (core.franchise_ended_for(handling_tenant_id) OR (handling_tenant_id = app.hq_tenant_id()))));
+CREATE POLICY exit_select ON admissions.applications FOR SELECT TO fn_admissions_exit USING (((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text, 'accepted'::text])) AND (core.franchise_ended_for(handling_tenant_id) OR (handling_tenant_id = app.hq_tenant_id()))));
 
 --
 -- Name: catalog_entries exit_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -66550,7 +66624,7 @@ CREATE POLICY exit_select ON admissions.catalog_entries FOR SELECT TO fn_admissi
 -- Name: applications exit_update; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY exit_update ON admissions.applications FOR UPDATE TO fn_admissions_exit USING (((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text])) AND core.franchise_ended_for(handling_tenant_id))) WITH CHECK ((handling_tenant_id = app.hq_tenant_id()));
+CREATE POLICY exit_update ON admissions.applications FOR UPDATE TO fn_admissions_exit USING (((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text, 'accepted'::text])) AND core.franchise_ended_for(handling_tenant_id))) WITH CHECK ((handling_tenant_id = app.hq_tenant_id()));
 
 --
 -- Name: catalog_entries exit_update; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -72547,11 +72621,11 @@ REVOKE ALL ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lea
 GRANT ALL ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) TO app_api;
 
 --
--- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_exit
+-- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]); Type: ACL; Schema: admissions; Owner: fn_admissions_exit
 --
 
-REVOKE ALL ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) TO app_api;
+REVOKE ALL ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) TO app_api;
 
 --
 -- Name: FUNCTION complete_link_release(p_release_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_release
@@ -72697,6 +72771,13 @@ REVOKE ALL ON FUNCTION admissions.equivalence_application(p_application_id uuid)
 
 REVOKE ALL ON FUNCTION admissions.evaluate_eligibility(p_application_id uuid, p_program_authorization_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.evaluate_eligibility(p_application_id uuid, p_program_authorization_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION exit_accepted_applications(p_tenant_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_exit
+--
+
+REVOKE ALL ON FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION expire_offers(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -80305,6 +80386,13 @@ GRANT ALL ON FUNCTION sis.end_franchise_student_links(p_tenant_id uuid, p_succes
 REVOKE ALL ON FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid) TO app_api;
 GRANT ALL ON FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION enrolled_application_ids(p_application_ids uuid[]); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
+--
+
+REVOKE ALL ON FUNCTION sis.enrolled_application_ids(p_application_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.enrolled_application_ids(p_application_ids uuid[]) TO app_api;
 
 --
 -- Name: FUNCTION enrollment_alert(p_alert_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
@@ -88534,7 +88622,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_exit [admin], fn_admissions_exit [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_franchise_view [admin], fn_finance_franchise_view [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_exit [admin], fn_admissions_exit [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_franchise_view [admin], fn_finance_franchise_view [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_quality_reports [admin], fn_quality_reports [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -88578,6 +88666,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_notifications_retention NOLOGIN NOINHERIT
 -- fn_privacy_requests NOLOGIN NOINHERIT
 -- fn_privacy_retention NOLOGIN NOINHERIT
+-- fn_quality_reports NOLOGIN NOINHERIT
 -- fn_services_helpdesk NOLOGIN NOINHERIT
 -- fn_services_retention NOLOGIN NOINHERIT
 -- fn_services_safeguarding NOLOGIN NOINHERIT

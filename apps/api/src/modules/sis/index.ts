@@ -127,3 +127,5 @@ export {
   exportAccommodations,
 } from './student-record/application/accommodation-privacy.js';
 export type { AccommodationErasure } from './student-record/application/accommodation-privacy.js';
+// The exit's enrollment check of accepted applications (Milestone 2 task 10).
+export { enrolledApplicationIds } from './students/application/exit-enrollments.js';

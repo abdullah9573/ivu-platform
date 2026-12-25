@@ -17,10 +17,11 @@
 --    follow through their triggers) and moves every live application they
 --    handle (submitted, under review, waitlisted, with an offer) to HQ, the teach-out successor (Decisions 18), each with a timeline
 --    row (reason `franchise_closed`), so no applicant loses their review,
---    offer. An accepted application stays: `accepted` is final and also
---    marks every application the franchise enrolled, and the database
---    cannot tell an enrolled one from a pending one (D9); a pending
---    enrollment goes on through the enrollment path and its alerts. An application whose person a legal hold covers
+--    offer; an accepted application only while it still waits for its
+--    enrollment (the enrollment gate refuses an ended tenant, so it could
+--    never enrol there): the API asks sis first
+--    (sis.enrolled_application_ids(), D9) and passes the pending ids. An
+--    enrolled accepted application keeps its history. An application whose person a legal hold covers
 --    stays where it is (the task 25 hold rule refuses any reassignment that
 --    would drop the hold's protection, SEC-08) and is counted, so HQ
 --    reassigns it once the hold is released. Nothing is closed: drafts were never handled by
@@ -176,10 +177,11 @@ BEGIN
   ELSIF CURRENT_USER = 'fn_admissions_exit' THEN
     -- close_ended_franchise_admissions() (Milestone 2 task 10): only the
     -- handling tenant, from an ended franchise (or its centre) to HQ, of a
-    -- live application, offers included, so the applicant's review and
-    -- offer continue with HQ (FMS-10, REG-06).
+    -- live application (with an offer, or accepted and waiting for its
+    -- enrollment), so the applicant's review, offer and enrollment continue
+    -- with HQ (FMS-10, REG-06).
     IF NEW.status IS DISTINCT FROM OLD.status
-       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
        OR NEW.handling_tenant_id IS DISTINCT FROM app.hq_tenant_id()
        OR core.franchise_ended_for(OLD.handling_tenant_id) IS NOT TRUE
        OR (pg_catalog.to_jsonb(NEW) - ARRAY['handling_tenant_id', 'row_version', 'updated_at'])
@@ -299,11 +301,11 @@ GRANT UPDATE (status, withdrawal_reason_code) ON admissions.catalog_entries TO f
 -- Reads see the live applications of an ended franchise, and the moved
 -- row itself (an UPDATE's new row must pass the SELECT policy too).
 CREATE POLICY exit_select ON admissions.applications FOR SELECT TO fn_admissions_exit
-  USING (status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+  USING (status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
          AND (core.franchise_ended_for(handling_tenant_id)
               OR handling_tenant_id = app.hq_tenant_id()));
 CREATE POLICY exit_update ON admissions.applications FOR UPDATE TO fn_admissions_exit
-  USING (status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+  USING (status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
          AND core.franchise_ended_for(handling_tenant_id))
   WITH CHECK (handling_tenant_id = app.hq_tenant_id());
 CREATE POLICY exit_insert ON admissions.status_history FOR INSERT TO fn_admissions_exit
@@ -348,7 +350,8 @@ COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS
 -- how many live applications are still with the franchise (held, or past
 -- this call's batch).
 CREATE FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid,
-                                                           p_correlation_id uuid)
+                                                           p_correlation_id uuid,
+                                                           p_pending_accepted uuid[])
   RETURNS TABLE (entries_withdrawn integer, applications_moved integer,
                  applications_left integer)
   LANGUAGE plpgsql
@@ -363,6 +366,7 @@ DECLARE
   v_moved integer;
   v_left integer;
   v_row record;
+  v_ids uuid[];
 BEGIN
   v_tenants := core.caller_exit_tenants(p_tenant_id);
   IF v_me IS NULL OR v_tenants IS NULL THEN
@@ -379,14 +383,22 @@ BEGIN
   -- reassignment (row lock, then the holds lock 24), so the two never wait
   -- in a cycle. At most 500 per call, so one call never holds lock 24 long;
   -- the step runs again for the rest.
+  -- The whole batch is locked in one statement before the first hold
+  -- check (a cursor loop would lock each row only when fetched).
   v_moved := 0;
+  SELECT pg_catalog.array_agg(b.id ORDER BY b.id) INTO v_ids
+    FROM (SELECT a.id FROM admissions.applications a
+           WHERE a.handling_tenant_id = ANY (v_tenants)
+             AND (a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+                  OR (a.status = 'accepted'
+                      AND a.id = ANY (COALESCE(p_pending_accepted, ARRAY[]::uuid[]))))
+           ORDER BY a.id
+           LIMIT 500
+             FOR UPDATE) b;
   FOR v_row IN
     SELECT a.id, a.status, a.person_id FROM admissions.applications a
-     WHERE a.handling_tenant_id = ANY (v_tenants)
-       AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+     WHERE a.id = ANY (COALESCE(v_ids, ARRAY[]::uuid[]))
      ORDER BY a.id
-     LIMIT 500
-       FOR UPDATE
   LOOP
     CONTINUE WHEN core.person_held_for_admissions(v_row.person_id);
     UPDATE admissions.applications a SET handling_tenant_id = app.hq_tenant_id()
@@ -401,22 +413,54 @@ BEGIN
   -- What is still with the franchise: held persons and any batch left.
   SELECT pg_catalog.count(*)::integer INTO v_left FROM admissions.applications a
    WHERE a.handling_tenant_id = ANY (v_tenants)
-     AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made');
+     AND (a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+          OR (a.status = 'accepted'
+              AND a.id = ANY (COALESCE(p_pending_accepted, ARRAY[]::uuid[]))));
   RETURN QUERY SELECT v_entries, v_moved, v_left;
 END
 $fn$;
-COMMENT ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid) IS
+COMMENT ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid, uuid[]) IS
   'At exit: withdraws the ended franchise''s catalog entries and moves its live applications to HQ (task M2-10; FMS-10).';
+
+-- The accepted applications the franchise and its centres handle, for the
+-- API to ask sis which still wait for their enrollment (ids only, at most
+-- 5000, for a caller who may work the exit).
+CREATE FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid)
+  RETURNS SETOF uuid
+  LANGUAGE plpgsql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+DECLARE
+  v_tenants uuid[] := core.caller_exit_tenants(p_tenant_id);
+BEGIN
+  IF app.person_id() IS NULL OR v_tenants IS NULL THEN
+    RAISE EXCEPTION 'admissions.permission_denied: the caller may not close this franchise''s admissions'
+      USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+    SELECT a.id FROM admissions.applications a
+     WHERE a.handling_tenant_id = ANY (v_tenants) AND a.status = 'accepted'
+     ORDER BY a.id
+     LIMIT 5000;
+END
+$fn$;
+COMMENT ON FUNCTION admissions.exit_accepted_applications(uuid) IS
+  'The accepted applications an ended franchise handles, for the exit''s enrollment check (task M2-10).';
 
 -- Privileges first: the ACL moves with the ownership. The trigger function
 -- runs without an EXECUTE check.
 REVOKE ALL ON FUNCTION admissions.refuse_recruitment_under_ended_franchise() FROM PUBLIC;
-REVOKE ALL ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid) TO app_api;
+REVOKE ALL ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION admissions.exit_accepted_applications(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid, uuid[]),
+  admissions.exit_accepted_applications(uuid) TO app_api;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA admissions TO fn_admissions_exit;
 ALTER FUNCTION admissions.refuse_recruitment_under_ended_franchise() OWNER TO fn_admissions_exit;
-ALTER FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid) OWNER TO fn_admissions_exit;
+ALTER FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid, uuid[]) OWNER TO fn_admissions_exit;
+ALTER FUNCTION admissions.exit_accepted_applications(uuid) OWNER TO fn_admissions_exit;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_exit;

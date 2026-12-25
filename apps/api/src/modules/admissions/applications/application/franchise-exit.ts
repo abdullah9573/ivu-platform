@@ -29,14 +29,34 @@ export interface FranchiseAdmissionsClosed {
 }
 
 /**
+ * The accepted applications an ended franchise and its centres handle (at
+ * most 5000), so the exit can ask sis which still wait for their
+ * enrollment. `context` is the exit operator's HQ context.
+ */
+export async function listExitAcceptedApplications(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+): Promise<string[]> {
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ id: string }>(
+      sql`SELECT a.id::text AS id FROM admissions.exit_accepted_applications(${tenantId}::uuid) a(id)`,
+    );
+    return result.rows.map((row) => row.id);
+  });
+}
+
+/**
  * Withdraws an ended franchise's catalog entries and moves its live
- * applications to HQ. `context` is the exit operator's HQ context with the
- * franchise in scope.
+ * applications to HQ, the accepted ones only among `pendingAccepted` (those
+ * still waiting for their enrollment, from sis). `context` is the exit
+ * operator's HQ context with the franchise in scope.
  */
 export async function closeEndedFranchiseAdmissions(
   db: Database,
   context: TransactionContext,
   tenantId: string,
+  pendingAccepted: readonly string[],
 ): Promise<FranchiseAdmissionsClosed> {
   return withTransactionContext(db, context, async (tx) => {
     const result = await tx.execute<{
@@ -46,7 +66,8 @@ export async function closeEndedFranchiseAdmissions(
     }>(
       sql`SELECT c.entries_withdrawn, c.applications_moved, c.applications_left
             FROM admissions.close_ended_franchise_admissions(
-                   ${tenantId}::uuid, ${getCorrelationId() ?? null}::uuid) c`,
+                   ${tenantId}::uuid, ${getCorrelationId() ?? null}::uuid,
+                   ${`{${pendingAccepted.join(',')}}`}::uuid[]) c`,
     );
     const row = result.rows[0];
     return {

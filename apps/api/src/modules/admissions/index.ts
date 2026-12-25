@@ -194,5 +194,8 @@ export type {
 } from './leads/application/offboarding-leads.js';
 // The admissions side of a franchise's exit (Milestone 2 task 10): its
 // catalog entries withdrawn, its live applications moved to HQ.
-export { closeEndedFranchiseAdmissions } from './applications/application/franchise-exit.js';
+export {
+  closeEndedFranchiseAdmissions,
+  listExitAcceptedApplications,
+} from './applications/application/franchise-exit.js';
 export type { FranchiseAdmissionsClosed } from './applications/application/franchise-exit.js';

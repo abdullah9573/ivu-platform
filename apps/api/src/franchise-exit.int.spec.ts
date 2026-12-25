@@ -187,7 +187,11 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
   }
 
   /** A student of `tenantId` with one active enrollment through it. */
-  async function enrol(person: FakePerson, tenantId: string): Promise<void> {
+  async function enrol(
+    person: FakePerson,
+    tenantId: string,
+    applicationId: string = randomUUID(),
+  ): Promise<void> {
     counter += 1;
     const enrollmentId = randomUUID();
     await asTableOwner(
@@ -213,7 +217,7 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
             FIXTURE_PROGRAM_VERSION,
             intakeId,
             tenantId,
-            randomUUID(),
+            applicationId,
             randomUUID(),
           ],
         );
@@ -239,6 +243,7 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
     submitted: randomUUID(),
     offered: randomUUID(),
     accepted: randomUUID(),
+    enrolledAccepted: randomUUID(),
     held: randomUUID(),
     heldPerson: randomUUID(),
     hold: randomUUID(),
@@ -293,6 +298,7 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
             ${application(rows.submitted, rows.entryPublished, franchise, 'submitted')},
             ${application(rows.offered, rows.entryPublished, franchise, 'offer_made')},
             ${application(rows.accepted, rows.entryPublished, franchise, 'accepted')},
+            ${application(rows.enrolledAccepted, rows.entryPublished, franchise, 'accepted')},
             ${application(rows.held, rows.entryPublished, franchise, 'submitted', rows.heldPerson)},
             ${application(rows.rejected, rows.entryPublished, franchise, 'rejected')},
             ${application(rows.centreReview, rows.entryCentre, centre, 'under_review')},
@@ -420,7 +426,8 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
       })
     ).value.id;
     student = await registerFakePerson(api, keyStore, fakeEmail('student'));
-    await enrol(student, franchise);
+    // The student's enrollment came from an accepted application (task 10).
+    await enrol(student, franchise, rows.enrolledAccepted);
     await enrol(await registerFakePerson(api, keyStore, fakeEmail('centre-student')), centre);
     await admissionsFixtures();
   }, 240_000);
@@ -614,8 +621,10 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
       // Decided ones keep their history; another franchise's stay; a draft
       // has no handling tenant.
       expect(appOf(rows.rejected)?.tenant).toBe(franchise);
-      // An accepted application keeps its handler (final; enrolled or not).
-      expect(appOf(rows.accepted)?.tenant).toBe(franchise);
+      // An accepted application waiting for its enrollment moves (the gate
+      // refuses an ended tenant); an enrolled one keeps its history.
+      expect(appOf(rows.accepted)).toMatchObject({ tenant: HQ_TENANT_ID, status: 'accepted' });
+      expect(appOf(rows.enrolledAccepted)?.tenant).toBe(franchise);
       expect(appOf(rows.otherSubmitted)?.tenant).toBe(otherFranchise);
       expect(appOf(rows.draft)?.tenant).toBeNull();
       const history = await client.query<{ n: number }>(
@@ -624,7 +633,7 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
             AND actor_id = $1`,
         [directorA.personId],
       );
-      expect(history.rows[0]!.n).toBe(4);
+      expect(history.rows[0]!.n).toBe(5);
     } finally {
       await client.query('ROLLBACK');
       await client.end();

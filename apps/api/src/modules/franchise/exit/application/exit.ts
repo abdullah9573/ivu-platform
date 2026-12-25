@@ -11,10 +11,13 @@ import {
   type IdempotentOutcome,
   type TransactionContext,
 } from '../../../../platform/index.js';
-import { closeEndedFranchiseAdmissions } from '../../../admissions/index.js';
+import {
+  closeEndedFranchiseAdmissions,
+  listExitAcceptedApplications,
+} from '../../../admissions/index.js';
 import { readExitRefundObligations } from '../../../finance/index.js';
 import { endFranchiseAccess } from '../../../identity/index.js';
-import { endFranchiseStudentLinks } from '../../../sis/index.js';
+import { endFranchiseStudentLinks, enrolledApplicationIds } from '../../../sis/index.js';
 import {
   auditStep,
   hqContext,
@@ -331,7 +334,16 @@ export function moveExitStudents(
   write: OnboardingWrite,
 ): Promise<ExitOutcome<ExitStepResult>> {
   return stampStep(db, write, 'students', async (context, row) => {
-    const admissions = await closeEndedFranchiseAdmissions(db, context, write.tenantId);
+    // An accepted application moves only while it waits for its
+    // enrollment (sis answers which are enrolled, D9).
+    const accepted = await listExitAcceptedApplications(db, context, write.tenantId);
+    const enrolled = await enrolledApplicationIds(db, context, accepted);
+    const admissions = await closeEndedFranchiseAdmissions(
+      db,
+      context,
+      write.tenantId,
+      accepted.filter((id) => !enrolled.has(id)),
+    );
     const moved = await endFranchiseStudentLinks(db, context, {
       tenantId: write.tenantId,
       successorTenantId: row.successor_tenant_id,
