@@ -175,6 +175,36 @@ interface PreparedDraft extends Pick<DraftRow, 'status' | 'bill_to_person_id' | 
   fee_item_ids: string[];
 }
 
+/** The billed-person check of a draft at issue: a student, or a deposit's applicant. */
+function requireBillableAtIssue(
+  db: Database,
+  request: FinanceWriteRequest,
+  draft: PreparedDraft,
+  readFacts: DepositFactsReader | null,
+): Promise<void> {
+  if (draft.deposit_condition_id === null) {
+    return requireBillableStudent(
+      db,
+      request,
+      draft.bill_to_person_id,
+      draft.fee_tenant_id,
+      'finance.invoice.issue',
+    );
+  }
+  return requireBillableDeposit(
+    db,
+    request,
+    {
+      personId: draft.bill_to_person_id,
+      conditionId: draft.deposit_condition_id,
+      feeScheduleVersionId: draft.fee_schedule_version_id,
+      feeItemIds: draft.fee_item_ids,
+    },
+    'finance.invoice.issue',
+    readFacts,
+  );
+}
+
 /**
  * Checks a draft before its issue transaction: still the book's student,
  * and the billing accounts exist (billing-accounts.ts); answers the award
@@ -208,29 +238,9 @@ async function prepareIssue(
   if (draft === undefined) throw notFound();
   if (draft.status !== 'draft') return null;
   // Still the book's student at issue (a link may have closed since the
-  // draft, task 28b), through the fee owner on the HQ book (task 7).
-  await refusalsMapped(() =>
-    draft.deposit_condition_id === null
-      ? requireBillableStudent(
-          db,
-          request,
-          draft.bill_to_person_id,
-          draft.fee_tenant_id,
-          'finance.invoice.issue',
-        )
-      : requireBillableDeposit(
-          db,
-          request,
-          {
-            personId: draft.bill_to_person_id,
-            conditionId: draft.deposit_condition_id,
-            feeScheduleVersionId: draft.fee_schedule_version_id,
-            feeItemIds: draft.fee_item_ids,
-          },
-          'finance.invoice.issue',
-          readFacts,
-        ),
-  );
+  // draft, task 28b), through the fee owner on the HQ book (task 7); or
+  // still a billable deposit (Milestone 2 task 5).
+  await refusalsMapped(() => requireBillableAtIssue(db, request, draft, readFacts));
   await refusalsMapped(() =>
     ensureBillingAccounts(
       db,
