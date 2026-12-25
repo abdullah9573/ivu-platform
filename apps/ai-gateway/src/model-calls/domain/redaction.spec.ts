@@ -1,4 +1,4 @@
-import { PLACEHOLDERS, redactMessages, redactText } from './redaction.js';
+import { foldCase, PLACEHOLDERS, redactMessages, redactText } from './redaction.js';
 
 // Redaction before the provider (Milestone 2 task 17 "redaction removes the
 // seeded personal data before the provider"). All values are fake.
@@ -54,6 +54,27 @@ describe('redaction (SRS §19, SEC-11)', () => {
       'Amina Testcase',
     ]);
     expect(redacted).toBe('[PERSONAL] asked; [PERSONAL] said hi.');
+  });
+
+  it.each([
+    ['amina \u0130stanbul', ['Amina'], '[PERSONAL] \u0130stanbul'],
+    ['\u0130stanbul trip with AMINA', ['amina'], '\u0130stanbul trip with [PERSONAL]'],
+    ['Stra\u00DFe and STRASSE', ['stra\u00DFe'], '[PERSONAL] and STRASSE'],
+    [
+      '\u039F\u0394\u03A5\u03A3\u03A3\u0395\u03A5\u03A3 wrote',
+      ['\u03BF\u03B4\u03C5\u03C3\u03C3\u03B5\u03C5\u03C2'],
+      '[PERSONAL] wrote',
+    ],
+    ['\u00C9LODIE and \u00E9lodie', ['\u00C9lodie'], '[PERSONAL] and [PERSONAL]'],
+    ['call \u0130LKER', ['\u0130lker'], 'call [PERSONAL]'],
+  ])('matches %j case-insensitively for every input', (text, terms, expected) => {
+    expect(redactText(text, terms)).toBe(expected);
+  });
+
+  it('keeps every position when folding, for any text', () => {
+    for (const text of ['amina \u0130stanbul', '\u1E9E\u0130\u03C2\uD83D\uDE00x', 'abc']) {
+      expect(foldCase(text)).toHaveLength(text.length);
+    }
   });
 
   it('never matches a term inside the placeholder of another', () => {

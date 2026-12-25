@@ -61,18 +61,36 @@ const PATTERNS: readonly (readonly [RegExp, string, ((match: string) => boolean)
 const TERM_MARK = '\uE000';
 
 /**
- * Replaces every case-insensitive occurrence of one literal term, scanning
- * left to right without overlaps. No regular expression is built from
- * caller input (Semgrep detect-non-literal-regexp; ReDoS). When lower-casing
- * changes the text's length (a few special letters), the scan falls back
- * to exact-case matching, so indices never drift.
+ * A length-preserving case fold: each code point becomes its lower-case
+ * form when that has the same UTF-16 length, else stays as it is (for
+ * example U+0130, whose lower case has two code points), and the final
+ * sigma folds to sigma. Because every position keeps its length, an index
+ * found in the folded text is the same index in the original, for every
+ * input: matching never falls back to case-sensitive search (commit review
+ * of task 17: a fallback let a name slip through).
+ */
+export function foldCase(text: string): string {
+  let folded = '';
+  for (const char of text) {
+    if (char === '\u03C2') {
+      folded += '\u03C3';
+      continue;
+    }
+    const lower = char.toLowerCase();
+    folded += lower.length === char.length ? lower : char;
+  }
+  return folded;
+}
+
+/**
+ * Replaces every case-insensitive occurrence of one literal term in the
+ * text, given the text's fold, scanning left to right without overlaps. No
+ * regular expression is built from caller input (Semgrep
+ * detect-non-literal-regexp; ReDoS).
  */
 function replaceTerm(text: string, term: string): string {
-  const lowerText = text.toLowerCase();
-  const sameLength = lowerText.length === text.length;
-  const haystack = sameLength ? lowerText : text;
-  const needle = sameLength ? term.toLowerCase() : term;
-  if (needle.length !== term.length && sameLength) return text;
+  const haystack = foldCase(text);
+  const needle = foldCase(term);
   let result = '';
   let from = 0;
   for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, from)) {
