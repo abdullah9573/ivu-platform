@@ -26,6 +26,7 @@ async function trialBalanceRows(
   tx: ContextTransaction,
   tenantId: string,
   query: FinanceReportQuery,
+  cap: number = MAX_REPORT_ROWS,
 ): Promise<TrialSums[]> {
   // Opening (before the period), the period's debits and credits, and the
   // closing balance (through its last day). Per-student accounts
@@ -51,7 +52,7 @@ async function trialBalanceRows(
          WHERE l.tenant_id = ${tenantId}::uuid AND e.effective_on <= ${query.periodTo}::date
          GROUP BY 1, a.currency
          ORDER BY a.currency, 1
-         LIMIT ${MAX_REPORT_ROWS + 1}`,
+         LIMIT ${cap + 1}`,
   );
   return result.rows;
 }
@@ -61,8 +62,9 @@ export async function trialBalance(
   tx: ContextTransaction,
   tenantId: string,
   query: FinanceReportQuery,
+  cap: number = MAX_REPORT_ROWS,
 ): Promise<ComputedReport> {
-  const found = await trialBalanceRows(tx, tenantId, query);
+  const found = await trialBalanceRows(tx, tenantId, query, cap);
   const rows: string[][] = [];
   const totals = new Map<string, { opening: bigint; debit: bigint; credit: bigint }>();
   const line = (code: string, currency: string, opening: bigint, debit: bigint, credit: bigint) => {
@@ -114,6 +116,7 @@ export async function deferredRevenue(
   tx: ContextTransaction,
   tenantId: string,
   query: FinanceReportQuery,
+  cap: number = MAX_REPORT_ROWS,
 ): Promise<ComputedReport> {
   const result = await tx.execute<{ currency: string; balance: string }>(
     sql`SELECT a.currency, (-coalesce(sum(l.amount_minor), 0))::text AS balance
@@ -123,7 +126,8 @@ export async function deferredRevenue(
          WHERE a.tenant_id = ${tenantId}::uuid AND a.code = 'deferred_tuition_revenue'
            AND (e.id IS NULL OR e.effective_on <= ${query.periodTo}::date)
          GROUP BY a.currency
-         ORDER BY a.currency`,
+         ORDER BY a.currency
+         LIMIT ${cap + 1}`,
   );
   return {
     columns: ['currency', 'balance_minor', 'balance_side'],

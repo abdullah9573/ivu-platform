@@ -289,6 +289,12 @@ export const InvoiceLineSchema = z.strictObject({
   studentAwardId: UUID.nullable(),
   amountMinor: MinorUnitsSchema,
   taxCodeId: UUID.nullable(),
+  /**
+   * The tuition intake copied from the fee item when the line was written
+   * (Milestone 2 task 8); null for fees of no cohort and for lines written
+   * before the copy, whose intake the fee item still holds.
+   */
+  intakeId: UUID.nullable(),
   taxes: z.array(
     z.strictObject({
       taxRateVersionId: UUID,
