@@ -12,3 +12,4 @@ include:
   - path: aws-emulator/compose.yaml
   - path: mailpit/compose.yaml
   - path: cms/compose.yaml
+  - path: ai-gateway/compose.yaml

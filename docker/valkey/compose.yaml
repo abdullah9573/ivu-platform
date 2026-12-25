@@ -9,6 +9,8 @@ services:
       VALKEY_API_PASSWORD: ${VALKEY_API_PASSWORD:?set VALKEY_API_PASSWORD in .env}
       VALKEY_WORKER_PASSWORD: ${VALKEY_WORKER_PASSWORD:?set VALKEY_WORKER_PASSWORD in .env}
       VALKEY_HEALTH_PASSWORD: ${VALKEY_HEALTH_PASSWORD:?set VALKEY_HEALTH_PASSWORD in .env}
+      # Optional: the AI gateway's user exists only when this is set (Milestone 2 task 17).
+      VALKEY_AI_GATEWAY_PASSWORD: ${VALKEY_AI_GATEWAY_PASSWORD:-}
     # start.sh writes the ACL file to this tmpfs and starts valkey-server with
     # noeviction (BullMQ must never lose queue keys; architecture section 12, change 3).
     entrypoint: ['sh', '/usr/local/bin/ivu-valkey-start.sh']
