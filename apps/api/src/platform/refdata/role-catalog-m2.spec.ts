@@ -186,7 +186,8 @@ describe('Milestone 2 role catalog (task 12)', () => {
   it('keeps agent approval on a new role that needs an approval to grant, not on the existing academic reviewer (Q-14)', () => {
     expect(role('ai_academic_reviewer').requiresApproval).toBe(true);
     expect(role('academic_reviewer').permissions).not.toContain('ai.agent.approve');
-    expect(role('academic_reviewer').requiresApproval).toBe(false);
+    // It still reviews curriculum versions, so its grant needs an approval too.
+    expect(role('academic_reviewer').requiresApproval).toBe(true);
   });
 
   it('puts payouts on a privileged role whose grant needs a second person (FINF-05)', () => {
@@ -250,6 +251,12 @@ describe('Milestone 2 role catalog (task 12)', () => {
       ['curriculum.draft.manage', 'curriculum.version.review'],
       ['ai.agent.manage', 'ai.agent.approve'],
       ['ai.lesson.request', 'ai.lesson.review'],
+      // Payouts (task 48): who pays out never approves what is paid, nor
+      // reconciles it.
+      ['finance.settlement.approve', 'finance.payout.manage'],
+      ['finance.settlement.prepare', 'finance.payout.manage'],
+      ['finance.payout_account.approve', 'finance.payout.manage'],
+      ['finance.payout.manage', 'finance.reconciliation.manage'],
     ];
     const open = pairs.flatMap(([start, decide]) =>
       holders(start!).flatMap((a) =>
@@ -259,6 +266,25 @@ describe('Milestone 2 role catalog (task 12)', () => {
       ),
     );
     expect(open).toEqual([]);
+  });
+
+  it('gives every holder of the same review, approve or decide code the same grant-approval requirement', () => {
+    const decidingCodes = [
+      ...new Set(
+        catalog.roles.flatMap((entry) =>
+          entry.permissions.filter((code) => /\.(review|approve|decide)$/.test(code)),
+        ),
+      ),
+    ];
+    const mixed = decidingCodes.filter(
+      (code) =>
+        new Set(
+          catalog.roles
+            .filter((entry) => entry.permissions.includes(code))
+            .map((entry) => entry.requiresApproval),
+        ).size > 1,
+    );
+    expect(mixed).toEqual([]);
   });
 
   it('records the approval against this pull request, not a placeholder', () => {

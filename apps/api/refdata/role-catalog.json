@@ -138,11 +138,11 @@
     },
     {
       "id": "m2-12-milestone-2-catalog",
-      "summary": "Milestone 2 task 12: confirms 10 task 64 codes, adds 38 codes (curriculum, classroom, library, AI agents, kill switch, tutor, lesson review, AI governance, royalty rules, settlements, disputes, payouts, statements, arrears, financial aid, staff records, surveys, quality cases), 12 HQ roles (ai_governance_lead, settlement_approver and payout_officer privileged), their grantability, removability and 31 conflicts. Pending the owner's approval on the pull request.",
+      "summary": "Milestone 2 task 12: confirms 10 task 64 codes, adds 38 codes (curriculum, classroom, library, AI agents, kill switch, tutor, lesson review, AI governance, royalty rules, settlements, disputes, payouts, statements, arrears, financial aid, staff records, surveys, quality cases), 12 HQ roles (ai_governance_lead, settlement_approver and payout_officer privileged), their grantability, removability and 35 conflicts. Pending the owner's approval on the pull request.",
       "preparedBy": "lead_agent",
       "approver": "owner",
       "pullRequest": 169,
-      "dataSha256": "6e009644ecb7dac5bf5e909e2956d950990e94c3c1b0fa1ee4a0dcb5206cdb90"
+      "dataSha256": "0a9bc4d21e6e1a955433d888c052bc97b92082993e9d8401431b913a7e445d2a"
     }
   ],
   "permissions": [
@@ -1206,7 +1206,7 @@
       "allowsGlobalScope": false,
       "requiresMfa": true,
       "isPrivileged": false,
-      "requiresApproval": false,
+      "requiresApproval": true,
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
@@ -1990,7 +1990,7 @@
       "id": "019b2a00-0000-7000-8000-00000000012b",
       "code": "payout_officer",
       "name": "Payout officer",
-      "description": "HQ finance: pays out posted settlements and reconciles payouts; privileged, granted only through the bootstrap runbook (Milestone 2 task 48, FINF-05).",
+      "description": "HQ finance: pays out posted settlements through the payout provider and never reconciles them (task 32 codes do); privileged, granted only through the bootstrap runbook (Milestone 2 task 48, FINF-05).",
       "scopeLevel": "hq",
       "objectScopeType": null,
       "inheritsDown": true,
@@ -2374,6 +2374,22 @@
     {
       "roles": ["course_author", "academic_reviewer"],
       "reason": "author_and_review_curriculum"
+    },
+    {
+      "roles": ["payout_officer", "settlement_approver"],
+      "reason": "pay_and_approve_or_reconcile"
+    },
+    {
+      "roles": ["payout_officer", "hq_finance_approver"],
+      "reason": "pay_and_approve_or_reconcile"
+    },
+    {
+      "roles": ["payout_officer", "settlement_preparer"],
+      "reason": "pay_and_approve_or_reconcile"
+    },
+    {
+      "roles": ["payout_officer", "hq_finance_officer"],
+      "reason": "pay_and_approve_or_reconcile"
     }
   ]
 }

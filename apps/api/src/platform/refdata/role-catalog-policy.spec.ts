@@ -311,6 +311,7 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       'finance_officer',
       'franchise_admin',
       'hq_finance_approver',
+      'payout_officer',
       'privacy_officer',
       'procurement_approver',
       'security_auditor',
@@ -339,6 +340,8 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       'hq_finance_officer',
       'hq_network_admin',
       'hq_staff_admin',
+      // Milestone 2 task 12: it approves payout accounts, so never pays out.
+      'payout_officer',
     ]);
   });
 
