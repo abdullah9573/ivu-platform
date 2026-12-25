@@ -38,14 +38,18 @@ describe('redaction (SRS §19, SEC-11)', () => {
     expect(redactText('iban pk36scbl0000001123456702')).toBe(`iban ${PLACEHOLDERS.iban}`);
   });
 
-  it('redacts the largest allowed prompt in linear time (ReDoS)', () => {
+  it('redacts the largest allowed prompt with 50 terms quickly (ReDoS, one fold per text)', () => {
     const messages = Array.from({ length: 50 }, () => ({
       role: 'user' as const,
-      content: 'a'.repeat(20_000),
+      content: 'a\u00E9'.repeat(10_000),
     }));
+    const terms = Array.from(
+      { length: 50 },
+      (_, n) => `Fake Person ${n.toString().padStart(3, '0')}`,
+    );
     const started = performance.now();
-    redactMessages(messages, ['Amina Testcase']);
-    expect(performance.now() - started).toBeLessThan(500);
+    redactMessages(messages, terms);
+    expect(performance.now() - started).toBeLessThan(1_500);
   });
 
   it('removes the caller terms case-insensitively, longest first', () => {
@@ -69,6 +73,92 @@ describe('redaction (SRS §19, SEC-11)', () => {
     ['call \u0130LKER', ['\u0130lker'], 'call [PERSONAL]'],
   ])('matches %j case-insensitively for every input', (text, terms, expected) => {
     expect(redactText(text, terms)).toBe(expected);
+  });
+
+  it.each([
+    ['\u0130lker', 'ilker'],
+    ['\u0130lker', 'ILKER'],
+    ['\u0130lker', '\u0131lker'],
+    ['ilker', '\u0130lker'],
+    ['ILKER', '\u0130lker'],
+    ['\u0131lker', '\u0130lker'],
+  ])('matches %j against the term %j (dotted and dotless I)', (name, term) => {
+    expect(redactText(`Ask ${name} today`, [term])).toBe('Ask [PERSONAL] today');
+  });
+
+  it('matches decomposed text with a composed term, and the reverse (NFC)', () => {
+    const composed = 'Jos\u00E9';
+    const decomposed = 'Jose\u0301';
+    expect(redactText(`Hi ${decomposed}!`, [composed])).toBe('Hi [PERSONAL]!');
+    expect(redactText(`Hi ${composed}!`, [decomposed])).toBe('Hi [PERSONAL]!');
+  });
+
+  it.each([
+    ['i\u0307lker (combining dot)', 'i\u0307lker', '\u0130lker'],
+    ['\u0130LKER, lower-cased term', '\u0130LKER', 'i\u0307lker'],
+  ])('matches %s (security review finding 1)', (_label, name, term) => {
+    expect(redactText(`Ask ${name} today`, [term])).toBe('Ask [PERSONAL] today');
+  });
+
+  it.each([
+    ['a line break', 'Amina\nTestcase'],
+    ['two spaces', 'Amina  Testcase'],
+    ['a no-break space', 'Amina\u00A0Testcase'],
+    ['a narrow no-break space', 'Amina\u202FTestcase'],
+    ['a soft hyphen inside', 'Ami\u00ADna Test\u200Bcase'],
+  ])('redacts a name split by %s (finding 2)', (_label, text) => {
+    expect(redactText(`I am ${text}.`, ['Amina Testcase'])).not.toMatch(/Amina|Testcase/u);
+  });
+
+  it('matches typographic apostrophes and dashes (finding 2)', () => {
+    expect(redactText('From O\u2019Brien-Smith', ["O'Brien\u2010Smith"])).toBe('From [PERSONAL]');
+  });
+
+  it.each([
+    ['Arabic yeh for Urdu yeh', '\u0639\u0644\u064A', '\u0639\u0644\u06CC'],
+    ['a tatweel inside', '\u0639\u0640\u0644\u06CC', '\u0639\u0644\u06CC'],
+    ['Arabic kaf for Urdu kaf', '\u0643\u0631\u06CC\u0645', '\u06A9\u0631\u06CC\u0645'],
+    ['full-width letters', '\uFF21\uFF4D\uFF49\uFF4E\uFF41', 'Amina'],
+  ])('matches %s (finding 3)', (_label, text, term) => {
+    expect(redactText(`x ${text} y`, [term])).toBe('x [PERSONAL] y');
+  });
+
+  it.each([
+    ['Urdu digits', '\u06F0\u06F3\u06F0\u06F0-\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7'],
+    [
+      'Arabic-Indic digits',
+      '\u0663\u0665\u0662\u0660\u0662-\u0661\u0662\u0663\u0664\u0665\u0666\u0667-\u0661',
+    ],
+    [
+      'full-width digits',
+      '\uFF14\uFF11\uFF11\uFF11 \uFF11\uFF11\uFF11\uFF11 \uFF11\uFF11\uFF11\uFF11 \uFF11\uFF11\uFF11\uFF11',
+    ],
+  ])('redacts a number in %s (finding 4)', (_label, number) => {
+    const redacted = redactText(`number ${number} end`);
+    expect(redacted).not.toMatch(/\p{Nd}/u);
+  });
+
+  it('redacts a term that holds a number pattern whole (finding 5)', () => {
+    expect(redactText('Ali 123456789012 called', ['Ali 123456789012'])).toBe('[PERSONAL] called');
+  });
+
+  it.each([
+    ['a zero-width space before the combining dot', 'I\u200B\u0307lker', '\u0130lker'],
+    ['a zero-width joiner before an accent', 'Jose\u200D\u0301', 'Jos\u00E9'],
+    ['alef with hamza above', '\u0623\u062D\u0645\u062F', '\u0627\u062D\u0645\u062F'],
+    ['alef with madda', '\u0622\u0635\u0641', '\u0627\u0635\u0641'],
+  ])('matches across %s (re-review)', (_label, text, term) => {
+    expect(redactText(`x ${text} y`, [term])).toBe('x [PERSONAL] y');
+  });
+
+  it('turns many styled digits into ASCII quickly (cached digit values)', () => {
+    const messages = Array.from({ length: 50 }, () => ({
+      role: 'user' as const,
+      content: '\u{1D7FF}'.repeat(10_000),
+    }));
+    const started = performance.now();
+    redactMessages(messages, []);
+    expect(performance.now() - started).toBeLessThan(1_500);
   });
 
   it('keeps every position when folding, for any text', () => {
