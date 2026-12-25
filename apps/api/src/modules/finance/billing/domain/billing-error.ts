@@ -31,6 +31,8 @@ export const BILLING_ERROR_STATUS = {
   // Milestone 2 task 5: a deposit invoice for a deposit that may not be billed.
   'finance.deposit_not_billable': 422,
   'finance.deposit_invoice_invalid': 422,
+  // An HQ-book program invoice whose student has no enrollment of that program.
+  'finance.invoice_enrollment_missing': 422,
   'finance.invoice_transition': 409,
   'finance.invoice_issued': 409,
   'finance.invoice_empty': 422,

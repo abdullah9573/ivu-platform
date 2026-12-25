@@ -5,13 +5,16 @@ import type {
   ListInvoicesQuery,
 } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
-import type {
-  Database,
-  IdempotentOutcome,
-  PersonalDataKeyStore,
+import {
+  HQ_TENANT_ID,
+  type Database,
+  type IdempotentOutcome,
+  type PersonalDataKeyStore,
 } from '../../../../platform/index.js';
+import { BillingError } from '../../billing/domain/billing-error.js';
 import {
   auditFinanceWrite,
+  financeProblem,
   financeRead,
   financeWrite,
   notFound,
@@ -250,7 +253,7 @@ async function prepareIssue(
       draft.currency,
     ),
   );
-  return refusalsMapped(() =>
+  const award = await refusalsMapped(() =>
     resolveInvoiceAward(db, request.caller, {
       bookTenantId: request.tenantId,
       personId: draft.bill_to_person_id,
@@ -258,6 +261,15 @@ async function prepareIssue(
       programId: draft.program_id,
     }),
   );
+  // On the HQ book the student always has an active enrollment (task 28b),
+  // so a program invoice without one of that program is a mistake: refused
+  // rather than issued without its award text (owner decision on PR #164,
+  // 2026-12-25). Franchise books keep the fallback for successor and
+  // teach-out students, who bill without an enrollment through the book.
+  if (request.tenantId === HQ_TENANT_ID && draft.program_id !== null && award === null) {
+    throw financeProblem(new BillingError('finance.invoice_enrollment_missing'));
+  }
+  return award;
 }
 
 /**

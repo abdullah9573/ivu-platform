@@ -28,6 +28,7 @@ import {
   type RejectFranchiseApplicationRequest,
   type WithdrawAgreementVersionRequest,
 } from '@ivu/contracts';
+import { createCentreApi } from './api-centre';
 import { createPilotApi } from './api-pilot';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
 import type * as fr from '@/features/franchise/model';
@@ -700,6 +701,7 @@ export const liveApi = {
       body,
     ),
   ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
+  ...createCentreApi({ http, post, recordId, tenantOf }),
 
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
   // path (Decisions 17). A decision on a row a franchise owns (local fees, catalog entries,
@@ -929,7 +931,7 @@ export const liveApi = {
     http<fr.StaffMemberPage>(
       `/tenants/${tenantOf(viewer)}/memberships${cursor ? `?cursor=${seg(cursor)}` : ''}`,
     ),
-  /** Invites a person (task 3 contract). The answer holds the one-time token once. */
+  /** Invites a person (task 3 contract); the invitation is emailed, never answered with its code. */
   inviteStaff: (viewer: Viewer, body: CreateInvitationRequest, key: string) =>
     post<CreatedInvitation>(`/tenants/${tenantOf(viewer)}/invitations`, key, body),
   /** Ends a membership with a reason code (task 3 contract, OPS-05). */
