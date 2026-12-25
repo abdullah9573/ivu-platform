@@ -19836,6 +19836,29 @@ ALTER FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_acc
 COMMENT ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) IS 'The provider clearing account through a statement''s last day, each posting dated by what it belongs to (FINF-05).';
 
 --
+-- Name: copy_invoice_line_intake(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.copy_invoice_line_intake() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  NEW.intake_id := (SELECT fi.intake_id FROM finance.fee_items fi
+                     WHERE fi.tenant_id = NEW.fee_tenant_id AND fi.id = NEW.fee_item_id);
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.copy_invoice_line_intake() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION copy_invoice_line_intake(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.copy_invoice_line_intake() IS 'BEFORE INSERT trigger: an invoice line keeps its fee item''s intake (CMS-FIN-06, Milestone 2 task 8).';
+
+--
 -- Name: disable_offboarded_accounts(uuid); Type: FUNCTION; Schema: finance; Owner: fn_tenant_offboarding
 --
 
@@ -21986,6 +22009,35 @@ ALTER FUNCTION finance.guard_refund_credit_note() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_refund_credit_note() IS 'A withdrawal refund''s credit note: requested with the refund, issued only once it succeeded and within the open balance (Milestone 2 task 6).';
 
 --
+-- Name: guard_refund_rest_note(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_refund_rest_note() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM finance.withdrawal_rest_notes w
+               JOIN finance.credit_notes n
+                 ON n.tenant_id = w.tenant_id AND n.id = w.credit_note_id
+              WHERE n.tenant_id = NEW.tenant_id AND n.invoice_id = NEW.invoice_id
+                AND n.status = 'requested') THEN
+    RAISE EXCEPTION 'finance.withdrawal_rest_note_open: a withdrawal credit note of the invoice is requested'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_refund_rest_note() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_refund_rest_note(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_refund_rest_note() IS 'Refuses a refund while a withdrawal''s unpaid-rest note of the invoice is requested (Milestone 2 task 6 follow-up).';
+
+--
 -- Name: guard_refund_rule_version_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -22392,6 +22444,91 @@ ALTER FUNCTION finance.guard_student_award_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_student_award_change() IS 'BEFORE INSERT OR UPDATE OR DELETE trigger: requested -> approved/rejected by a second person (CMS-FIN-01, D16).';
 
 --
+-- Name: guard_withdrawal_rest_issue(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_withdrawal_rest_issue() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_entitlement bigint;
+  v_gross bigint;
+  v_lines integer;
+BEGIN
+  IF NOT (OLD.status = 'requested' AND NEW.status = 'issued') THEN
+    RETURN NEW;
+  END IF;
+  SELECT w.entitlement_minor INTO v_entitlement FROM finance.withdrawal_rest_notes w
+   WHERE w.tenant_id = NEW.tenant_id AND w.credit_note_id = NEW.id;
+  IF NOT FOUND THEN
+    RETURN NEW;
+  END IF;
+  PERFORM 1 FROM finance.invoices i
+   WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.invoice_id
+   FOR UPDATE;
+  IF EXISTS (SELECT 1 FROM finance.refunds r
+              WHERE r.tenant_id = NEW.tenant_id AND r.invoice_id = NEW.invoice_id
+                AND r.status IN ('requested', 'approved', 'sent'))
+     OR finance.refund_allowance_minor(NEW.tenant_id, NEW.invoice_id, v_entitlement, NULL) > 0 THEN
+    RAISE EXCEPTION 'finance.credit_note_refund_open: refund what is still refundable before issuing the credit note'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT coalesce(sum(l.amount_minor), 0)
+         + coalesce((SELECT sum(t.tax_minor) FROM finance.credit_note_line_taxes t
+                      WHERE t.tenant_id = NEW.tenant_id AND t.credit_note_id = NEW.id), 0),
+         count(*)
+    INTO v_gross, v_lines
+    FROM finance.credit_note_lines l
+   WHERE l.tenant_id = NEW.tenant_id AND l.credit_note_id = NEW.id;
+  IF v_gross > finance.invoice_open_minor(NEW.tenant_id, NEW.invoice_id) + 2 * v_lines THEN
+    RAISE EXCEPTION 'finance.credit_note_exceeds_open: the invoice was paid since the credit note was requested'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_withdrawal_rest_issue() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_withdrawal_rest_issue(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_withdrawal_rest_issue() IS 'Issues a withdrawal''s unpaid-rest note only with nothing refundable and within the open balance (Milestone 2 task 6 follow-up).';
+
+--
+-- Name: guard_withdrawal_rest_note(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_withdrawal_rest_note() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM finance.credit_notes n
+                  WHERE n.tenant_id = NEW.tenant_id AND n.id = NEW.credit_note_id
+                    AND n.invoice_id = NEW.invoice_id AND n.status = 'requested'
+                    AND n.reason_code = 'withdrawal' AND n.refund_id IS NULL) THEN
+    RAISE EXCEPTION 'finance.credit_note_refund_invalid: only a requested withdrawal credit note without a refund is marked'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.entitlement_minor := finance.withdrawal_entitlement_minor(
+    NEW.tenant_id, NEW.invoice_id, NEW.withdrawn_on, NEW.term_starts_on, NEW.term_ends_on);
+  NEW.created_at := pg_catalog.now();
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_withdrawal_rest_note() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_withdrawal_rest_note(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_withdrawal_rest_note() IS 'Marks a requested withdrawal credit note without a refund and computes its entitlement (Milestone 2 task 6 follow-up).';
+
+--
 -- Name: invoice_has_credit_note(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -22545,6 +22682,7 @@ CREATE TABLE finance.invoice_lines (
     student_award_id uuid,
     amount_minor bigint NOT NULL,
     tax_code_id uuid,
+    intake_id uuid,
     CONSTRAINT invoice_lines_amount_rule CHECK (((amount_minor >= 0) AND (amount_minor < '1000000000000000'::bigint) AND ((amount_minor)::numeric = (((quantity)::numeric * (unit_amount_minor)::numeric) - (discount_minor)::numeric)))),
     CONSTRAINT invoice_lines_discount_needs_award CHECK (((discount_minor = 0) OR (student_award_id IS NOT NULL))),
     CONSTRAINT invoice_lines_discount_range CHECK ((discount_minor >= 0)),
@@ -22646,6 +22784,12 @@ COMMENT ON COLUMN finance.invoice_lines.amount_minor IS 'class=confidential';
 --
 
 COMMENT ON COLUMN finance.invoice_lines.tax_code_id IS 'class=internal';
+
+--
+-- Name: COLUMN invoice_lines.intake_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.invoice_lines.intake_id IS 'class=internal';
 
 --
 -- Name: invoice_total_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -25404,6 +25548,52 @@ ALTER FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_i
 COMMENT ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) IS 'Moves an accounting period open -> closing -> closed; closing writes closing balances (D6).';
 
 --
+-- Name: tuition_credit_lines(uuid, uuid, bigint); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) RETURNS TABLE(invoice_line_no integer, amount_minor bigint)
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH lines AS (
+    SELECT l.line_no, l.amount_minor::numeric AS net,
+           (l.amount_minor + coalesce((SELECT sum(x.tax_minor) FROM finance.invoice_line_taxes x
+                                        WHERE x.tenant_id = l.tenant_id
+                                          AND x.invoice_id = l.invoice_id
+                                          AND x.line_no = l.line_no), 0))::numeric AS gross,
+           pg_catalog.row_number() OVER (ORDER BY l.line_no DESC) AS from_last
+      FROM finance.invoice_lines l
+     WHERE l.tenant_id = p_tenant_id AND l.invoice_id = p_invoice_id
+       AND l.fee_kind = 'tuition' AND l.amount_minor > 0
+  ), totals AS (
+    SELECT sum(gross) AS gross FROM lines
+  ), parts AS (
+    SELECT l.line_no, l.net, l.gross,
+           CASE WHEN l.from_last = 1
+                THEN LEAST(p_gross::numeric, s.gross)
+                     - coalesce(sum(pg_catalog.trunc(LEAST(p_gross::numeric, s.gross) * l.gross
+                                                     / s.gross))
+                                  FILTER (WHERE l.from_last > 1) OVER (), 0)
+                ELSE pg_catalog.trunc(LEAST(p_gross::numeric, s.gross) * l.gross / s.gross)
+           END AS part
+      FROM lines l CROSS JOIN totals s
+     WHERE s.gross > 0 AND p_gross > 0
+  )
+  SELECT p.line_no, LEAST(p.net, pg_catalog.ceil(p.part * p.net / p.gross))::bigint
+    FROM parts p
+   WHERE p.part > 0
+   ORDER BY p.line_no
+$$;
+
+ALTER FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) IS 'Net credit note lines of a gross on the invoice''s tuition lines, each rounded up (Milestone 2 task 6).';
+
+--
 -- Name: withdrawal_credit_lines(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -25462,6 +25652,106 @@ ALTER FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uui
 --
 
 COMMENT ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) IS 'Net credit note lines of a withdrawal refund''s unpaid rest of the tuition (Milestone 2 task 6; CMS-FIN-03, REG-06).';
+
+--
+-- Name: withdrawal_entitlement_minor(uuid, uuid, date, date, date); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.withdrawal_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT finance.refund_entitlement_minor(p_tenant_id, p_invoice_id, 'withdrawal', p_withdrawn_on,
+                                          p_term_starts_on, p_term_ends_on, r.pre_term_refund_bp,
+                                          r.pro_rata_until_bp)
+    FROM finance.invoices i
+    CROSS JOIN LATERAL finance.refund_rule_in_force(
+      CASE WHEN p_tenant_id <> app.hq_tenant_id() THEN p_tenant_id
+           WHEN i.fee_tenant_id <> app.hq_tenant_id() THEN i.fee_tenant_id
+           ELSE app.hq_tenant_id() END,
+      i.issued_on) r
+   WHERE i.tenant_id = p_tenant_id AND i.id = p_invoice_id
+$$;
+
+ALTER FUNCTION finance.withdrawal_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION withdrawal_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.withdrawal_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) IS 'The withdrawal entitlement on an invoice under the rules in force on its issue day (Milestone 2 task 6 follow-up).';
+
+--
+-- Name: withdrawal_rest_lines(uuid, uuid, date, date, date); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) RETURNS TABLE(invoice_line_no integer, amount_minor bigint)
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_invoice record;
+  v_entitlement bigint;
+  v_paid bigint;
+BEGIN
+  -- The requester's permission, checked again in the database as every
+  -- refund step's (review of the follow-up).
+  IF NOT core.caller_holds_refund_permission(p_tenant_id, 'finance.refund.request') THEN
+    RAISE EXCEPTION 'finance.refund_permission: the caller may not request withdrawal credit'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  SELECT i.fee_tenant_id, i.issued_on INTO v_invoice FROM finance.invoices i
+   WHERE i.tenant_id = p_tenant_id AND i.id = p_invoice_id AND i.status = 'issued';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.invoice_not_found: no issued invoice of the book'
+      USING ERRCODE = 'P0002';
+  END IF;
+  -- Not in the future anywhere: the date in the earliest time zone on earth
+  -- (UTC-12), so no book's local tomorrow passes (fails closed; security
+  -- review); within the range refunds accept.
+  IF p_withdrawn_on IS NULL OR p_withdrawn_on < DATE '2000-01-01'
+     OR p_withdrawn_on > pg_catalog.timezone('Etc/GMT+12', pg_catalog.now())::date THEN
+    RAISE EXCEPTION 'finance.refund_withdrawal_future: the withdrawal day has not come yet'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM finance.refunds r
+              WHERE r.tenant_id = p_tenant_id AND r.invoice_id = p_invoice_id
+                AND r.status IN ('requested', 'approved', 'sent')) THEN
+    RAISE EXCEPTION 'finance.credit_note_refund_open: a refund of the invoice is in flight'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_entitlement := finance.withdrawal_entitlement_minor(p_tenant_id, p_invoice_id, p_withdrawn_on,
+                                                        p_term_starts_on, p_term_ends_on);
+  -- Something paid is still refundable: the refund requests the note.
+  IF finance.refund_allowance_minor(p_tenant_id, p_invoice_id, v_entitlement, NULL) > 0 THEN
+    RAISE EXCEPTION 'finance.withdrawal_refund_due: a refund is due; request it with the refund'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- One open credit of the rest per invoice.
+  IF EXISTS (SELECT 1 FROM finance.credit_notes n
+              WHERE n.tenant_id = p_tenant_id AND n.invoice_id = p_invoice_id
+                AND n.status <> 'rejected') THEN
+    RETURN;
+  END IF;
+  SELECT coalesce(sum(a.amount_minor), 0) INTO v_paid FROM finance.payment_allocations a
+   WHERE a.tenant_id = p_tenant_id AND a.invoice_id = p_invoice_id;
+  RETURN QUERY
+    SELECT c.invoice_line_no, c.amount_minor
+      FROM finance.tuition_credit_lines(
+             p_tenant_id, p_invoice_id,
+             LEAST(v_entitlement,
+                   GREATEST(0, finance.invoice_total_minor(p_tenant_id, p_invoice_id) - v_paid)))
+           c;
+END
+$$;
+
+ALTER FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) IS 'Net credit note lines of a withdrawal''s unpaid rest when nothing is refundable (Milestone 2 task 6 follow-up; CMS-FIN-03).';
 
 --
 -- Name: write_journal_entry(uuid, text, date, text, text, text, text, text, uuid, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -29420,6 +29710,32 @@ ALTER FUNCTION privacy.erasure_allows_admissions(p_person_id uuid, p_request_id 
 COMMENT ON FUNCTION privacy.erasure_allows_admissions(p_person_id uuid, p_request_id uuid) IS 'Whether an approved erasure without a hold allows admissions to shred the person''s converted leads (task 24).';
 
 --
+-- Name: erasure_allows_services(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.erasure_allows_services(p_person_id uuid, p_request_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- Only a privacy officer, never about themself (as erasure_allows_sis()).
+  IF NOT core.caller_holds_privacy_request_permission()
+     OR app.person_id() IS NOT DISTINCT FROM p_person_id THEN
+    RETURN false;
+  END IF;
+  RETURN privacy.request_allows('erase', p_person_id, p_request_id);
+END
+$$;
+
+ALTER FUNCTION privacy.erasure_allows_services(p_person_id uuid, p_request_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION erasure_allows_services(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.erasure_allows_services(p_person_id uuid, p_request_id uuid) IS 'Whether an approved erasure without a hold allows the helpdesk to destroy the person''s ticket keys (task 67c follow-up).';
+
+--
 -- Name: erasure_allows_sis(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
 --
 
@@ -29843,6 +30159,217 @@ ALTER FUNCTION privacy.guard_dsr_request_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION privacy.guard_dsr_request_change() IS 'Data-subject request steps: only privacy officers decide, four eyes on intake, export and erasure, no erasure under a legal hold (task 46).';
 
 --
+-- Name: guard_dsr_request_change_v2(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
+--
+
+CREATE FUNCTION privacy.guard_dsr_request_change_v2() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_in privacy.dsr_requests;
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'privacy.request_needs_person: a privacy request is changed by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'received' OR NEW.intake_approved_by IS NOT NULL OR NEW.verified_by IS NOT NULL
+       OR NEW.handled_by IS NOT NULL OR NEW.approved_by IS NOT NULL OR NEW.outcome IS NOT NULL
+       OR NEW.refusal_basis IS NOT NULL OR NEW.extended_at IS NOT NULL THEN
+      RAISE EXCEPTION 'privacy.request_status_invalid: a request starts as received'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.requested_by := v_me;
+    -- Made only by the signed-in person; a privacy officer may record one
+    -- received another way, which a second officer must accept.
+    IF NEW.subject_person_id <> v_me
+       AND NOT core.caller_holds_hq_privacy_permission('privacy.dsr.manage') THEN
+      RAISE EXCEPTION 'privacy.permission_denied: only a privacy officer records a request for another person'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.received_at := pg_catalog.now();
+    NEW.due_at := pg_catalog.now() + interval '30 days';
+    NEW.created_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := 1;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.status IN ('completed', 'rejected') THEN
+    RAISE EXCEPTION 'privacy.request_closed: a closed request never changes'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Only privacy officers decide (the export approval is the one step a
+  -- security auditor may take), and never about themselves.
+  IF v_me = OLD.subject_person_id THEN
+    RAISE EXCEPTION 'privacy.subject_cannot_decide: nobody decides a request about themself'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NOT (OLD.status = 'awaiting_approval' AND OLD.kind = 'access' AND NEW.status = 'completed')
+     AND NOT core.caller_holds_hq_privacy_permission('privacy.dsr.manage') THEN
+    RAISE EXCEPTION 'privacy.permission_denied: only a privacy officer decides a request'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+
+  v_in := NEW;
+  NEW := OLD;
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := pg_catalog.now();
+
+  IF v_in.status = OLD.status THEN
+    IF OLD.intake_approved_by IS NULL AND v_in.intake_approved_by IS NOT NULL THEN
+      -- The second officer accepts a request recorded for someone else.
+      IF OLD.status <> 'received' OR OLD.received_via = 'self_service' THEN
+        RAISE EXCEPTION 'privacy.request_status_invalid: only a received request recorded for someone else is accepted'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF v_me = OLD.requested_by THEN
+        RAISE EXCEPTION 'privacy.approver_not_independent: the officer who recorded the request does not accept it'
+          USING ERRCODE = 'insufficient_privilege';
+      END IF;
+      NEW.intake_approved_by := v_me;
+      NEW.intake_approved_at := pg_catalog.now();
+    ELSIF OLD.extended_at IS NULL AND v_in.extended_at IS NOT NULL THEN
+      IF v_in.due_at IS NULL OR v_in.due_at <= OLD.due_at
+         OR v_in.due_at > OLD.received_at + interval '90 days' THEN
+        RAISE EXCEPTION 'privacy.extension_invalid: a deadline moves once, later, and at most three months after receipt'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      NEW.due_at := v_in.due_at;
+      NEW.extended_at := pg_catalog.now();
+      NEW.extension_reason_code := v_in.extension_reason_code;
+    ELSE
+      RAISE EXCEPTION 'privacy.request_change_invalid: not a step of a privacy request'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  NEW.status := v_in.status;
+  IF OLD.status = 'received' AND v_in.status = 'in_progress' THEN
+    IF OLD.received_via <> 'self_service' AND OLD.intake_approved_by IS NULL THEN
+      RAISE EXCEPTION 'privacy.second_approver_required: a request recorded for someone else needs a second officer first'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.verified_by := v_me;
+    NEW.identity_verified_at := pg_catalog.now();
+    NEW.verification_method := v_in.verification_method;
+    NEW.handled_by := v_me;
+  ELSIF OLD.status = 'in_progress' AND v_in.status = 'awaiting_approval' AND OLD.kind <> 'rectify' THEN
+    -- An erasure goes for approval only with its whole plan: one task for
+    -- every target (review of task 46).
+    IF OLD.kind = 'erase' AND (
+         SELECT pg_catalog.count(*) FROM privacy.dsr_tasks t
+          WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id) <> 9 THEN
+      RAISE EXCEPTION 'privacy.erasure_plan_missing: an erasure is approved only with its plan'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- The officer who prepared the export or planned the erasure.
+    NEW.handled_by := v_me;
+  ELSIF OLD.status = 'awaiting_approval' AND v_in.status = 'in_progress' AND OLD.kind = 'access' THEN
+    -- The export goes back for a new preparation.
+    NULL;
+  ELSIF OLD.status = 'in_progress' AND v_in.status = 'completed' AND OLD.kind = 'rectify' THEN
+    NEW.outcome := 'rectified';
+    NEW.completed_at := pg_catalog.now();
+  ELSIF OLD.status = 'awaiting_approval' AND v_in.status = 'completed' AND OLD.kind = 'access' THEN
+    -- The second approver of an export: privacy officer or security
+    -- auditor, never its preparer, requester or subject (task 65).
+    IF NOT core.caller_holds_hq_privacy_permission('core.data_export.approve') THEN
+      RAISE EXCEPTION 'privacy.permission_denied: an export needs a holder of core.data_export.approve'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF v_me = OLD.handled_by OR v_me = OLD.requested_by
+       OR EXISTS (SELECT 1 FROM privacy.dsr_exports e
+                   WHERE e.tenant_id = OLD.tenant_id AND e.request_id = OLD.id
+                     AND e.prepared_by = v_me) THEN
+      RAISE EXCEPTION 'privacy.approver_not_independent: the preparer or requester does not approve'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.approved_by := v_me;
+    NEW.approved_at := pg_catalog.now();
+    NEW.outcome := 'exported';
+    NEW.completed_at := pg_catalog.now();
+  ELSIF OLD.status = 'awaiting_approval' AND v_in.status = 'approved' AND OLD.kind = 'erase' THEN
+    -- Key-destruction deletion needs a second officer, never the planner,
+    -- the requester or the subject; never under a legal hold.
+    IF v_me = OLD.handled_by OR v_me = OLD.requested_by THEN
+      RAISE EXCEPTION 'privacy.approver_not_independent: the planner or requester does not approve'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+                WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                  AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.approved_by := v_me;
+    NEW.approved_at := pg_catalog.now();
+  ELSIF OLD.status = 'approved' AND v_in.status = 'completed' AND OLD.kind = 'erase' THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    IF EXISTS (SELECT 1 FROM privacy.legal_holds h
+                WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                  AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold stops this erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF EXISTS (SELECT 1 FROM privacy.dsr_tasks t
+                WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id
+                  AND t.status = 'pending') THEN
+      RAISE EXCEPTION 'privacy.erasure_incomplete: every erasure task must be done first'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.outcome := CASE
+      WHEN EXISTS (SELECT 1 FROM privacy.dsr_tasks t
+                    WHERE t.tenant_id = OLD.tenant_id AND t.request_id = OLD.id
+                      AND t.status = 'kept')
+        THEN 'erased_with_exceptions'
+      ELSE 'erased' END;
+    NEW.completed_at := pg_catalog.now();
+  ELSIF OLD.status = 'approved' AND v_in.status = 'rejected' AND OLD.kind = 'erase' THEN
+    -- A legal hold placed after the approval stops the erasure (task 67c
+    -- follow-up): a privacy officer closes it as refused, with the basis
+    -- `legal_hold`, only while a hold of the person that another officer
+    -- placed is active (four eyes: one officer never both holds and closes;
+    -- security review). Steps already done stay done; the person may ask
+    -- again once the hold is released.
+    PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+    IF NOT EXISTS (SELECT 1 FROM privacy.legal_holds h
+                    WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
+                      AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL
+                      AND h.placed_by <> v_me) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_missing: only a legal hold another officer placed stops an approved erasure'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_in.refusal_basis IS DISTINCT FROM 'legal_hold' THEN
+      RAISE EXCEPTION 'privacy.request_status_invalid: an approved erasure is refused only for a legal hold'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.refusal_basis := 'legal_hold';
+    NEW.completed_at := pg_catalog.now();
+  ELSIF OLD.status IN ('received', 'in_progress', 'awaiting_approval') AND v_in.status = 'rejected' THEN
+    NEW.refusal_basis := v_in.refusal_basis;
+    NEW.completed_at := pg_catalog.now();
+  ELSE
+    RAISE EXCEPTION 'privacy.request_status_invalid: % to % is not an allowed step', OLD.status, v_in.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.guard_dsr_request_change_v2() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_dsr_request_change_v2(); Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION privacy.guard_dsr_request_change_v2() IS 'Data-subject request steps as guard_dsr_request_change(), plus refusing an approved erasure a legal hold stopped (tasks 46, 67c).';
+
+--
 -- Name: guard_dsr_task_change(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
 --
 
@@ -30066,6 +30593,27 @@ ALTER FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) OWNER TO f
 --
 
 COMMENT ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) IS 'Whether a converted lead is under an active legal hold of its person or its tenant (task 24, SEC-08).';
+
+--
+-- Name: person_erasure_started(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.person_erasure_started(p_person_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN privacy.erasure_started(p_person_id);
+END
+$$;
+
+ALTER FUNCTION privacy.person_erasure_started(p_person_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION person_erasure_started(p_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.person_erasure_started(p_person_id uuid) IS 'Whether an erasure of the person is approved or completed, under the holds lock, for the helpdesk''s ticket guard (task 67c follow-up).';
 
 --
 -- Name: person_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
@@ -31701,6 +32249,66 @@ ALTER FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid
 COMMENT ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) IS 'A safeguarding lead names the designated HQ officer and the alternate (task 45, OPS-09, Q-37); audited.';
 
 --
+-- Name: destroy_ticket_key_for_erasure(uuid, uuid, uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.destroy_ticket_key_for_erasure(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_request_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  IF NOT privacy.erasure_allows_services(p_person_id, p_request_id) THEN
+    RAISE EXCEPTION 'privacy.permission_denied: no approved erasure allows this'
+      USING ERRCODE = '42501';
+  END IF;
+  SELECT t.* INTO v_ticket FROM services.tickets t
+   WHERE t.tenant_id = p_tenant_id AND t.id = p_ticket_id AND t.person_id = p_person_id
+     AND t.kind <> 'safeguarding';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'privacy.request_not_found: no such ticket' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_ticket.status <> 'closed'
+     OR EXISTS (SELECT 1 FROM services.tickets o
+                 WHERE o.related_ticket_id = v_ticket.id AND o.status <> 'closed') THEN
+    RAISE EXCEPTION 'privacy.ticket_open: an open ticket or appeal keeps this ticket'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF services.helpdesk_ticket_held(v_ticket) THEN
+    RAISE EXCEPTION 'privacy.legal_hold_active: a legal hold keeps this ticket'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_ticket.kind = 'accessibility'
+     AND sis.case_accommodation_applies(v_ticket.tenant_id, v_ticket.id) THEN
+    RAISE EXCEPTION 'privacy.erasure_incomplete: an accommodation from this case still has its key'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  INSERT INTO services.ticket_key_destructions (tenant_id, ticket_id)
+  VALUES (p_tenant_id, p_ticket_id)
+  ON CONFLICT (tenant_id, ticket_id) DO NOTHING;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin', 'services.ticket.key_destroyed',
+          'success', 'erasure', 'medium', 'person', app.person_id(), 'services.ticket',
+          p_ticket_id, p_tenant_id);
+  RETURN v_ticket.dek_id;
+END
+$$;
+
+ALTER FUNCTION services.destroy_ticket_key_for_erasure(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_request_id uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION destroy_ticket_key_for_erasure(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.destroy_ticket_key_for_erasure(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_request_id uuid) IS 'Records the erasure of one helpdesk ticket key and returns it, or NULL when done before (task 67c follow-up; D14).';
+
+--
 -- Name: destroy_ticket_key_for_retention(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -31739,6 +32347,46 @@ ALTER FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_tic
 --
 
 COMMENT ON FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid) IS 'Records the retention destruction of one helpdesk ticket key and returns it, or NULL (task 67c; D14).';
+
+--
+-- Name: destroy_ticket_key_for_retention_v2(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.destroy_ticket_key_for_retention_v2(p_tenant_id uuid, p_ticket_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_ticket services.tickets;
+BEGIN
+  SELECT t.* INTO v_ticket FROM services.tickets t
+   WHERE t.tenant_id = p_tenant_id AND t.id = p_ticket_id;
+  -- Not due (or no rule, or an accommodation from the case applies), or a
+  -- legal hold covers it now: nothing is destroyed.
+  IF NOT FOUND
+     OR NOT services.ticket_key_due_v2(v_ticket, privacy.retention_cutoff('helpdesk_ticket'))
+     OR services.helpdesk_ticket_held(v_ticket) THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO services.ticket_key_destructions (tenant_id, ticket_id)
+  VALUES (p_tenant_id, p_ticket_id);
+  INSERT INTO audit.events (tenant_id, occurred_at, schema_version, category, action, outcome,
+                            reason_code, severity, actor_type, actor_id, target_type, target_id,
+                            target_tenant_id)
+  VALUES (app.hq_tenant_id(), pg_catalog.now(), 1, 'admin', 'services.ticket.key_destroyed',
+          'success', 'retention', 'medium', 'system', NULL, 'services.ticket', p_ticket_id,
+          p_tenant_id);
+  RETURN v_ticket.dek_id;
+END
+$$;
+
+ALTER FUNCTION services.destroy_ticket_key_for_retention_v2(p_tenant_id uuid, p_ticket_id uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION destroy_ticket_key_for_retention_v2(p_tenant_id uuid, p_ticket_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.destroy_ticket_key_for_retention_v2(p_tenant_id uuid, p_ticket_id uuid) IS 'Records the retention destruction of one helpdesk ticket key and returns it, or NULL (task 67c follow-up; D14).';
 
 --
 -- Name: eligible_case_officers(uuid, uuid[], bytea[], integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -31841,6 +32489,37 @@ ALTER FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids
 --
 
 COMMENT ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) IS 'The officers who may take a case, the unverified subject left out too; rate-limited and audited (task 45 hardening).';
+
+--
+-- Name: erasure_ticket_keys(uuid, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.erasure_ticket_keys(p_person_id uuid, p_request_id uuid) RETURNS TABLE(tenant_id uuid, ticket_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT privacy.erasure_allows_services(p_person_id, p_request_id) THEN
+    RAISE EXCEPTION 'privacy.permission_denied: no approved erasure allows this'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The owner's policies hide safeguarding cases; the kind is named too.
+  RETURN QUERY
+    SELECT t.tenant_id, t.id FROM services.tickets t
+     WHERE t.person_id = p_person_id AND t.kind <> 'safeguarding'
+       AND NOT EXISTS (SELECT 1 FROM services.ticket_key_destructions d
+                        WHERE d.tenant_id = t.tenant_id AND d.ticket_id = t.id)
+     ORDER BY t.tenant_id, t.id;
+END
+$$;
+
+ALTER FUNCTION services.erasure_ticket_keys(p_person_id uuid, p_request_id uuid) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION erasure_ticket_keys(p_person_id uuid, p_request_id uuid); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.erasure_ticket_keys(p_person_id uuid, p_request_id uuid) IS 'The person''s own helpdesk tickets whose key is not destroyed yet, for an approved erasure (task 67c follow-up; D14).';
 
 --
 -- Name: franchise_ticket_counts(uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
@@ -32501,6 +33180,32 @@ ALTER FUNCTION services.guard_ticket_delete_unverified() OWNER TO fn_services_sa
 --
 
 COMMENT ON FUNCTION services.guard_ticket_delete_unverified() IS 'Refuses deleting a safeguarding case while a legal hold covers its unverified subject (task 45 hardening, SEC-08).';
+
+--
+-- Name: guard_ticket_requester_erasure(); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.guard_ticket_requester_erasure() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.kind <> 'safeguarding' AND NEW.person_id IS NOT NULL
+     AND privacy.person_erasure_started(NEW.person_id) THEN
+    RAISE EXCEPTION 'services.requester_erased: the requester''s erasure is approved'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION services.guard_ticket_requester_erasure() OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION guard_ticket_requester_erasure(); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.guard_ticket_requester_erasure() IS 'Refuses a new helpdesk ticket from a person whose erasure is approved or completed (task 67c follow-up; D14).';
 
 --
 -- Name: guard_unverified_subject_access(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -35200,6 +35905,37 @@ ALTER FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_after_id uu
 COMMENT ON FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer) IS 'Helpdesk tickets whose key is due under the retention rule `helpdesk_ticket` (task 67c).';
 
 --
+-- Name: retention_ticket_keys_v2(uuid, uuid, integer); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.retention_ticket_keys_v2(p_after_tenant uuid, p_after_id uuid, p_limit integer) RETURNS TABLE(tenant_id uuid, ticket_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_cutoff timestamptz := privacy.retention_cutoff('helpdesk_ticket');
+BEGIN
+  IF v_cutoff IS NULL OR p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 1000 THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT t.tenant_id, t.id FROM services.tickets t
+     WHERE (p_after_tenant IS NULL OR (t.tenant_id, t.id) > (p_after_tenant, p_after_id))
+       AND services.ticket_key_due_v2(t, v_cutoff)
+     ORDER BY t.tenant_id, t.id
+     LIMIT p_limit;
+END
+$$;
+
+ALTER FUNCTION services.retention_ticket_keys_v2(p_after_tenant uuid, p_after_id uuid, p_limit integer) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION retention_ticket_keys_v2(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.retention_ticket_keys_v2(p_after_tenant uuid, p_after_id uuid, p_limit integer) IS 'Helpdesk tickets whose key is due under the retention rule `helpdesk_ticket` (task 67c follow-up).';
+
+--
 -- Name: route_waiting_sensitive_cases(integer); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -35692,6 +36428,259 @@ ALTER FUNCTION services.ticket_key_due(p_ticket services.tickets, p_cutoff times
 COMMENT ON FUNCTION services.ticket_key_due(p_ticket services.tickets, p_cutoff timestamp with time zone) IS 'Whether a helpdesk ticket''s key is due for destruction under its retention rule (task 67c).';
 
 --
+-- Name: accommodation_endings; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.accommodation_endings (
+    accommodation_id uuid NOT NULL,
+    student_id uuid NOT NULL,
+    reason_code text NOT NULL,
+    ended_by uuid NOT NULL,
+    ended_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT accommodation_endings_reason_known CHECK ((reason_code = ANY (ARRAY['no_longer_needed'::text, 'recorded_in_error'::text, 'replaced'::text])))
+);
+
+ALTER TABLE ONLY sensitive.accommodation_endings FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.accommodation_endings OWNER TO app_migrator;
+
+--
+-- Name: TABLE accommodation_endings; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.accommodation_endings IS 'One ending per accommodation, append-only (task 67c): who, when and a reason code.';
+
+--
+-- Name: COLUMN accommodation_endings.accommodation_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_endings.accommodation_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_endings.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_endings.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_endings.reason_code; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_endings.reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_endings.ended_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_endings.ended_by IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_endings.ended_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_endings.ended_at IS 'class=internal';
+
+--
+-- Name: accommodation_key_destructions; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.accommodation_key_destructions (
+    accommodation_id uuid NOT NULL,
+    student_id uuid NOT NULL,
+    reason text NOT NULL,
+    request_id uuid,
+    destroyed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT accommodation_key_destructions_reason_known CHECK ((reason = ANY (ARRAY['erasure'::text, 'retention'::text]))),
+    CONSTRAINT accommodation_key_destructions_request_set CHECK (((reason = 'erasure'::text) = (request_id IS NOT NULL)))
+);
+
+ALTER TABLE ONLY sensitive.accommodation_key_destructions FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.accommodation_key_destructions OWNER TO app_migrator;
+
+--
+-- Name: TABLE accommodation_key_destructions; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.accommodation_key_destructions IS 'Accommodations whose own data key was destroyed (D14; erasure or retention; task 67c), append-only.';
+
+--
+-- Name: COLUMN accommodation_key_destructions.accommodation_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.accommodation_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_key_destructions.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_key_destructions.reason; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.reason IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_key_destructions.request_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.request_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodation_key_destructions.destroyed_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodation_key_destructions.destroyed_at IS 'class=internal';
+
+--
+-- Name: accommodations; Type: TABLE; Schema: sensitive; Owner: app_migrator
+--
+
+CREATE TABLE sensitive.accommodations (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    student_id uuid NOT NULL,
+    accommodation_type text NOT NULL,
+    extra_time_bp integer,
+    dek_id uuid NOT NULL,
+    details_enc bytea,
+    source_ticket_id uuid NOT NULL,
+    source_ticket_tenant_id uuid NOT NULL,
+    approved_by uuid NOT NULL,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    replaces_id uuid,
+    CONSTRAINT accommodations_details_envelope CHECK (((substr(details_enc, 1, 4) = '\x49564501'::bytea) AND ((length(details_enc) >= 32) AND (length(details_enc) <= 8192)))),
+    CONSTRAINT accommodations_extra_time_range CHECK (((extra_time_bp >= 1) AND (extra_time_bp <= 20000))),
+    CONSTRAINT accommodations_type_format CHECK ((accommodation_type ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
+    CONSTRAINT accommodations_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY sensitive.accommodations FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sensitive.accommodations OWNER TO app_migrator;
+
+--
+-- Name: TABLE accommodations; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON TABLE sensitive.accommodations IS 'Accommodations agreed in accessibility cases (D15, CMS-SIS-01, NFR-06; task 67): student and HQ registrar only, every read audited; append-only.';
+
+--
+-- Name: COLUMN accommodations.id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.accommodation_type; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.accommodation_type IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.extra_time_bp; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.extra_time_bp IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.dek_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.details_enc; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.details_enc IS 'class=sensitive';
+
+--
+-- Name: COLUMN accommodations.source_ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.source_ticket_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.source_ticket_tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.source_ticket_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.approved_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.valid_from; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.valid_to; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN accommodations.replaces_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sensitive.accommodations.replaces_id IS 'class=internal';
+
+--
+-- Name: case_accommodation_applies(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
+--
+
+CREATE FUNCTION sis.case_accommodation_applies(p_ticket_tenant_id uuid, p_ticket_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM sensitive.accommodations a WHERE ((a.source_ticket_tenant_id = case_accommodation_applies.p_ticket_tenant_id) AND (a.source_ticket_id = case_accommodation_applies.p_ticket_id) AND ((a.valid_to IS NULL) OR (a.valid_to > now())) AND (NOT (EXISTS (SELECT 1 FROM sensitive.accommodation_endings e WHERE (e.accommodation_id = a.id)))) AND (NOT (EXISTS (SELECT 1 FROM sensitive.accommodation_key_destructions d WHERE (d.accommodation_id = a.id)))))));
+
+ALTER FUNCTION sis.case_accommodation_applies(p_ticket_tenant_id uuid, p_ticket_id uuid) OWNER TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION case_accommodation_applies(p_ticket_tenant_id uuid, p_ticket_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_accommodations
+--
+
+COMMENT ON FUNCTION sis.case_accommodation_applies(p_ticket_tenant_id uuid, p_ticket_id uuid) IS 'Whether an accommodation recorded from the accessibility case still applies, so the case key stays (task 67c follow-up).';
+
+--
+-- Name: ticket_key_due_v2(services.tickets, timestamp with time zone); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.ticket_key_due_v2(p_ticket services.tickets, p_cutoff timestamp with time zone) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (services.ticket_key_due(p_ticket, p_cutoff) AND (NOT (((p_ticket).kind = 'accessibility'::text) AND sis.case_accommodation_applies((p_ticket).tenant_id, (p_ticket).id))));
+
+ALTER FUNCTION services.ticket_key_due_v2(p_ticket services.tickets, p_cutoff timestamp with time zone) OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION ticket_key_due_v2(p_ticket services.tickets, p_cutoff timestamp with time zone); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.ticket_key_due_v2(p_ticket services.tickets, p_cutoff timestamp with time zone) IS 'Whether a helpdesk ticket''s key is due under its retention rule, keeping a case whose accommodation applies (task 67c follow-up).';
+
+--
 -- Name: withdraw_my_ticket(uuid, integer, uuid); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -35821,118 +36810,6 @@ ALTER FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) OW
 --
 
 COMMENT ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) IS 'A student''s read-only academic history, for the student or the HQ registrar; staff reads audited (CMS-SIS-01; task 67).';
-
---
--- Name: accommodations; Type: TABLE; Schema: sensitive; Owner: app_migrator
---
-
-CREATE TABLE sensitive.accommodations (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    student_id uuid NOT NULL,
-    accommodation_type text NOT NULL,
-    extra_time_bp integer,
-    dek_id uuid NOT NULL,
-    details_enc bytea,
-    source_ticket_id uuid NOT NULL,
-    source_ticket_tenant_id uuid NOT NULL,
-    approved_by uuid NOT NULL,
-    valid_from timestamp with time zone DEFAULT now() NOT NULL,
-    valid_to timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    replaces_id uuid,
-    CONSTRAINT accommodations_details_envelope CHECK (((substr(details_enc, 1, 4) = '\x49564501'::bytea) AND ((length(details_enc) >= 32) AND (length(details_enc) <= 8192)))),
-    CONSTRAINT accommodations_extra_time_range CHECK (((extra_time_bp >= 1) AND (extra_time_bp <= 20000))),
-    CONSTRAINT accommodations_type_format CHECK ((accommodation_type ~ '^[a-z][a-z0-9_]{0,39}$'::text)),
-    CONSTRAINT accommodations_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
-);
-
-ALTER TABLE ONLY sensitive.accommodations FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE sensitive.accommodations OWNER TO app_migrator;
-
---
--- Name: TABLE accommodations; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON TABLE sensitive.accommodations IS 'Accommodations agreed in accessibility cases (D15, CMS-SIS-01, NFR-06; task 67): student and HQ registrar only, every read audited; append-only.';
-
---
--- Name: COLUMN accommodations.id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.id IS 'class=internal';
-
---
--- Name: COLUMN accommodations.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.student_id IS 'class=internal';
-
---
--- Name: COLUMN accommodations.accommodation_type; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.accommodation_type IS 'class=sensitive';
-
---
--- Name: COLUMN accommodations.extra_time_bp; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.extra_time_bp IS 'class=sensitive';
-
---
--- Name: COLUMN accommodations.dek_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.dek_id IS 'class=internal';
-
---
--- Name: COLUMN accommodations.details_enc; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.details_enc IS 'class=sensitive';
-
---
--- Name: COLUMN accommodations.source_ticket_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.source_ticket_id IS 'class=internal';
-
---
--- Name: COLUMN accommodations.source_ticket_tenant_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.source_ticket_tenant_id IS 'class=internal';
-
---
--- Name: COLUMN accommodations.approved_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.approved_by IS 'class=internal';
-
---
--- Name: COLUMN accommodations.valid_from; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.valid_from IS 'class=internal';
-
---
--- Name: COLUMN accommodations.valid_to; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.valid_to IS 'class=internal';
-
---
--- Name: COLUMN accommodations.created_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.created_at IS 'class=internal';
-
---
--- Name: COLUMN accommodations.replaces_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodations.replaces_id IS 'class=internal';
 
 --
 -- Name: accommodation_for_change(uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_accommodations
@@ -52475,6 +53352,81 @@ COMMENT ON COLUMN finance.tax_rate_versions.valid_to IS 'class=public';
 COMMENT ON COLUMN finance.tax_rate_versions.created_at IS 'class=internal';
 
 --
+-- Name: withdrawal_rest_notes; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.withdrawal_rest_notes (
+    tenant_id uuid NOT NULL,
+    credit_note_id uuid NOT NULL,
+    invoice_id uuid NOT NULL,
+    withdrawn_on date NOT NULL,
+    term_starts_on date NOT NULL,
+    term_ends_on date NOT NULL,
+    entitlement_minor bigint NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT withdrawal_rest_notes_entitlement_positive CHECK ((entitlement_minor >= 0)),
+    CONSTRAINT withdrawal_rest_notes_term CHECK ((term_ends_on >= term_starts_on))
+);
+
+ALTER TABLE ONLY finance.withdrawal_rest_notes FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.withdrawal_rest_notes OWNER TO app_migrator;
+
+--
+-- Name: TABLE withdrawal_rest_notes; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.withdrawal_rest_notes IS 'Credit notes of a withdrawal''s unpaid rest requested without a refund, with the facts they were computed from (Milestone 2 task 6 follow-up), append-only.';
+
+--
+-- Name: COLUMN withdrawal_rest_notes.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.withdrawal_rest_notes.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN withdrawal_rest_notes.credit_note_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.withdrawal_rest_notes.credit_note_id IS 'class=internal';
+
+--
+-- Name: COLUMN withdrawal_rest_notes.invoice_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.withdrawal_rest_notes.invoice_id IS 'class=internal';
+
+--
+-- Name: COLUMN withdrawal_rest_notes.withdrawn_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.withdrawal_rest_notes.withdrawn_on IS 'class=confidential';
+
+--
+-- Name: COLUMN withdrawal_rest_notes.term_starts_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.withdrawal_rest_notes.term_starts_on IS 'class=internal';
+
+--
+-- Name: COLUMN withdrawal_rest_notes.term_ends_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.withdrawal_rest_notes.term_ends_on IS 'class=internal';
+
+--
+-- Name: COLUMN withdrawal_rest_notes.entitlement_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.withdrawal_rest_notes.entitlement_minor IS 'class=confidential';
+
+--
+-- Name: COLUMN withdrawal_rest_notes.created_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.withdrawal_rest_notes.created_at IS 'class=internal';
+
+--
 -- Name: agreement_approvals; Type: TABLE; Schema: franchise; Owner: app_migrator
 --
 
@@ -57054,113 +58006,6 @@ CREATE TABLE schema_migrations.applied (
 ALTER TABLE schema_migrations.applied OWNER TO app_migrator;
 
 --
--- Name: accommodation_endings; Type: TABLE; Schema: sensitive; Owner: app_migrator
---
-
-CREATE TABLE sensitive.accommodation_endings (
-    accommodation_id uuid NOT NULL,
-    student_id uuid NOT NULL,
-    reason_code text NOT NULL,
-    ended_by uuid NOT NULL,
-    ended_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT accommodation_endings_reason_known CHECK ((reason_code = ANY (ARRAY['no_longer_needed'::text, 'recorded_in_error'::text, 'replaced'::text])))
-);
-
-ALTER TABLE ONLY sensitive.accommodation_endings FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE sensitive.accommodation_endings OWNER TO app_migrator;
-
---
--- Name: TABLE accommodation_endings; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON TABLE sensitive.accommodation_endings IS 'One ending per accommodation, append-only (task 67c): who, when and a reason code.';
-
---
--- Name: COLUMN accommodation_endings.accommodation_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_endings.accommodation_id IS 'class=internal';
-
---
--- Name: COLUMN accommodation_endings.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_endings.student_id IS 'class=internal';
-
---
--- Name: COLUMN accommodation_endings.reason_code; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_endings.reason_code IS 'class=internal';
-
---
--- Name: COLUMN accommodation_endings.ended_by; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_endings.ended_by IS 'class=internal';
-
---
--- Name: COLUMN accommodation_endings.ended_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_endings.ended_at IS 'class=internal';
-
---
--- Name: accommodation_key_destructions; Type: TABLE; Schema: sensitive; Owner: app_migrator
---
-
-CREATE TABLE sensitive.accommodation_key_destructions (
-    accommodation_id uuid NOT NULL,
-    student_id uuid NOT NULL,
-    reason text NOT NULL,
-    request_id uuid,
-    destroyed_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT accommodation_key_destructions_reason_known CHECK ((reason = ANY (ARRAY['erasure'::text, 'retention'::text]))),
-    CONSTRAINT accommodation_key_destructions_request_set CHECK (((reason = 'erasure'::text) = (request_id IS NOT NULL)))
-);
-
-ALTER TABLE ONLY sensitive.accommodation_key_destructions FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE sensitive.accommodation_key_destructions OWNER TO app_migrator;
-
---
--- Name: TABLE accommodation_key_destructions; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON TABLE sensitive.accommodation_key_destructions IS 'Accommodations whose own data key was destroyed (D14; erasure or retention; task 67c), append-only.';
-
---
--- Name: COLUMN accommodation_key_destructions.accommodation_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_key_destructions.accommodation_id IS 'class=internal';
-
---
--- Name: COLUMN accommodation_key_destructions.student_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_key_destructions.student_id IS 'class=internal';
-
---
--- Name: COLUMN accommodation_key_destructions.reason; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_key_destructions.reason IS 'class=internal';
-
---
--- Name: COLUMN accommodation_key_destructions.request_id; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_key_destructions.request_id IS 'class=internal';
-
---
--- Name: COLUMN accommodation_key_destructions.destroyed_at; Type: COMMENT; Schema: sensitive; Owner: app_migrator
---
-
-COMMENT ON COLUMN sensitive.accommodation_key_destructions.destroyed_at IS 'class=internal';
-
---
 -- Name: ticket_messages; Type: TABLE; Schema: sensitive; Owner: app_migrator
 --
 
@@ -60787,6 +61632,13 @@ ALTER TABLE ONLY finance.tax_rate_versions
 
 ALTER TABLE ONLY finance.tax_rate_versions
     ADD CONSTRAINT tax_rate_versions_pkey PRIMARY KEY (id);
+
+--
+-- Name: withdrawal_rest_notes withdrawal_rest_notes_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.withdrawal_rest_notes
+    ADD CONSTRAINT withdrawal_rest_notes_pkey PRIMARY KEY (tenant_id, credit_note_id);
 
 --
 -- Name: agreement_approvals agreement_approvals_once; Type: CONSTRAINT; Schema: franchise; Owner: app_migrator
@@ -64883,10 +65735,28 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.statement_line
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.status_history FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: withdrawal_rest_notes append_only_row; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.withdrawal_rest_notes FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: withdrawal_rest_notes append_only_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON finance.withdrawal_rest_notes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: journal_entries check_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
 CREATE TRIGGER check_insert BEFORE INSERT ON finance.journal_entries FOR EACH ROW EXECUTE FUNCTION finance.check_journal_entry_insert();
+
+--
+-- Name: invoice_lines copy_intake; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER copy_intake BEFORE INSERT ON finance.invoice_lines FOR EACH ROW EXECUTE FUNCTION finance.copy_invoice_line_intake();
 
 --
 -- Name: journal_lines entry_balanced; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -65129,6 +65999,12 @@ CREATE TRIGGER guard_insert BEFORE INSERT ON finance.reconciliation_refund_match
 CREATE TRIGGER guard_insert BEFORE INSERT ON finance.statement_lines FOR EACH ROW EXECUTE FUNCTION finance.guard_statement_line_insert();
 
 --
+-- Name: withdrawal_rest_notes guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_insert BEFORE INSERT ON finance.withdrawal_rest_notes FOR EACH ROW EXECUTE FUNCTION finance.guard_withdrawal_rest_note();
+
+--
 -- Name: credit_notes guard_refund_link; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -65139,6 +66015,18 @@ CREATE TRIGGER guard_refund_link BEFORE INSERT OR UPDATE ON finance.credit_notes
 --
 
 CREATE TRIGGER guard_refunds BEFORE UPDATE ON finance.reconciliation_runs FOR EACH ROW WHEN (((old.status = 'proposed'::text) AND (new.status = 'posted'::text))) EXECUTE FUNCTION finance.guard_reconciliation_run_refunds();
+
+--
+-- Name: refunds guard_rest_note; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_rest_note BEFORE INSERT ON finance.refunds FOR EACH ROW EXECUTE FUNCTION finance.guard_refund_rest_note();
+
+--
+-- Name: credit_notes guard_withdrawal_rest_issue; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_withdrawal_rest_issue BEFORE UPDATE ON finance.credit_notes FOR EACH ROW EXECUTE FUNCTION finance.guard_withdrawal_rest_issue();
 
 --
 -- Name: journal_lines lines_same_tx; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -66095,12 +66983,6 @@ CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON privacy.dsr_exp
 CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON privacy.dsr_exports FOR EACH ROW EXECUTE FUNCTION privacy.guard_dsr_export_change();
 
 --
--- Name: dsr_requests guard_change; Type: TRIGGER; Schema: privacy; Owner: app_migrator
---
-
-CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON privacy.dsr_requests FOR EACH ROW EXECUTE FUNCTION privacy.guard_dsr_request_change();
-
---
 -- Name: dsr_tasks guard_change; Type: TRIGGER; Schema: privacy; Owner: app_migrator
 --
 
@@ -66111,6 +66993,12 @@ CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON privacy.dsr_tas
 --
 
 CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON privacy.legal_holds FOR EACH ROW EXECUTE FUNCTION privacy.guard_legal_hold_change();
+
+--
+-- Name: dsr_requests guard_change_v2; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change_v2 BEFORE INSERT OR UPDATE ON privacy.dsr_requests FOR EACH ROW EXECUTE FUNCTION privacy.guard_dsr_request_change_v2();
 
 --
 -- Name: dsr_export_links keep_tenant_key; Type: TRIGGER; Schema: privacy; Owner: app_migrator
@@ -66549,6 +67437,12 @@ CREATE TRIGGER guard_helpdesk_change BEFORE INSERT OR UPDATE ON services.tickets
 --
 
 CREATE TRIGGER guard_helpdesk_delete_v2 BEFORE DELETE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_helpdesk_ticket_delete_v2();
+
+--
+-- Name: tickets guard_requester_erasure; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_requester_erasure BEFORE INSERT ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_ticket_requester_erasure();
 
 --
 -- Name: tickets keep_tenant_key; Type: TRIGGER; Schema: services; Owner: app_migrator
@@ -68111,6 +69005,13 @@ ALTER TABLE ONLY finance.student_awards
 
 ALTER TABLE ONLY finance.tax_rate_versions
     ADD CONSTRAINT tax_rate_versions_tax_code_id_fkey FOREIGN KEY (tax_code_id) REFERENCES finance.tax_codes(id);
+
+--
+-- Name: withdrawal_rest_notes withdrawal_rest_notes_tenant_id_credit_note_id_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.withdrawal_rest_notes
+    ADD CONSTRAINT withdrawal_rest_notes_tenant_id_credit_note_id_fkey FOREIGN KEY (tenant_id, credit_note_id) REFERENCES finance.credit_notes(tenant_id, id);
 
 --
 -- Name: agreement_approvals agreement_approvals_tenant_id_agreement_version_id_fkey; Type: FK CONSTRAINT; Schema: franchise; Owner: app_migrator
@@ -72090,6 +72991,24 @@ CREATE POLICY student_awards_select ON finance.student_awards FOR SELECT TO app_
 --
 
 CREATE POLICY student_awards_update ON finance.student_awards FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: withdrawal_rest_notes; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.withdrawal_rest_notes ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: withdrawal_rest_notes withdrawal_rest_notes_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY withdrawal_rest_notes_insert ON finance.withdrawal_rest_notes FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: withdrawal_rest_notes withdrawal_rest_notes_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY withdrawal_rest_notes_select ON finance.withdrawal_rest_notes FOR SELECT TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: agreement_approvals; Type: ROW SECURITY; Schema: franchise; Owner: app_migrator
@@ -79136,6 +80055,12 @@ REVOKE ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_prov
 GRANT ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) TO app_api;
 
 --
+-- Name: FUNCTION copy_invoice_line_intake(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.copy_invoice_line_intake() FROM PUBLIC;
+
+--
 -- Name: FUNCTION disable_offboarded_accounts(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_tenant_offboarding
 --
 
@@ -79337,6 +80262,12 @@ REVOKE ALL ON FUNCTION finance.guard_refund_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.guard_refund_credit_note() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_refund_rest_note(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_refund_rest_note() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_refund_rule_version_change(); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -79371,6 +80302,18 @@ REVOKE ALL ON FUNCTION finance.guard_statement_void_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.guard_student_award_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_withdrawal_rest_issue(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_withdrawal_rest_issue() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_withdrawal_rest_note(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_withdrawal_rest_note() FROM PUBLIC;
 
 --
 -- Name: FUNCTION invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
@@ -80548,11 +81491,32 @@ GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_p
 GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) TO app_api;
+
+--
 -- Name: FUNCTION withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION withdrawal_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.withdrawal_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.withdrawal_entitlement_minor(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) TO app_api;
+
+--
+-- Name: FUNCTION withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) TO app_api;
 
 --
 -- Name: FUNCTION write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
@@ -81104,6 +82068,13 @@ REVOKE ALL ON FUNCTION privacy.erasure_allows_admissions(p_person_id uuid, p_req
 GRANT ALL ON FUNCTION privacy.erasure_allows_admissions(p_person_id uuid, p_request_id uuid) TO fn_admissions_submit;
 
 --
+-- Name: FUNCTION erasure_allows_services(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.erasure_allows_services(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.erasure_allows_services(p_person_id uuid, p_request_id uuid) TO fn_services_helpdesk;
+
+--
 -- Name: FUNCTION erasure_allows_sis(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
 --
 
@@ -81143,6 +82114,12 @@ REVOKE ALL ON FUNCTION privacy.guard_dsr_export_link_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION privacy.guard_dsr_request_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_dsr_request_change_v2(); Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION privacy.guard_dsr_request_change_v2() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_dsr_task_change(); Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
@@ -81161,6 +82138,13 @@ REVOKE ALL ON FUNCTION privacy.guard_legal_hold_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO app_api;
 GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO fn_admissions_submit;
+
+--
+-- Name: FUNCTION person_erasure_started(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.person_erasure_started(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.person_erasure_started(p_person_id uuid) TO fn_services_helpdesk;
 
 --
 -- Name: FUNCTION person_on_hold(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
@@ -81630,11 +82614,25 @@ REVOKE ALL ON FUNCTION services.designate_safeguarding_officers(p_officer_person
 GRANT ALL ON FUNCTION services.designate_safeguarding_officers(p_officer_person_id uuid, p_alternate_person_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION destroy_ticket_key_for_erasure(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_request_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.destroy_ticket_key_for_erasure(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.destroy_ticket_key_for_erasure(p_tenant_id uuid, p_ticket_id uuid, p_person_id uuid, p_request_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
 REVOKE ALL ON FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.destroy_ticket_key_for_retention(p_tenant_id uuid, p_ticket_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION destroy_ticket_key_for_retention_v2(p_tenant_id uuid, p_ticket_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.destroy_ticket_key_for_retention_v2(p_tenant_id uuid, p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.destroy_ticket_key_for_retention_v2(p_tenant_id uuid, p_ticket_id uuid) TO app_worker;
 
 --
 -- Name: FUNCTION eligible_case_officers(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -81649,6 +82647,13 @@ GRANT ALL ON FUNCTION services.eligible_case_officers(p_ticket_id uuid, p_person
 
 REVOKE ALL ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION services.eligible_case_officers_v2(p_ticket_id uuid, p_person_ids uuid[], p_assignee_indexes bytea[], p_key_version integer, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION erasure_ticket_keys(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.erasure_ticket_keys(p_person_id uuid, p_request_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.erasure_ticket_keys(p_person_id uuid, p_request_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION franchise_ticket_counts(p_tenant_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
@@ -81736,6 +82741,12 @@ REVOKE ALL ON FUNCTION services.guard_ticket_delete() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION services.guard_ticket_delete_unverified() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_ticket_requester_erasure(); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.guard_ticket_requester_erasure() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_unverified_subject_access(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -82375,6 +83386,13 @@ REVOKE ALL ON FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_aft
 GRANT ALL ON FUNCTION services.retention_ticket_keys(p_after_tenant uuid, p_after_id uuid, p_limit integer) TO app_worker;
 
 --
+-- Name: FUNCTION retention_ticket_keys_v2(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.retention_ticket_keys_v2(p_after_tenant uuid, p_after_id uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION services.retention_ticket_keys_v2(p_after_tenant uuid, p_after_id uuid, p_limit integer) TO app_worker;
+
+--
 -- Name: FUNCTION route_waiting_sensitive_cases(p_limit integer); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -82443,6 +83461,37 @@ GRANT SELECT,INSERT ON TABLE services.ticket_key_destructions TO fn_services_hel
 REVOKE ALL ON FUNCTION services.ticket_key_due(p_ticket services.tickets, p_cutoff timestamp with time zone) FROM PUBLIC;
 
 --
+-- Name: TABLE accommodation_endings; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE sensitive.accommodation_endings TO fn_sis_accommodations;
+
+--
+-- Name: TABLE accommodation_key_destructions; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE sensitive.accommodation_key_destructions TO fn_sis_accommodations;
+
+--
+-- Name: TABLE accommodations; Type: ACL; Schema: sensitive; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE sensitive.accommodations TO fn_sis_accommodations;
+
+--
+-- Name: FUNCTION case_accommodation_applies(p_ticket_tenant_id uuid, p_ticket_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
+--
+
+REVOKE ALL ON FUNCTION sis.case_accommodation_applies(p_ticket_tenant_id uuid, p_ticket_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.case_accommodation_applies(p_ticket_tenant_id uuid, p_ticket_id uuid) TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION ticket_key_due_v2(p_ticket services.tickets, p_cutoff timestamp with time zone); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.ticket_key_due_v2(p_ticket services.tickets, p_cutoff timestamp with time zone) FROM PUBLIC;
+
+--
 -- Name: FUNCTION withdraw_my_ticket(p_ticket_id uuid, p_row_version integer, p_correlation_id uuid); Type: ACL; Schema: services; Owner: fn_services_helpdesk
 --
 
@@ -82455,12 +83504,6 @@ GRANT ALL ON FUNCTION services.withdraw_my_ticket(p_ticket_id uuid, p_row_versio
 
 REVOKE ALL ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.academic_history(p_student_id uuid, p_correlation_id uuid) TO app_api;
-
---
--- Name: TABLE accommodations; Type: ACL; Schema: sensitive; Owner: app_migrator
---
-
-GRANT SELECT,INSERT ON TABLE sensitive.accommodations TO fn_sis_accommodations;
 
 --
 -- Name: FUNCTION accommodation_for_change(p_accommodation_id uuid, p_student_id uuid, p_ticket_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_accommodations
@@ -88694,6 +89737,48 @@ GRANT SELECT ON TABLE finance.tax_rate_versions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE finance.tax_rate_versions TO app_refdata_sync;
 
 --
+-- Name: TABLE withdrawal_rest_notes; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.withdrawal_rest_notes TO app_api;
+
+--
+-- Name: COLUMN withdrawal_rest_notes.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.withdrawal_rest_notes TO app_api;
+
+--
+-- Name: COLUMN withdrawal_rest_notes.credit_note_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(credit_note_id) ON TABLE finance.withdrawal_rest_notes TO app_api;
+
+--
+-- Name: COLUMN withdrawal_rest_notes.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(invoice_id) ON TABLE finance.withdrawal_rest_notes TO app_api;
+
+--
+-- Name: COLUMN withdrawal_rest_notes.withdrawn_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(withdrawn_on) ON TABLE finance.withdrawal_rest_notes TO app_api;
+
+--
+-- Name: COLUMN withdrawal_rest_notes.term_starts_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(term_starts_on) ON TABLE finance.withdrawal_rest_notes TO app_api;
+
+--
+-- Name: COLUMN withdrawal_rest_notes.term_ends_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(term_ends_on) ON TABLE finance.withdrawal_rest_notes TO app_api;
+
+--
 -- Name: TABLE agreement_approvals; Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -91005,18 +92090,6 @@ GRANT SELECT ON TABLE ref.languages TO app_api;
 GRANT SELECT ON TABLE ref.languages TO app_api_hq;
 GRANT SELECT ON TABLE ref.languages TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE ref.languages TO app_refdata_sync;
-
---
--- Name: TABLE accommodation_endings; Type: ACL; Schema: sensitive; Owner: app_migrator
---
-
-GRANT SELECT,INSERT ON TABLE sensitive.accommodation_endings TO fn_sis_accommodations;
-
---
--- Name: TABLE accommodation_key_destructions; Type: ACL; Schema: sensitive; Owner: app_migrator
---
-
-GRANT SELECT,INSERT ON TABLE sensitive.accommodation_key_destructions TO fn_sis_accommodations;
 
 --
 -- Name: TABLE ticket_messages; Type: ACL; Schema: sensitive; Owner: app_migrator
