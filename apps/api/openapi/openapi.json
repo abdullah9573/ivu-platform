@@ -88057,7 +88057,7 @@
     "/v1/tenants/{tenantId}/invitations": {
       "post": {
         "operationId": "StaffMemberships.invite",
-        "summary": "Invite a person to the tenant (the one-time token is in the first answer only)",
+        "summary": "Invite a person to the tenant (the invitation is emailed with its one-time code)",
         "security": [
           {
             "bearerAuth": []
@@ -94429,7 +94429,7 @@
     "/v1/tenants/{tenantId}/memberships": {
       "get": {
         "operationId": "StaffMemberships.list",
-        "summary": "List the memberships of the tenant (keyset pages; no names or emails)",
+        "summary": "List the memberships of the tenant (keyset pages; names only for its own staff administrators, never emails)",
         "security": [
           {
             "bearerAuth": []
@@ -94566,6 +94566,12 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "displayName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -94578,7 +94584,8 @@
                           "status",
                           "validFrom",
                           "validTo",
-                          "endedReason"
+                          "endedReason",
+                          "displayName"
                         ],
                         "additionalProperties": false
                       }
@@ -94739,6 +94746,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -94751,7 +94764,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }
@@ -94922,6 +94936,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -94934,7 +94954,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }
@@ -113281,6 +113302,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -113293,7 +113320,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }
