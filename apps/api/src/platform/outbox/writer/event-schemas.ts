@@ -214,6 +214,15 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'core.tenant',
     fields: { tenant_id: 'uuid', change_id: 'uuid', outcome: 'code' },
   },
+  // A staff invitation was made (Milestone 2 task 3): the notification job
+  // emails it once, with a one-time code made at send time; it re-reads the
+  // invitation row, never the payload alone.
+  'core.invitation.created@1': {
+    eventType: 'core.invitation.created',
+    schemaVersion: 1,
+    aggregateType: 'core.invitation',
+    fields: { invitation_id: 'uuid' },
+  },
   // A security auditor is to be told about a requested removal of an HQ
   // privileged holder (Milestone 1 task 4): one event per alert row, written
   // by core.request_privileged_removal() (migration 20261221040000); the
