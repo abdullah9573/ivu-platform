@@ -448,7 +448,7 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
     expect(refused.json()).toMatchObject({ code: 'identity.setup_link_not_eligible' });
   });
 
-  it('invites with a one-time token, replays without it, and revokes (IDN-12, SRS §19)', async () => {
+  it('invites without answering a token, replays the same answer, and revokes (IDN-12, SRS §19)', async () => {
     const token = await staffToken(adminA);
     const key = `invite-${randomUUID()}`;
     const body = { kind: 'staff', title: 'Example Counsellor', email: fakeEmail('invitee') };
@@ -460,12 +460,13 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
     expect(created.headers['cache-control']).toBe('no-store');
     expect(created.headers['referrer-policy']).toBe('no-referrer');
     const invitation = created.json<{ id: string; token: string | null; status: string }>();
-    expect(invitation.token).toMatch(new RegExp(`^${franchiseA}\\.`));
+    // The token goes only into the invitation email (Milestone 2 task 3).
+    expect(invitation.token).toBeNull();
     expect(invitation.status).toBe('pending');
     expect(JSON.stringify(invitation)).not.toContain(body.email);
     expect(replay.statusCode).toBe(201);
     expect(replay.headers['idempotency-replayed']).toBe('true');
-    expect(replay.json()).toEqual({ ...invitation, token: null });
+    expect(replay.json()).toEqual(invitation);
 
     const revoked = await call(
       'POST',

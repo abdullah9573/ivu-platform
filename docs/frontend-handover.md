@@ -315,7 +315,7 @@ Every task also follows the other backend tasks listed in the `TODO(M1-NN)` mark
 - **Applicant identity upload** is removed until a sensitive upload purpose exists (`TODO(M1-24)` in `ApplyPage.tsx`).
 - **Currency exponent** is fixed in `src/lib/format.ts`; it should come from the API (`TODO(M1-44)`).
 - **Staff names** in the centre staff list wait for the task 3 follow-up (`TODO(M1-3)`).
-- **Invitations** show a code on screen until email notifications are wired (`TODO(M1-7)`).
+- **Invitations** are emailed to the invitee with their one-time code since Milestone 2 task 3; the API answers `token: null`, so the invitation dialog (`TODO(M1-7)` in `StaffPage.tsx`) should say the invitation was emailed instead of showing a code.
 - **HQ applicant documents** show kind and file id only until task 12 adds the `nosniff` download header (owner decision 2026-12-22).
 - **Many decisions are "taken under standing authority, flagged for owner review"** in `docs/00-decision-log.md` (search for "web"). The owner may still change them.
 

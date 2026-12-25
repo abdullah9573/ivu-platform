@@ -110,6 +110,8 @@ const REFUSALS: Readonly<Record<string, 403 | 404 | 409 | 422>> = {
   'core.tenant_out_of_scope': 404,
   'core.membership_not_found': 404,
   'core.invitation_not_pending': 409,
+  // The daily invitation limit (Milestone 2 task 3), as core.export_rate_limited.
+  'core.invitation_rate_limited': 409,
   'core.setup_link_not_eligible': 409,
   'core.grant_not_pending': 409,
   'core.grant_not_active': 409,
