@@ -1,6 +1,6 @@
-import { DetailPage } from '@/features/portals/DetailPage';
+import { FranchiseAgreementPage } from '@/features/hq/FranchiseAgreementPage';
 
 /** Route /hq/contracts/[id]. */
 export default function Page() {
-  return <DetailPage kind="contract" />;
+  return <FranchiseAgreementPage />;
 }

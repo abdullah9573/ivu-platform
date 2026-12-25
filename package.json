@@ -28,6 +28,7 @@
     "dev:openfga-bootstrap": "bash scripts/dev-stack.sh openfga-bootstrap",
     "lint:scripts": "eslint scripts",
     "test:scripts": "node --test \"scripts/ci/*.test.js\"",
+    "check:todo-ids": "node scripts/ci/stale-todo-markers.js",
     "verify:supply-chain": "node scripts/ci/verify-supply-chain.js",
     "lint:sql": "bash scripts/ci/squawk-migrations.sh"
   },

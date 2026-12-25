@@ -7,7 +7,7 @@ import { GatewayConfigError, loadGatewayConfig } from './config.js';
 describe('gateway settings', () => {
   it('reads a development environment with its defaults', () => {
     const config = loadGatewayConfig(gatewayEnv());
-    expect(config.PORT).toBe(3200);
+    expect(config.PORT).toBe(3300);
     expect(config.AI_GATEWAY_AUDIENCE).toBe('ivu-ai-gateway');
     expect(config.AI_GATEWAY_CALLER_CLIENT_IDS).toEqual(['ivu-ai-gateway-caller']);
     expect(config.AI_PROVIDER_MAX_ATTEMPTS).toBe(2);

@@ -596,7 +596,10 @@
       "frontchannelLogout": false,
       "fullScopeAllowed": false,
       "consentRequired": false,
-      "redirectUris": ["${IVU_WEB_BASE_URL}/staff/auth/callback"],
+      "redirectUris": [
+        "${IVU_WEB_BASE_URL}/staff/auth/callback",
+        "${IVU_CMS_BASE_URL}/admin-auth/callback"
+      ],
       "webOrigins": ["${IVU_WEB_BASE_URL}"],
       "attributes": {
         "pkce.code.challenge.method": "S256",

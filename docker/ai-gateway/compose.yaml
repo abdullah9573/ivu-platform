@@ -29,7 +29,7 @@ services:
       AI_PAYLOAD_BUCKET: ivu-local-ai-payloads
       AI_MODEL_PROVIDER: fake
     ports:
-      - '127.0.0.1:${AI_GATEWAY_PORT:-3200}:3200'
+      - '127.0.0.1:${AI_GATEWAY_PORT:-3300}:3300'
     depends_on:
       postgres:
         condition: service_healthy

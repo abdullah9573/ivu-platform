@@ -31,7 +31,7 @@ const clientId = z.string().regex(/^[a-z][a-z0-9-]{1,63}$/);
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']),
   HOST: host.default('127.0.0.1'),
-  PORT: port.default(3200),
+  PORT: port.default(3300),
   LOG_LEVEL: z.enum(['error', 'warn', 'log', 'debug', 'verbose']).default('log'),
 
   // Sign-in of the calling services (Keycloak service tokens, SEC-01).

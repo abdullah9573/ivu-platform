@@ -30,8 +30,8 @@ COPY --from=build --chown=node:node /out/package.json ./package.json
 COPY --from=build --chown=node:node /out/node_modules ./node_modules
 COPY --from=build --chown=node:node /out/dist ./dist
 USER node
-ENV HOST=0.0.0.0 PORT=3200
-EXPOSE 3200
+ENV HOST=0.0.0.0 PORT=3300
+EXPOSE 3300
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:3200/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3300/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 CMD ["node", "dist/main.js"]

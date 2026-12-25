@@ -22,6 +22,9 @@ services:
       # Read by the ${...} placeholders in realm-ivu.json: the exact redirect URIs
       # of the "ivu-applicant" and "ivu-staff" clients (no wildcards).
       IVU_WEB_BASE_URL: ${IVU_WEB_BASE_URL:?set IVU_WEB_BASE_URL in .env}
+      # The website CMS's sign-in callback on the staff client (Milestone 1
+      # task 33): the CMS admin host, its own port locally.
+      IVU_CMS_BASE_URL: ${IVU_CMS_BASE_URL:?set IVU_CMS_BASE_URL in .env}
       # Read by the back-channel logout URL of the web clients in realm-ivu.json:
       # the API as this container reaches it (task 14, IDN-4).
       IVU_API_BASE_URL: ${IVU_API_BASE_URL:?set IVU_API_BASE_URL in .env}
