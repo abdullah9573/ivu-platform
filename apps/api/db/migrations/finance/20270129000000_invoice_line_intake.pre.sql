@@ -12,8 +12,6 @@
 -- column. Lines written before this migration keep NULL; readers fall back
 -- to the fee item for them. Invoice lines are append-only, so the column
 -- never changes.
---
--- migration-safety: allow AUDIT_SCHEMA -- reason: nothing names the audit schema; the text gate reads the BEFORE INSERT trigger clause as unqualified DML
 
 ALTER TABLE finance.invoice_lines ADD COLUMN intake_id uuid;
 COMMENT ON COLUMN finance.invoice_lines.intake_id IS 'class=internal';
