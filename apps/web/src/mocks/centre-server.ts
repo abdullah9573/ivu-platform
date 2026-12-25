@@ -4,10 +4,12 @@
  * tenant only from the session, answers 404 for another tenant's record, checks every code and
  * decides the next status, so screens never decide them. Never part of a production build.
  */
-import type { SafeguardingReportReceipt, StaffCheck } from '@ivu/contracts';
+import type { StaffCheck } from '@ivu/contracts';
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 import * as data from './centre-data';
+import { currentMembershipOf, invitationOf } from './franchise-server';
+import { ownSafeguardingReceipt } from './hq-services-server';
 
 const delay = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
@@ -50,10 +52,20 @@ const once = async <T>(viewer: Viewer, key: string, work: () => T): Promise<T> =
   return structuredClone(result);
 };
 
-const strip = ({ tenantId: _t, ...rest }: data.StoredTransfer) => {
-  void _t;
+/** The contract shape: the tenant and the actors stay on the server. */
+const strip = ({
+  tenantId: _t,
+  requestedBy: _r,
+  acceptedBy: _a,
+  senderCommentedBy: _c,
+  ...rest
+}: data.StoredTransfer) => {
+  void [_t, _r, _a, _c];
   return rest;
 };
+
+const refusedActor = () =>
+  new ApiError(403, 'Someone else must do this: you already took part in this transfer.');
 
 const findTransfer = (tenantId: string, id: string) => {
   const found = transfers.find((t) => t.id === id && t.tenantId === tenantId);
@@ -61,10 +73,15 @@ const findTransfer = (tenantId: string, id: string) => {
   return found;
 };
 
-/** The incoming transfer still waiting for this franchise, or a refusal. */
-const openIncoming = (tenantId: string, id: string) => {
+/**
+ * The incoming transfer still waiting for this franchise, or a refusal. As sis.answer_transfer:
+ * never answered by the person who asked for it or who commented on it, nor by the student.
+ */
+const openIncoming = (viewer: Viewer, tenantId: string, id: string) => {
   const found = findTransfer(tenantId, id);
   if (found.direction !== 'incoming' || found.status !== 'requested') throw conflict();
+  const actors = [found.requestedBy, found.senderCommentedBy, found.studentId];
+  if (actors.includes(viewer.personId)) throw refusedActor();
   return found;
 };
 
@@ -113,13 +130,17 @@ export const centreMockApi: CentreCalls = {
   },
   acceptTransfer: (viewer, id, key) =>
     once(viewer, key, () => {
-      const found = openIncoming(allow(viewer, TRANSFERS), id);
-      Object.assign(found, { status: 'accepted', rowVersion: found.rowVersion + 1 });
+      const found = openIncoming(viewer, allow(viewer, TRANSFERS), id);
+      Object.assign(found, {
+        status: 'accepted',
+        acceptedBy: viewer.personId,
+        rowVersion: found.rowVersion + 1,
+      });
       return strip(found);
     }),
   declineTransfer: (viewer, id, body, key) =>
     once(viewer, key, () => {
-      const found = openIncoming(allow(viewer, TRANSFERS), id);
+      const found = openIncoming(viewer, allow(viewer, TRANSFERS), id);
       if (!body.reasonCode) throw invalid('Choose a reason.');
       Object.assign(found, { status: 'declined', rowVersion: found.rowVersion + 1 });
       return strip(found);
@@ -127,11 +148,16 @@ export const centreMockApi: CentreCalls = {
   commentOnTransfer: (viewer, id, body, key) =>
     once(viewer, key, () => {
       const found = findTransfer(allow(viewer, TRANSFERS), id);
-      if (found.direction !== 'outgoing' || found.status !== 'requested') throw conflict();
+      // As sis.comment_on_transfer: requested or accepted, once, before the deadline, never by
+      // the person who asked for it or who accepted it.
+      const open = found.status === 'requested' || found.status === 'accepted';
+      if (found.direction !== 'outgoing' || !open) throw conflict();
       if (found.senderCommentCode !== null) throw conflict();
-      if (Date.parse(found.commentDeadline) < Date.now()) throw conflict();
+      if (Date.now() >= Date.parse(found.commentDeadline)) throw conflict();
+      if ([found.requestedBy, found.acceptedBy].includes(viewer.personId)) throw refusedActor();
       Object.assign(found, {
         senderCommentCode: body.commentCode,
+        senderCommentedBy: viewer.personId,
         rowVersion: found.rowVersion + 1,
       });
       return strip(found);
@@ -145,6 +171,11 @@ export const centreMockApi: CentreCalls = {
       const tenantId = allow(viewer, MEMBERS);
       const problem = checkProblem(body);
       if (problem) throw invalid(problem);
+      // As the API: a current membership of the tenant, never the caller's own (four eyes).
+      const member = currentMembershipOf(tenantId, body.membershipId);
+      if (!member) throw invalid('Choose a current member of your staff.');
+      if (member.personId === viewer.personId)
+        throw new ApiError(403, 'Another administrator records your own checks.');
       const recorded: data.StoredStaffCheck = {
         id: crypto.randomUUID(),
         tenantId,
@@ -170,30 +201,17 @@ export const centreMockApi: CentreCalls = {
     }),
   revokeInvitation: (viewer, invitationId, key) =>
     once(viewer, key, () => {
-      const tenantId = allow(viewer, MEMBERS);
-      if (revoked.has(invitationId)) throw conflict();
+      const invitation = invitationOf(allow(viewer, MEMBERS), invitationId);
+      if (!invitation) throw notFound();
+      if (invitation.status !== 'pending' || revoked.has(invitationId)) throw conflict();
       revoked.add(invitationId);
-      const now = new Date().toISOString();
-      return {
-        id: invitationId,
-        tenantId,
-        kind: 'staff' as const,
-        title: null,
-        status: 'revoked' as const,
-        expiresAt: now,
-        createdAt: now,
-      };
+      invitation.status = 'revoked';
+      return structuredClone(invitation);
     }),
   safeguardingReport: async (viewer, reportId) => {
     await delay(null);
-    const tenantId = allow(viewer, REPORTS);
-    const receipt: SafeguardingReportReceipt = {
-      id: reportId,
-      tenantId,
-      priority: 'standard',
-      status: 'open',
-      createdAt: new Date().toISOString(),
-    };
+    const receipt = ownSafeguardingReceipt(viewer.personId, allow(viewer, REPORTS), reportId);
+    if (!receipt) throw notFound();
     return receipt;
   },
 };

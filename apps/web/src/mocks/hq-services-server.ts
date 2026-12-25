@@ -32,6 +32,17 @@ let store = structuredClone({
 });
 let replies = new Map<string, unknown>();
 let once = createOnce(replies);
+/** Who sent each safeguarding report: the receipt route answers only its reporter. */
+let reporters = new Map<string, string>();
+
+/** The reporter's own receipt, or undefined (screen plan SAF-01: status only, no list). */
+export const ownSafeguardingReceipt = (personId: string, tenantId: string, id: string) => {
+  if (reporters.get(id) !== personId) return undefined;
+  const found = store.safeguardingCases.find((c) => c.id === id && c.tenantId === tenantId);
+  if (!found) return undefined;
+  const { id: caseId, priority, status, createdAt } = found;
+  return { id: caseId, tenantId, priority, status, createdAt };
+};
 
 /** Resets all HQ services mock stores between tests. */
 export const resetHqServicesStore = () => {
@@ -48,6 +59,7 @@ export const resetHqServicesStore = () => {
   });
   replies = new Map();
   once = createOnce(replies);
+  reporters = new Map();
 };
 
 /** Mock handlers matching tasks 45, 46, 56, 57 and 58 contracts. */
@@ -283,6 +295,7 @@ export const hqServicesMockApi: Pick<
   createSafeguardingReport: (viewer, tenantId, body, key) =>
     once(key, () => {
       allow(viewer, 'safeguarding.report.create');
+      if (!tenantId) throw new ApiError(404, 'We could not find this.');
       const id = `00000000-0000-4000-8000-${String(600 + store.safeguardingCases.length + 1).padStart(12, '0')}`;
       const receipt = {
         id,
@@ -292,6 +305,7 @@ export const hqServicesMockApi: Pick<
         createdAt: now(),
       };
       store.safeguardingCases.unshift({ ...receipt, rowVersion: 1, overLimit: false });
+      reporters.set(id, viewer.personId);
       return receipt;
     }),
   creditTransferQueue: async (viewer) => {

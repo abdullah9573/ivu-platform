@@ -6,13 +6,14 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { AuthProvider } from '@/features/auth/AuthContext';
 import { canOpen } from '@/features/auth/portals';
+import { api } from '@/lib/api';
 import { resetMockStore } from '@/mocks/server';
 import { violations } from '@/test-utils/axe';
 import { signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
 import { SafeguardingReportPage } from './SafeguardingReportPage';
 import { StaffPage } from './StaffPage';
-import { TransfersPage } from './TransfersPage';
+import { actionsOf, TransfersPage } from './TransfersPage';
 
 // Centre portal operations on real routes (screen plan FE-5a): transfers (CEN-06), staff checks
 // (CEN-09) and the safeguarding report (SAF-01), against the preview server, which answers the
@@ -69,6 +70,38 @@ describe('student transfers (CEN-06, OPS-06)', () => {
     ).toBeInTheDocument();
   });
 
+  it('never lets the person who asked for a transfer answer it (separation of duties)', async () => {
+    const who = {
+      personId: 'p-franchise',
+      displayName: 'x',
+      permissions: FRANCHISE_ADMIN,
+      tenantId: 't-franchise',
+    };
+    const list = await api.tenantTransfers(who);
+    const own = list.items.find((t) => t.requestedAt === '2026-12-21T10:00:00Z');
+    await expect(api.acceptTransfer(who, own!.id, 'k-own')).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('still offers the comment on an outgoing transfer after it is accepted', () => {
+    const base = {
+      id: 'x',
+      direction: 'outgoing' as const,
+      studentId: 's',
+      programEnrollmentId: 'p',
+      programVersionId: 'v',
+      requestedAt: '2026-12-20T09:00:00Z',
+      commentDeadline: '2999-01-01T00:00:00Z',
+      senderCommentCode: null,
+      effectiveAt: null,
+      rowVersion: 2,
+    };
+    expect(actionsOf({ ...base, status: 'accepted' })).toEqual(['comment']);
+    expect(actionsOf({ ...base, status: 'accepted', senderCommentCode: 'no_objection' })).toEqual(
+      [],
+    );
+    expect(actionsOf({ ...base, direction: 'incoming', status: 'accepted' })).toEqual([]);
+  });
+
   it('needs a reason to decline', async () => {
     show('/franchise/transfers', <TransfersPage />, FRANCHISE_ADMIN);
     const incoming = (await screen.findAllByText('Coming to you'))[0]?.closest('tr') as HTMLElement;
@@ -83,6 +116,12 @@ describe('student transfers (CEN-06, OPS-06)', () => {
 });
 
 describe('staff checks (CEN-09, OPS-05)', () => {
+  it("never offers a check of one's own membership (four eyes)", async () => {
+    show('/franchise/staff', <StaffPage />, FRANCHISE_ADMIN);
+    const own = (await screen.findByText('Franchise owner')).closest('tr') as HTMLElement;
+    expect(within(own).queryByRole('button', { name: 'Record a check' })).toBeNull();
+  });
+
   it('shows the recorded check and records a background check', async () => {
     show('/franchise/staff', <StaffPage />, FRANCHISE_ADMIN);
     const row = (await screen.findByText('Example Counsellor')).closest('tr') as HTMLElement;

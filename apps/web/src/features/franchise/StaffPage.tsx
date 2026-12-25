@@ -123,6 +123,73 @@ function EndDialog({
   );
 }
 
+/** The staff table columns, with the actions on each row the caller may take. */
+function staffColumns(
+  checks: StaffCheck[] | undefined,
+  viewerId: string,
+  onAction: (member: StaffMember, action: 'check' | 'end') => void,
+): DataTableColumn<StaffMember & Record<string, unknown>>[] {
+  return [
+    {
+      key: 'displayName',
+      label: 'Name',
+      render: (m) => <strong>{m.displayName ?? 'Name not available'}</strong>,
+    },
+    {
+      key: 'title',
+      label: 'Role',
+      render: (m) =>
+        m.status === 'ended'
+          ? `Former ${(m.title ?? KIND[m.kind]).toLowerCase()}`
+          : (m.title ?? KIND[m.kind]),
+    },
+    {
+      key: 'training',
+      label: 'Training',
+      render: (m) =>
+        m.status === 'ended' ? '' : checkText(checks, m.id, ['training', 'certification']),
+    },
+    {
+      key: 'checks',
+      label: 'Checks',
+      render: (m) => (m.status === 'ended' ? '' : checkText(checks, m.id, ['background_check'])),
+    },
+    {
+      key: 'validTo',
+      label: 'Access ends',
+      // Status is a word (Design principle 5): active, suspended or ended, never colour alone.
+      render: (m) =>
+        m.status === 'ended' ? (
+          <StatusChip tone="neutral">
+            {`Left ${m.validTo ? formatDate(m.validTo) : ''} · access removed`}
+          </StatusChip>
+        ) : (
+          <>
+            <StatusChip tone={m.status === 'active' ? 'success' : 'warning'}>
+              {m.status === 'active' ? 'Active' : 'Suspended'}
+            </StatusChip>{' '}
+            {m.validTo ? `until ${formatDate(m.validTo)}` : 'no end date'}
+          </>
+        ),
+    },
+    {
+      key: '_actions',
+      label: 'Action',
+      // The API refuses to end the caller's own access or record their own checks (four eyes),
+      // so neither button is offered on the caller's own row.
+      render: (m) =>
+        m.status === 'ended' || m.personId === viewerId ? (
+          '—'
+        ) : (
+          <div className="row">
+            <Button onClick={() => onAction(m, 'check')}>Record a check</Button>
+            <Button onClick={() => onAction(m, 'end')}>Remove access</Button>
+          </div>
+        ),
+    },
+  ];
+}
+
 /**
  * Staff of the centre (SRS OPS-05; task 3 contract), laid out as screen design 07 page 11: add a
  * person by invitation, see each person with their name and remove a person's access. Names are
@@ -146,85 +213,11 @@ export function StaffPage({ laterPhase = showLaterPhaseData() }: { laterPhase?: 
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
   const active = items.filter((m) => m.status !== 'ended').length;
 
-  const columns: DataTableColumn<StaffMember & Record<string, unknown>>[] = [
-    // TODO(M1-3): the display name comes from the task 3 staff list once its contract has it
-    // (follow-up in docs/milestones/m1-pilot.md); the mock already returns it.
-    {
-      key: 'displayName',
-      label: 'Name',
-      render: (m) => <strong>{m.displayName ?? 'Name not available'}</strong>,
-    },
-    {
-      key: 'title',
-      label: 'Role',
-      render: (m) =>
-        m.status === 'ended'
-          ? `Former ${(m.title ?? KIND[m.kind]).toLowerCase()}`
-          : (m.title ?? KIND[m.kind]),
-    },
-    {
-      key: 'training',
-      label: 'Training',
-      render: (m) =>
-        m.status === 'ended'
-          ? ''
-          : checkText(checks.data?.items, m.id, ['training', 'certification']),
-    },
-    {
-      key: 'checks',
-      label: 'Checks',
-      render: (m) =>
-        m.status === 'ended' ? '' : checkText(checks.data?.items, m.id, ['background_check']),
-    },
-    {
-      key: 'validTo',
-      label: 'Access ends',
-      // Status is a word (Design principle 5): active, suspended or ended, never colour alone.
-      render: (m) =>
-        m.status === 'ended' ? (
-          <StatusChip tone="neutral">
-            {`Left ${m.validTo ? formatDate(m.validTo) : ''} · access removed`}
-          </StatusChip>
-        ) : (
-          <>
-            <StatusChip tone={m.status === 'active' ? 'success' : 'warning'}>
-              {m.status === 'active' ? 'Active' : 'Suspended'}
-            </StatusChip>{' '}
-            {m.validTo ? `until ${formatDate(m.validTo)}` : 'no end date'}
-          </>
-        ),
-    },
-    {
-      key: '_actions',
-      label: 'Action',
-      // The API refuses to end the caller's own access; the button is hidden for it too.
-      render: (m) =>
-        m.status === 'ended' ? (
-          '—'
-        ) : (
-          <div className="row">
-            <Button
-              onClick={() => {
-                setDone('');
-                setChecking(m);
-              }}
-            >
-              Record a check
-            </Button>
-            {m.personId !== viewer.personId ? (
-              <Button
-                onClick={() => {
-                  setDone('');
-                  setEnding(m);
-                }}
-              >
-                Remove access
-              </Button>
-            ) : null}
-          </div>
-        ),
-    },
-  ];
+  const columns = staffColumns(checks.data?.items, viewer.personId, (member, action) => {
+    setDone('');
+    if (action === 'check') setChecking(member);
+    else setEnding(member);
+  });
 
   return (
     <>

@@ -931,7 +931,7 @@ export const liveApi = {
     http<fr.StaffMemberPage>(
       `/tenants/${tenantOf(viewer)}/memberships${cursor ? `?cursor=${seg(cursor)}` : ''}`,
     ),
-  /** Invites a person (task 3 contract). The answer holds the one-time token once. */
+  /** Invites a person (task 3 contract); the invitation is emailed, never answered with its code. */
   inviteStaff: (viewer: Viewer, body: CreateInvitationRequest, key: string) =>
     post<CreatedInvitation>(`/tenants/${tenantOf(viewer)}/invitations`, key, body),
   /** Ends a membership with a reason code (task 3 contract, OPS-05). */

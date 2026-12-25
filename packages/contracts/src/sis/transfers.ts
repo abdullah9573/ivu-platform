@@ -144,3 +144,7 @@ export type StudentTransferList = z.infer<typeof StudentTransferListSchema>;
 export type TenantTransfer = z.infer<typeof TenantTransferSchema>;
 /** A franchise's transfers. */
 export type TenantTransferList = z.infer<typeof TenantTransferListSchema>;
+/** Body of the decline of an incoming transfer. */
+export type DeclineTransferRequest = z.infer<typeof DeclineTransferRequestSchema>;
+/** Body of the sending franchise's comment. */
+export type CommentOnTransferRequest = z.infer<typeof CommentOnTransferRequestSchema>;

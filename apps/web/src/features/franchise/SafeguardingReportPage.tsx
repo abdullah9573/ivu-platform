@@ -4,7 +4,7 @@ import type { SafeguardingReportReceipt } from '@ivu/contracts';
 import { useState } from 'react';
 import { Banner, Button, RadioGroup, TextArea } from '@/design-system';
 import { useViewer } from '@/features/auth/useViewer';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { formatDate } from '@/lib/format';
 import { errorText, Failed, PageHead, useWriteKey } from './ui';
 
@@ -86,7 +86,9 @@ function ReportForm({ onSent }: { onSent: (receipt: SafeguardingReportReceipt) =
     setFailed('');
     setBusy(true);
     try {
-      const tenantId = viewer.tenantId ?? '';
+      // The tenant only from the session (TEN-01); without one there is nowhere to report.
+      const tenantId = viewer.tenantId;
+      if (!tenantId) throw new ApiError(404, 'Choose your centre first, then report.');
       onSent(
         await api.createSafeguardingReport(viewer, tenantId, { priority, description: text }, key),
       );

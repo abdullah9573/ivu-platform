@@ -10,6 +10,10 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')
 /** A stored transfer: what the API returns, plus the franchise it belongs to. */
 export interface StoredTransfer extends TenantTransfer {
   tenantId: string;
+  /** Server-only: who asked, who answered and who commented (separation of duties). */
+  requestedBy: string;
+  acceptedBy: string | null;
+  senderCommentedBy: string | null;
 }
 
 const transfer = (n: number, over: Partial<StoredTransfer>): StoredTransfer => ({
@@ -25,13 +29,17 @@ const transfer = (n: number, over: Partial<StoredTransfer>): StoredTransfer => (
   senderCommentCode: null,
   effectiveAt: null,
   rowVersion: 1,
+  requestedBy: 'p-staff',
+  acceptedBy: null,
+  senderCommentedBy: null,
   ...over,
 });
 
 /** Transfers of the preview franchise: two incoming, one outgoing, one decided. */
 export const transfers: StoredTransfer[] = [
   transfer(1, {}),
-  transfer(2, { requestedAt: '2026-12-21T10:00:00Z' }),
+  // The preview franchise owner asked for this one, so they may not answer it.
+  transfer(2, { requestedAt: '2026-12-21T10:00:00Z', requestedBy: 'p-franchise' }),
   transfer(3, { direction: 'outgoing' }),
   transfer(4, {
     status: 'completed',

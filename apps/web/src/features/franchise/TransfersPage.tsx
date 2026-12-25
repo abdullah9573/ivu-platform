@@ -46,7 +46,8 @@ const COMMENTS: { value: TransferCommentCode; label: string }[] = [
   { value: 'other_matter', label: 'Another matter (headquarters will ask)' },
 ];
 
-type Step = { transfer: TenantTransfer; action: 'accept' | 'decline' | 'comment' };
+/** One action on one transfer. */
+export type Step = { transfer: TenantTransfer; action: 'accept' | 'decline' | 'comment' };
 
 /** The words of one dialog. */
 const STEP_TEXT: Record<
@@ -155,10 +156,11 @@ function StepDialog({
 }
 
 /** The actions this franchise may take on a transfer; the API decides again. */
-function actionsOf(t: TenantTransfer): Step['action'][] {
-  if (t.status !== 'requested') return [];
-  if (t.direction === 'incoming') return ['accept', 'decline'];
-  const open = t.senderCommentCode === null && Date.parse(t.commentDeadline) > Date.now();
+export function actionsOf(t: TenantTransfer): Step['action'][] {
+  if (t.direction === 'incoming') return t.status === 'requested' ? ['accept', 'decline'] : [];
+  // The sending franchise may comment once, while requested or accepted, before the deadline.
+  const live = t.status === 'requested' || t.status === 'accepted';
+  const open = live && t.senderCommentCode === null && Date.now() < Date.parse(t.commentDeadline);
   return open ? ['comment'] : [];
 }
 
@@ -186,8 +188,9 @@ function transferColumns(
     { key: 'requestedAt', label: 'Requested', render: (t) => formatDate(t.requestedAt) },
     {
       key: 'commentDeadline',
-      label: 'Answer by',
-      render: (t) => formatDate(t.commentDeadline),
+      // The comment window is the sending franchise's; the receiving one has no deadline.
+      label: 'Comment by',
+      render: (t) => (t.direction === 'outgoing' ? formatDate(t.commentDeadline) : '—'),
     },
     {
       key: 'status',

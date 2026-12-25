@@ -5,14 +5,14 @@
  * caller's membership (TEN-01). Request and response types come from `@ivu/contracts` only.
  */
 import type {
+  CommentOnTransferRequest,
+  DeclineTransferRequest,
   Invitation,
   RecordStaffCheckRequest,
   SafeguardingReportReceipt,
   StaffCheckList,
   TenantTransfer,
   TenantTransferList,
-  TransferCommentCode,
-  TransferDeclineReason,
 } from '@ivu/contracts';
 import type { Viewer } from './api';
 import type { PilotHttpHelpers } from './api-pilot';
@@ -24,10 +24,6 @@ export interface CentreHelpers extends Pick<PilotHttpHelpers, 'http' | 'post' | 
 }
 
 type V = Viewer;
-/** Body of the decline route (DeclineTransferRequestSchema). */
-type DeclineTransferRequest = { reasonCode: TransferDeclineReason };
-/** Body of the comment route (CommentOnTransferRequestSchema). */
-type CommentOnTransferRequest = { commentCode: TransferCommentCode };
 
 /** Creates the FE-5 centre portal calls. */
 export function createCentreApi({ http, post, recordId, tenantOf }: CentreHelpers) {

@@ -24,10 +24,13 @@ export const CHECK_OUTCOME: Record<StaffCheck['outcome'], string> = {
   not_applicable: 'Not allowed here by law',
 };
 
-/** Why a background check is not applicable: codes, never free text (AUD-5). */
+/**
+ * Why a background check is not applicable: a code, never free text (AUD-5). The contract allows
+ * not applicable only where the law forbids the check, so there is one reason (decision log
+ * 2026-12-25, FE-5a).
+ */
 const NOT_APPLICABLE_REASONS = [
   { value: 'prohibited_by_local_law', label: 'Local law does not allow this check' },
-  { value: 'not_available_locally', label: 'No lawful provider in this country' },
 ];
 
 /** The first problem with the form, in words, or null (the API checks the same rules). */
