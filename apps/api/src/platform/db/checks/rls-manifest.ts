@@ -3487,6 +3487,22 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     },
   },
   {
+    // A withdrawal's unpaid-rest note and its facts (Milestone 2 task 6
+    // follow-up), append-only; the entitlement is set by its guard.
+    table: 'finance.withdrawal_rest_notes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: FINANCE_DOCUMENT_READERS,
+    columnGrants: apiInserts([
+      'tenant_id',
+      'credit_note_id',
+      'invoice_id',
+      'withdrawn_on',
+      'term_starts_on',
+      'term_ends_on',
+    ]),
+  },
+  {
     table: 'finance.credit_note_lines',
     kind: 'T',
     scopeColumns: ['tenant_id'],
@@ -5341,10 +5357,19 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_invoice_award_text()': [],
   'finance.match_checkout_award()': [],
   'finance.payer_invoice_award(uuid)': ['app_api'],
+  // Pilot report follow-ups (Milestone 2 task 8): a trigger function.
+  'finance.copy_invoice_line_intake()': [],
   // Refund follow-ups (Milestone 2 task 6): the unpaid-rest credit lines for
   // app_api, the credit note link guard and the notice trigger (trigger
   // functions), the worker's notice definers.
   'finance.withdrawal_credit_lines(uuid, uuid)': ['app_api'],
+  // The unpaid rest of a withdrawal with nothing to refund (task 6 follow-up).
+  'finance.tuition_credit_lines(uuid, uuid, bigint)': ['app_api'],
+  'finance.withdrawal_rest_lines(uuid, uuid, date, date, date)': ['app_api'],
+  'finance.withdrawal_entitlement_minor(uuid, uuid, date, date, date)': ['app_api'],
+  'finance.guard_withdrawal_rest_note()': [],
+  'finance.guard_withdrawal_rest_issue()': [],
+  'finance.guard_refund_rest_note()': [],
   'finance.guard_refund_credit_note()': [],
   'finance.queue_refund_notice()': [],
   'finance.pending_refund_notices(integer)': ['app_worker'],

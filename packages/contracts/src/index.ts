@@ -961,6 +961,8 @@ export {
   type RefundParams,
   type RefundTenantParams,
   type RequestRefundRequest,
+  RequestWithdrawalCreditNoteRequestSchema,
+  type RequestWithdrawalCreditNoteRequest,
   type DecideRefundRequest,
   type Refund,
   type ListRefundsQuery,

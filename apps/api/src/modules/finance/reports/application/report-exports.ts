@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { RequestReportExportRequest } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import { withTransactionContext, type Database } from '../../../../platform/index.js';
 import { readDataExport, requestDataExport } from '../../../identity/index.js';
+import { readTenantProfile } from '../../../tenancy/index.js';
 import {
   auditFinanceWrite,
   financeContext,
@@ -12,6 +13,7 @@ import {
   resourceIdOf,
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
+import { UnknownTimeZoneError, civilDateIn } from '../domain/ageing.js';
 import { toCsv } from '../domain/report-csv.js';
 import { checkPeriod } from './report-common.js';
 import { computeReport } from './reports.js';
@@ -103,6 +105,25 @@ async function requestCoreExport(
 }
 
 /**
+ * Today's civil date in the book's time zone at `now`; 404 for a book out
+ * of scope, 409 for a zone the runtime does not know (fail closed).
+ */
+async function bookToday(db: Database, request: FinanceWriteRequest, now: Date): Promise<string> {
+  const profile = await withTransactionContext(db, financeContext(request.caller), (tx) =>
+    readTenantProfile(tx, request.tenantId),
+  );
+  if (profile === null) throw new NotFoundException();
+  try {
+    return civilDateIn(now, profile.timezone);
+  } catch (error) {
+    if (error instanceof UnknownTimeZoneError) {
+      throw new ConflictException({ code: 'finance.book_timezone_invalid' });
+    }
+    throw error;
+  }
+}
+
+/**
  * Requests an export of one report of the book: the report's size is
  * stated to core.data_exports, which a second person must approve. A retry
  * of the same request replays it without a second core request.
@@ -111,11 +132,14 @@ export async function requestReportExport(
   db: Database,
   request: FinanceWriteRequest,
   body: RequestReportExportRequest,
+  now: () => Date = () => new Date(),
 ): Promise<ReportExportOutcome> {
   checkPeriod(body);
   // Only ended days are exported: a figure of today or later could still
-  // change after the approval (task 66 commit review).
-  if (body.periodTo >= new Date().toISOString().slice(0, 10)) {
+  // change after the approval (task 66 commit review). "Today" is the book's
+  // own civil date (D7; Milestone 2 task 8), read from core in a
+  // transaction of its own (D9).
+  if (body.periodTo >= (await bookToday(db, request, now()))) {
     throw new UnprocessableEntityException({ code: 'finance.report_period_not_ended' });
   }
   const requested = (await storedRequest(db, request))
