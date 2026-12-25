@@ -23,10 +23,11 @@ import {
   type RetentionRuleFacts,
 } from '../domain/request-rules.js';
 import { leadKeysPending, shredConvertedLeads } from '../../../admissions/index.js';
+import { destroyTicketKeysForErasure } from '../../../services/index.js';
 import { destroyAccommodationKeys } from '../../../sis/index.js';
 import { requestRow } from '../infrastructure/request-store.js';
 import { openInvitationCandidates } from './invitation-candidates.js';
-import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js';
+import { readAfter, stepRequest, type PrivacyWrite, type RequestOutcome } from './requests.js';
 
 // Erasure (Milestone 1 task 46; SRS SEC-08 "deletion request with lawful
 // retention exception"; database design D14 crypto-shredding).
@@ -41,7 +42,9 @@ import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js
 //    (core.erase_person_identity(), allowed only by privacy for this
 //    approved request without a hold), the blind indexes and keys of leads
 //    converted from the person (admissions, task 24), then the own keys of
-//    the person's accommodations (sis, task 67c) and the person's data key are
+//    the person's accommodations (sis, task 67c), the own keys of the
+//    person's helpdesk tickets (services, task 67c follow-ups) and the
+//    person's data key are
 //    destroyed in the key store while the privacy holds lock is held, and
 //    each task is marked done with who and when. The identity-provider
 //    account is a manual step an officer confirms. The request completes
@@ -442,6 +445,14 @@ export async function executeErasure(
         personId: state.subject,
         requestId,
       });
+      // Then the keys of the person's own helpdesk tickets (services, task
+      // 67c follow-ups; never safeguarding cases): after the accommodations,
+      // so an accessibility case's accommodation no longer keeps it. An open
+      // ticket or a hold keeps the key step pending.
+      await destroyTicketKeysForErasure(db, keyStore, context, {
+        personId: state.subject,
+        requestId,
+      });
       // The key goes last, under the privacy holds lock (advisory key 24) so
       // a hold placed meanwhile either stops it or waits; the task guard
       // checks the hold again in the same transaction.
@@ -522,4 +533,26 @@ export async function confirmErasureTask(
     },
   );
   return readAfter(db, caller, outcome);
+}
+
+/**
+ * Closes an approved erasure that a later legal hold stopped, as refused
+ * with the basis `legal_hold` (task 67c follow-ups; SEC-08). The guard
+ * allows it only while a hold of the person that another officer placed is
+ * active; steps already done stay done, pending ones stay pending.
+ */
+export async function closeHeldErasure(
+  db: Database,
+  request: PrivacyWrite & { readonly requestId: string },
+): Promise<RequestOutcome> {
+  return stepRequest(db, request, {
+    action: 'privacy.dsr_request.rejected',
+    reasonCode: 'legal_hold',
+    expect: (row) => {
+      if (row.kind !== 'erase' || row.status !== 'approved') {
+        throw new ConflictException({ code: 'privacy.request_status_invalid' });
+      }
+    },
+    update: () => sql`status = 'rejected', refusal_basis = 'legal_hold'`,
+  });
 }
