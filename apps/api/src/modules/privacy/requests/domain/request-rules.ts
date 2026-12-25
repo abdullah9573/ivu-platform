@@ -6,8 +6,8 @@ import type {
 } from '@ivu/contracts';
 
 // Data-subject request rules on the API side (Milestone 1 task 46; SRS
-// SEC-08; data model 2.3). The database guard privacy.guard_dsr_request_change()
-// is the wall for every step and four-eyes rule; this mirror decides what an
+// SEC-08; data model 2.3). The database guard
+// privacy.guard_dsr_request_change_v2() is the wall for every step and four-eyes rule; this mirror decides what an
 // answer offers, builds the erasure plan from the retention rules and checks
 // a deadline extension before any database work.
 
@@ -23,6 +23,8 @@ export interface RequestFacts {
   readonly receivedVia: string;
   readonly intakeApproved: boolean;
   readonly extended: boolean;
+  /** Whether an active legal hold covers the subject. */
+  readonly held: boolean;
 }
 
 /**
@@ -49,6 +51,11 @@ export function allowedRequestActions(request: RequestFacts): PrivacyRequestActi
     if (request.kind === 'access') actions.push('prepare_export');
   }
   if (request.status === 'approved') actions.push('resume_erasure');
+  // A later hold stopped the erasure: it may be closed as refused (task 67c
+  // follow-ups; the database requires a hold another officer placed).
+  if (request.status === 'approved' && request.kind === 'erase' && request.held) {
+    actions.push('close_held_erasure');
+  }
   if (open && !request.extended && request.status !== 'approved') actions.push('extend');
   if (request.status === 'received' || request.status === 'in_progress') actions.push('reject');
   if (request.status === 'awaiting_approval') actions.push('reject');

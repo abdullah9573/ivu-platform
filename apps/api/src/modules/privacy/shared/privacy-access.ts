@@ -144,6 +144,8 @@ const REFUSALS: Readonly<
   'privacy.request_change_invalid': { status: 409, code: 'privacy.request_status_invalid' },
   'privacy.legal_hold_active': { status: 409, code: 'privacy.legal_hold_active' },
   'privacy.erasure_incomplete': { status: 409, code: 'privacy.erasure_incomplete' },
+  'privacy.ticket_open': { status: 409, code: 'privacy.ticket_open' },
+  'privacy.legal_hold_missing': { status: 409, code: 'privacy.legal_hold_missing' },
   'privacy.erasure_order': { status: 409, code: 'privacy.erasure_order' },
   'privacy.task_change_invalid': { status: 409, code: 'privacy.task_change_invalid' },
   'privacy.export_change_invalid': { status: 409, code: 'privacy.export_change_invalid' },
