@@ -5899,6 +5899,20 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.guard_helpdesk_ticket_delete_v2()': [],
   'services.retention_ticket_keys(uuid, uuid, integer)': ['app_worker'],
   'services.destroy_ticket_key_for_retention(uuid, uuid)': ['app_worker'],
+  // Task 67c follow-ups: privacy's and sis's answers for the helpdesk owner
+  // only; the erasure of a person's ticket keys for app_api; the retention
+  // v2 pair (an accessibility case kept while its accommodation applies) for
+  // app_worker; the request guard's v2 copy.
+  'privacy.erasure_allows_services(uuid, uuid)': [HELPDESK_OWNER],
+  'privacy.person_erasure_started(uuid)': [HELPDESK_OWNER],
+  'services.guard_ticket_requester_erasure()': [],
+  'privacy.guard_dsr_request_change_v2()': [],
+  'sis.case_accommodation_applies(uuid, uuid)': [HELPDESK_OWNER],
+  'services.ticket_key_due_v2(services.tickets, timestamp with time zone)': [],
+  'services.retention_ticket_keys_v2(uuid, uuid, integer)': ['app_worker'],
+  'services.destroy_ticket_key_for_retention_v2(uuid, uuid)': ['app_worker'],
+  'services.erasure_ticket_keys(uuid, uuid)': ['app_api'],
+  'services.destroy_ticket_key_for_erasure(uuid, uuid, uuid, uuid)': ['app_api'],
   // Enrolment letters (Milestone 1 task 58): core answers the two letter
   // checks to the letter owner only; the helpers run as that owner; the
   // API calls the steps, the reads and the public verification.
