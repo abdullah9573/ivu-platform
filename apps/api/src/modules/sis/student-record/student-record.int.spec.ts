@@ -1099,6 +1099,34 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       return ids;
     }
 
+    it('records accommodations again once an approved erasure a hold stopped is closed (follow-up)', async () => {
+      const student = await registerFakePerson(api, keyStore, fakeEmail('student-erasure-closed'));
+      await newStudent(student.personId, franchise);
+      const caseId = await agreedCase(student);
+      const requestId = await privacyRequest('erase', 'approved', student.personId);
+      const body = { accommodationType: 'extra_time_25' };
+      const attempt = async () =>
+        recordAccommodation(api.writer, keyStore, await writeOf(specialist, body), caseId, body);
+      expect(await problemOf(attempt())).toEqual({ status: 409, code: 'sis.student_erased' });
+      // A hold another officer placed stops the erasure; the privacy officer
+      // closes it as refused through the request guard.
+      await asOwner(
+        'privacy.legal_holds',
+        `INSERT INTO privacy.legal_holds (tenant_id, scope_type, scope_id, reason_code,
+           case_reference, placed_by)
+         VALUES ($1, 'person', $2, 'litigation', 'CASE-2027-69', $3)`,
+        [HQ_TENANT_ID, student.personId, registrar.personId],
+        true,
+      );
+      await withTransactionContext(api.writer, (await staffOf(privacyOfficer)).context, (tx) =>
+        tx.execute(
+          sql`UPDATE privacy.dsr_requests SET status = 'rejected', refusal_basis = 'legal_hold'
+               WHERE tenant_id = ${HQ_TENANT_ID}::uuid AND id = ${requestId}::uuid`,
+        ),
+      );
+      await expect(attempt()).resolves.toMatchObject({ id: expect.any(String) });
+    });
+
     it('keeps an accessibility case key while its accommodation applies (follow-up)', async () => {
       const student = await registerFakePerson(api, keyStore, fakeEmail('student-case-kept'));
       await newStudent(student.personId, franchise);
@@ -1174,6 +1202,11 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       // Without an approved erasure, or as the registrar: nothing.
       const approved = await privacyRequest('erase', 'approved', student.personId);
       const erasure = { personId: student.personId, requestId: approved };
+      // No new ticket once the erasure is approved (its key would be missed).
+      expect(await problemOf(agreedCase(student, null))).toEqual({
+        status: 409,
+        code: 'services.requester_erased',
+      });
       expect(
         await failure(
           destroyTicketKeysForErasure(api.writer, keyStore, officer, {
@@ -1194,10 +1227,11 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
       ).toContain('privacy.permission_denied');
       // The accommodation still has its key, or a case is still open: the
       // step stays pending.
-      const first = await failure(
-        destroyTicketKeysForErasure(api.writer, keyStore, officer, erasure),
-      );
-      expect(first).toMatch(/privacy\.(erasure_incomplete|ticket_open)/);
+      // The agreed case comes first (time-ordered ids): its accommodation
+      // still has its key, so the step stays pending.
+      expect(
+        await failure(destroyTicketKeysForErasure(api.writer, keyStore, officer, erasure)),
+      ).toContain('privacy.erasure_incomplete');
       await destroyAccommodationKeys(api.writer, keyStore, officer, erasure);
       expect(
         await failure(destroyTicketKeysForErasure(api.writer, keyStore, officer, erasure)),

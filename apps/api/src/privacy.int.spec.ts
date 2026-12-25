@@ -31,6 +31,7 @@ import {
   acceptIntake,
   approveExport,
   approveRequestErasure,
+  closeHeldErasure,
   cancelLegalHoldRelease,
   confirmErasureTask,
   createExportLink,
@@ -735,25 +736,36 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
           requestId,
         }),
       ).rejects.toThrow('example outage');
-      const refuse = async (refusalBasis: string) =>
-        rejectRequest(api.writer, {
-          caller: await staff(officerA),
-          idempotency: idem('POST /v1/privacy-requests/:requestId/reject', { refusalBasis }),
+      const close = async (by: FakePerson) =>
+        closeHeldErasure(api.writer, {
+          caller: await staff(by),
+          idempotency: idem('POST /v1/privacy-requests/:requestId/erasure/close-held'),
           requestId,
-          body: { refusalBasis },
         });
-      // No hold: an approved erasure is never refused.
-      expect(await problemOf(refuse('legal_hold'))).toMatchObject({
+      // No hold: an approved erasure is never closed.
+      expect(await problemOf(close(officerA))).toMatchObject({
         status: 409,
         code: 'privacy.legal_hold_missing',
       });
       await hold(officerC, 'person', subject.personId);
-      // Under the hold, only with its own basis.
-      expect(await problemOf(refuse('manifestly_unfounded'))).toMatchObject({
+      // The plain reject step never takes an approved erasure.
+      const refusalBasis = 'legal_hold';
+      expect(
+        await problemOf(
+          rejectRequest(api.writer, {
+            caller: await staff(officerA),
+            idempotency: idem('POST /v1/privacy-requests/:requestId/reject', { refusalBasis }),
+            requestId,
+            body: { refusalBasis },
+          }),
+        ),
+      ).toMatchObject({ status: 409, code: 'privacy.request_status_invalid' });
+      // Four eyes: the officer who placed the hold does not close the erasure.
+      expect(await problemOf(close(officerC))).toMatchObject({
         status: 409,
-        code: 'privacy.request_status_invalid',
+        code: 'privacy.legal_hold_missing',
       });
-      const closed = await refuse('legal_hold');
+      const closed = await close(officerA);
       expect(closed.request).toMatchObject({ status: 'rejected', refusalBasis: 'legal_hold' });
       // The key step that did not run stays pending, as the record of it.
       expect(closed.request.tasks.find((task) => task.target === 'key_store')?.status).toBe(

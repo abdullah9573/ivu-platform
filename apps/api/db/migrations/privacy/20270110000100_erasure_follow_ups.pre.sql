@@ -5,8 +5,9 @@
 --
 -- 1. privacy.guard_dsr_request_change_v2() copies task 46's request guard
 --    word for word and adds one step: approved to rejected for an erasure,
---    with the basis `legal_hold`, only while a hold of the person is active
---    (under the holds lock, advisory key 24). The erasure then no longer
+--    with the basis `legal_hold`, only while a hold of the person that
+--    another officer placed is active (under the holds lock, advisory key
+--    24); the API takes it only on its own step-up route. The erasure then no longer
 --    counts as started (privacy.erasure_started()), so accommodations may be
 --    recorded again; pending tasks stay pending as the record of what was
 --    not done. The old trigger is dropped in the post-deploy file
@@ -18,6 +19,10 @@
 --    privacy.request_allows() is owned by the NOINHERIT fn_privacy_requests,
 --    so no migration can grant on it (20261223130150); a new definer with the
 --    same owner answers this one question.
+-- 3. privacy.person_erasure_started(person): privacy.erasure_started() of
+--    task 67c for the helpdesk owner, whose new insert guard refuses a new
+--    ticket from a person whose erasure runs, so the erasure never misses a
+--    ticket key (security review).
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: one boolean definer owned by the NOLOGIN fn_privacy_requests (D3), executable only by fn_services_helpdesk as FUNCTION_GRANTS lists; the request guard's v2 trigger is BEFORE INSERT OR UPDATE, as the one it replaces
 
@@ -39,6 +44,19 @@ END
 $fn$;
 COMMENT ON FUNCTION privacy.erasure_allows_services(uuid, uuid) IS
   'Whether an approved erasure without a hold allows the helpdesk to destroy the person''s ticket keys (task 67c follow-up).';
+
+CREATE FUNCTION privacy.person_erasure_started(p_person_id uuid) RETURNS boolean
+  LANGUAGE plpgsql
+  VOLATILE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  RETURN privacy.erasure_started(p_person_id);
+END
+$fn$;
+COMMENT ON FUNCTION privacy.person_erasure_started(uuid) IS
+  'Whether an erasure of the person is approved or completed, under the holds lock, for the helpdesk''s ticket guard (task 67c follow-up).';
 
 CREATE FUNCTION privacy.guard_dsr_request_change_v2() RETURNS trigger
   LANGUAGE plpgsql
@@ -210,13 +228,16 @@ BEGIN
   ELSIF OLD.status = 'approved' AND v_in.status = 'rejected' AND OLD.kind = 'erase' THEN
     -- A legal hold placed after the approval stops the erasure (task 67c
     -- follow-up): a privacy officer closes it as refused, with the basis
-    -- `legal_hold`, only while a hold of the person is active. Steps already
-    -- done stay done; the person may ask again once the hold is released.
+    -- `legal_hold`, only while a hold of the person that another officer
+    -- placed is active (four eyes: one officer never both holds and closes;
+    -- security review). Steps already done stay done; the person may ask
+    -- again once the hold is released.
     PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
     IF NOT EXISTS (SELECT 1 FROM privacy.legal_holds h
                     WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
-                      AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL) THEN
-      RAISE EXCEPTION 'privacy.legal_hold_missing: only a legal hold stops an approved erasure'
+                      AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL
+                      AND h.placed_by <> v_me) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_missing: only a legal hold another officer placed stops an approved erasure'
         USING ERRCODE = 'check_violation';
     END IF;
     IF v_in.refusal_basis IS DISTINCT FROM 'legal_hold' THEN
@@ -244,10 +265,13 @@ CREATE TRIGGER guard_change_v2 BEFORE INSERT OR UPDATE ON privacy.dsr_requests
 
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION privacy.erasure_allows_services(uuid, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION privacy.erasure_allows_services(uuid, uuid) TO fn_services_helpdesk;
+REVOKE ALL ON FUNCTION privacy.person_erasure_started(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION privacy.erasure_allows_services(uuid, uuid),
+  privacy.person_erasure_started(uuid) TO fn_services_helpdesk;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA privacy TO fn_privacy_requests;
 ALTER FUNCTION privacy.erasure_allows_services(uuid, uuid) OWNER TO fn_privacy_requests;
+ALTER FUNCTION privacy.person_erasure_started(uuid) OWNER TO fn_privacy_requests;
 REVOKE CREATE ON SCHEMA privacy FROM fn_privacy_requests;

@@ -16,7 +16,9 @@
 --    pending (`privacy.ticket_open`), as does a ticket a legal hold covers
 --    (services.helpdesk_ticket_held(), `privacy.legal_hold_active`) or an
 --    accessibility case whose accommodation still applies (the erasure
---    destroys accommodation keys first, `privacy.erasure_incomplete`).
+--    destroys accommodation keys first, `privacy.erasure_incomplete`). An
+--    insert guard refuses a new ticket from a person whose erasure runs
+--    (privacy.person_erasure_started()), so no key is missed.
 -- 2. Retention: an accessibility case is the evidence behind the
 --    accommodations recorded from it, so its key is kept while one of them
 --    still applies (sis.case_accommodation_applies(), 20270110000000). The
@@ -176,12 +178,35 @@ $fn$;
 COMMENT ON FUNCTION services.destroy_ticket_key_for_erasure(uuid, uuid, uuid, uuid) IS
   'Records the erasure of one helpdesk ticket key and returns it, or NULL when done before (task 67c follow-up; D14).';
 
+-- No new ticket from a person whose erasure is approved or completed (its
+-- key would be missed; security review); safeguarding reports are never
+-- refused (they follow their own rule, task 45).
+CREATE FUNCTION services.guard_ticket_requester_erasure() RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF NEW.kind <> 'safeguarding' AND NEW.person_id IS NOT NULL
+     AND privacy.person_erasure_started(NEW.person_id) THEN
+    RAISE EXCEPTION 'services.requester_erased: the requester''s erasure is approved'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+COMMENT ON FUNCTION services.guard_ticket_requester_erasure() IS
+  'Refuses a new helpdesk ticket from a person whose erasure is approved or completed (task 67c follow-up; D14).';
+CREATE TRIGGER guard_requester_erasure BEFORE INSERT ON services.tickets
+  FOR EACH ROW EXECUTE FUNCTION services.guard_ticket_requester_erasure();
+
 -- Privileges first: the ACL moves with the ownership.
 REVOKE ALL ON FUNCTION services.ticket_key_due_v2(services.tickets, timestamp with time zone)
   FROM PUBLIC;
 REVOKE ALL ON FUNCTION services.retention_ticket_keys_v2(uuid, uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION services.destroy_ticket_key_for_retention_v2(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION services.erasure_ticket_keys(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION services.guard_ticket_requester_erasure() FROM PUBLIC;
 REVOKE ALL ON FUNCTION services.destroy_ticket_key_for_erasure(uuid, uuid, uuid, uuid)
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION services.retention_ticket_keys_v2(uuid, uuid, integer),
@@ -199,6 +224,7 @@ ALTER FUNCTION services.retention_ticket_keys_v2(uuid, uuid, integer)
 ALTER FUNCTION services.destroy_ticket_key_for_retention_v2(uuid, uuid)
   OWNER TO fn_services_helpdesk;
 ALTER FUNCTION services.erasure_ticket_keys(uuid, uuid) OWNER TO fn_services_helpdesk;
+ALTER FUNCTION services.guard_ticket_requester_erasure() OWNER TO fn_services_helpdesk;
 ALTER FUNCTION services.destroy_ticket_key_for_erasure(uuid, uuid, uuid, uuid)
   OWNER TO fn_services_helpdesk;
 REVOKE CREATE ON SCHEMA services FROM fn_services_helpdesk;

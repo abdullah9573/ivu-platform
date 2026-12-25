@@ -27,7 +27,7 @@ import { destroyTicketKeysForErasure } from '../../../services/index.js';
 import { destroyAccommodationKeys } from '../../../sis/index.js';
 import { requestRow } from '../infrastructure/request-store.js';
 import { openInvitationCandidates } from './invitation-candidates.js';
-import { readAfter, type PrivacyWrite, type RequestOutcome } from './requests.js';
+import { readAfter, stepRequest, type PrivacyWrite, type RequestOutcome } from './requests.js';
 
 // Erasure (Milestone 1 task 46; SRS SEC-08 "deletion request with lawful
 // retention exception"; database design D14 crypto-shredding).
@@ -533,4 +533,26 @@ export async function confirmErasureTask(
     },
   );
   return readAfter(db, caller, outcome);
+}
+
+/**
+ * Closes an approved erasure that a later legal hold stopped, as refused
+ * with the basis `legal_hold` (task 67c follow-ups; SEC-08). The guard
+ * allows it only while a hold of the person that another officer placed is
+ * active; steps already done stay done, pending ones stay pending.
+ */
+export async function closeHeldErasure(
+  db: Database,
+  request: PrivacyWrite & { readonly requestId: string },
+): Promise<RequestOutcome> {
+  return stepRequest(db, request, {
+    action: 'privacy.dsr_request.rejected',
+    reasonCode: 'legal_hold',
+    expect: (row) => {
+      if (row.kind !== 'erase' || row.status !== 'approved') {
+        throw new ConflictException({ code: 'privacy.request_status_invalid' });
+      }
+    },
+    update: () => sql`status = 'rejected', refusal_basis = 'legal_hold'`,
+  });
 }

@@ -5744,6 +5744,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // v2 pair (an accessibility case kept while its accommodation applies) for
   // app_worker; the request guard's v2 copy.
   'privacy.erasure_allows_services(uuid, uuid)': [HELPDESK_OWNER],
+  'privacy.person_erasure_started(uuid)': [HELPDESK_OWNER],
+  'services.guard_ticket_requester_erasure()': [],
   'privacy.guard_dsr_request_change_v2()': [],
   'sis.case_accommodation_applies(uuid, uuid)': [HELPDESK_OWNER],
   'services.ticket_key_due_v2(services.tickets, timestamp with time zone)': [],

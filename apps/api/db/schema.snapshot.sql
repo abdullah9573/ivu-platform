@@ -29113,13 +29113,16 @@ BEGIN
   ELSIF OLD.status = 'approved' AND v_in.status = 'rejected' AND OLD.kind = 'erase' THEN
     -- A legal hold placed after the approval stops the erasure (task 67c
     -- follow-up): a privacy officer closes it as refused, with the basis
-    -- `legal_hold`, only while a hold of the person is active. Steps already
-    -- done stay done; the person may ask again once the hold is released.
+    -- `legal_hold`, only while a hold of the person that another officer
+    -- placed is active (four eyes: one officer never both holds and closes;
+    -- security review). Steps already done stay done; the person may ask
+    -- again once the hold is released.
     PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
     IF NOT EXISTS (SELECT 1 FROM privacy.legal_holds h
                     WHERE h.tenant_id = OLD.tenant_id AND h.scope_type = 'person'
-                      AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL) THEN
-      RAISE EXCEPTION 'privacy.legal_hold_missing: only a legal hold stops an approved erasure'
+                      AND h.scope_id = OLD.subject_person_id AND h.released_at IS NULL
+                      AND h.placed_by <> v_me) THEN
+      RAISE EXCEPTION 'privacy.legal_hold_missing: only a legal hold another officer placed stops an approved erasure'
         USING ERRCODE = 'check_violation';
     END IF;
     IF v_in.refusal_basis IS DISTINCT FROM 'legal_hold' THEN
@@ -29371,6 +29374,27 @@ ALTER FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) OWNER TO f
 --
 
 COMMENT ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) IS 'Whether a converted lead is under an active legal hold of its person or its tenant (task 24, SEC-08).';
+
+--
+-- Name: person_erasure_started(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.person_erasure_started(p_person_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  RETURN privacy.erasure_started(p_person_id);
+END
+$$;
+
+ALTER FUNCTION privacy.person_erasure_started(p_person_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION person_erasure_started(p_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.person_erasure_started(p_person_id uuid) IS 'Whether an erasure of the person is approved or completed, under the holds lock, for the helpdesk''s ticket guard (task 67c follow-up).';
 
 --
 -- Name: person_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
@@ -31937,6 +31961,32 @@ ALTER FUNCTION services.guard_ticket_delete_unverified() OWNER TO fn_services_sa
 --
 
 COMMENT ON FUNCTION services.guard_ticket_delete_unverified() IS 'Refuses deleting a safeguarding case while a legal hold covers its unverified subject (task 45 hardening, SEC-08).';
+
+--
+-- Name: guard_ticket_requester_erasure(); Type: FUNCTION; Schema: services; Owner: fn_services_helpdesk
+--
+
+CREATE FUNCTION services.guard_ticket_requester_erasure() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.kind <> 'safeguarding' AND NEW.person_id IS NOT NULL
+     AND privacy.person_erasure_started(NEW.person_id) THEN
+    RAISE EXCEPTION 'services.requester_erased: the requester''s erasure is approved'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION services.guard_ticket_requester_erasure() OWNER TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION guard_ticket_requester_erasure(); Type: COMMENT; Schema: services; Owner: fn_services_helpdesk
+--
+
+COMMENT ON FUNCTION services.guard_ticket_requester_erasure() IS 'Refuses a new helpdesk ticket from a person whose erasure is approved or completed (task 67c follow-up; D14).';
 
 --
 -- Name: guard_unverified_subject_access(); Type: FUNCTION; Schema: services; Owner: fn_services_safeguarding
@@ -64295,6 +64345,12 @@ CREATE TRIGGER guard_helpdesk_change BEFORE INSERT OR UPDATE ON services.tickets
 CREATE TRIGGER guard_helpdesk_delete_v2 BEFORE DELETE ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_helpdesk_ticket_delete_v2();
 
 --
+-- Name: tickets guard_requester_erasure; Type: TRIGGER; Schema: services; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_requester_erasure BEFORE INSERT ON services.tickets FOR EACH ROW EXECUTE FUNCTION services.guard_ticket_requester_erasure();
+
+--
 -- Name: tickets keep_tenant_key; Type: TRIGGER; Schema: services; Owner: app_migrator
 --
 
@@ -78503,6 +78559,13 @@ GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO 
 GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO fn_admissions_submit;
 
 --
+-- Name: FUNCTION person_erasure_started(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.person_erasure_started(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.person_erasure_started(p_person_id uuid) TO fn_services_helpdesk;
+
+--
 -- Name: FUNCTION person_on_hold(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
 --
 
@@ -79097,6 +79160,12 @@ REVOKE ALL ON FUNCTION services.guard_ticket_delete() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION services.guard_ticket_delete_unverified() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_ticket_requester_erasure(); Type: ACL; Schema: services; Owner: fn_services_helpdesk
+--
+
+REVOKE ALL ON FUNCTION services.guard_ticket_requester_erasure() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_unverified_subject_access(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
