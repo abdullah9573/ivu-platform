@@ -88174,7 +88174,7 @@
     "/v1/tenants/{tenantId}/invitations": {
       "post": {
         "operationId": "StaffMemberships.invite",
-        "summary": "Invite a person to the tenant (the one-time token is in the first answer only)",
+        "summary": "Invite a person to the tenant (the invitation is emailed with its one-time code)",
         "security": [
           {
             "bearerAuth": []
@@ -88875,6 +88875,18 @@
                               }
                             ]
                           },
+                          "intakeId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "taxes": {
                             "type": "array",
                             "items": {
@@ -88920,6 +88932,7 @@
                           "studentAwardId",
                           "amountMinor",
                           "taxCodeId",
+                          "intakeId",
                           "taxes"
                         ],
                         "additionalProperties": false
@@ -89671,6 +89684,18 @@
                               }
                             ]
                           },
+                          "intakeId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "taxes": {
                             "type": "array",
                             "items": {
@@ -89716,6 +89741,7 @@
                           "studentAwardId",
                           "amountMinor",
                           "taxCodeId",
+                          "intakeId",
                           "taxes"
                         ],
                         "additionalProperties": false
@@ -90120,6 +90146,18 @@
                               }
                             ]
                           },
+                          "intakeId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "taxes": {
                             "type": "array",
                             "items": {
@@ -90165,6 +90203,7 @@
                           "studentAwardId",
                           "amountMinor",
                           "taxCodeId",
+                          "intakeId",
                           "taxes"
                         ],
                         "additionalProperties": false
@@ -90906,6 +90945,18 @@
                               }
                             ]
                           },
+                          "intakeId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "taxes": {
                             "type": "array",
                             "items": {
@@ -90951,6 +91002,7 @@
                           "studentAwardId",
                           "amountMinor",
                           "taxCodeId",
+                          "intakeId",
                           "taxes"
                         ],
                         "additionalProperties": false
@@ -94812,7 +94864,7 @@
     "/v1/tenants/{tenantId}/memberships": {
       "get": {
         "operationId": "StaffMemberships.list",
-        "summary": "List the memberships of the tenant (keyset pages; no names or emails)",
+        "summary": "List the memberships of the tenant (keyset pages; names only for its own staff administrators, never emails)",
         "security": [
           {
             "bearerAuth": []
@@ -94949,6 +95001,12 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "displayName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -94961,7 +95019,8 @@
                           "status",
                           "validFrom",
                           "validTo",
-                          "endedReason"
+                          "endedReason",
+                          "displayName"
                         ],
                         "additionalProperties": false
                       }
@@ -95122,6 +95181,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -95134,7 +95199,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }
@@ -95305,6 +95371,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -95317,7 +95389,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }
@@ -113664,6 +113737,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -113676,7 +113755,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }

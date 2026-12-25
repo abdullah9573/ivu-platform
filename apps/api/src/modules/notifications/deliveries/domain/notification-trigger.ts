@@ -55,6 +55,21 @@ export interface SendTimeContext {
   readonly db: ContextDatabase;
   readonly deliveryId: string;
   /**
+   * This attempt's number; it only grows for a delivery. A trigger that
+   * writes at send time, such as a one-time token that replaces the previous
+   * one, fences that write with it, so an attempt that lost its lease never
+   * overwrites what a later attempt sent (Milestone 2 task 3, review
+   * finding 1).
+   */
+  readonly attempt: number;
+  /**
+   * Throws (the attempt then retries without sending) unless this attempt
+   * still holds the delivery with time to spare; called right before a
+   * send-time write (in its own transaction: D9 keeps the notifications and
+   * source modules apart).
+   */
+  readonly assertLeaseHeld: () => Promise<void>;
+  /**
    * The job's key store and its metered principal, given only to a trigger
    * that declares `decryptsRecipientAddress` (Milestone 1 task 4: HQ holders
    * without a staff link; PR #41 review N4). The address is never stored.

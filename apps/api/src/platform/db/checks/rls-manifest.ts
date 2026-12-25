@@ -366,6 +366,24 @@ const REFERENCE_READERS = {
   app_worker: ['SELECT'],
 } as const;
 
+/** The invitation columns the API roles read (Milestone 2 task 3). */
+const INVITATION_API_COLUMNS = [
+  'tenant_id',
+  'id',
+  'kind',
+  'title',
+  'email_hmac',
+  'email_hmac_key_version',
+  'invited_by',
+  'expires_at',
+  'status',
+  'accepted_at',
+  'accepted_person_id',
+  'row_version',
+  'created_at',
+  'updated_at',
+] as const;
+
 /** Membership columns the other identity owners read (task 12). */
 const MEMBERSHIP_READ_COLUMNS = Object.fromEntries(
   [
@@ -822,17 +840,25 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id'],
     grants: {
-      app_api: ['SELECT'],
-      app_api_hq: ['SELECT'],
       [MEMBERSHIPS_OWNER]: ['SELECT', 'INSERT'],
     },
     columnGrants: {
+      // Never the encrypted address, its key or the token hash (Milestone 2
+      // task 3, security review finding 3).
+      app_api: columns('SELECT', INVITATION_API_COLUMNS),
+      app_api_hq: columns('SELECT', INVITATION_API_COLUMNS),
+      // The invitation email (Milestone 2 task 3): a fresh token hash at send
+      // time, and the encrypted address cleared once the invitation ends.
       [MEMBERSHIPS_OWNER]: columns('UPDATE', [
         'status',
         'accepted_at',
         'accepted_person_id',
         'row_version',
         'updated_at',
+        'token_sha256',
+        'token_attempt',
+        'email_enc',
+        'email_dek_id',
       ]),
       [PERSON_LINKS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'accepted_person_id']),
       // Erasure replaces the email blind index of every invitation of the
@@ -4829,6 +4855,16 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   ],
   'core.accept_invitation(text)': ['app_api'],
   'core.invite_member(uuid, text, text, bytea, integer, bytea)': ['app_api', 'app_api_hq'],
+  // The invitation email (Milestone 2 task 3): the API creates with the
+  // encrypted address; the worker reads, re-tokens and clears it.
+  'core.invite_member_v2(uuid, text, text, bytea, integer, bytea, uuid)': ['app_api', 'app_api_hq'],
+  'core.invitation_email_facts(uuid)': ['app_worker'],
+  'core.issue_invitation_token(uuid, bytea, integer)': ['app_worker'],
+  'core.invitation_emails_to_clear(uuid, uuid, integer)': ['app_worker'],
+  'core.clear_invitation_email(uuid, uuid)': ['app_worker'],
+  // Row triggers on core.invitations (Milestone 2 task 3): nobody calls them.
+  'core.refuse_invitation_without_address()': [],
+  'core.clear_invitation_email_on_erasure()': [],
   'core.revoke_invitation(uuid, uuid)': ['app_api', 'app_api_hq'],
   'core.create_staff_person(uuid, text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, timestamp with time zone)':
     ['app_api', 'app_api_hq'],
@@ -5149,6 +5185,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // check of the two franchise codes and the invoker helper of the
   // triggers, for app_api (policies and triggers run as the caller).
   'core.caller_holds_remediation_permission(uuid, text)': ['app_api'],
+  // The staff list's display names (Milestone 2 task 4).
+  'core.caller_reads_staff_names(uuid)': ['app_api'],
   'franchise.remediation_franchise_writer(oid, uuid)': ['app_api'],
   'core.renewal_notice_recipients(uuid, text, uuid)': [FRANCHISE_RENEWAL_OWNER],
   'core.franchise_lifecycle_status(uuid)': [FRANCHISE_RENEWAL_OWNER],
@@ -5233,6 +5271,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_invoice_award_text()': [],
   'finance.match_checkout_award()': [],
   'finance.payer_invoice_award(uuid)': ['app_api'],
+  // Pilot report follow-ups (Milestone 2 task 8): a trigger function.
+  'finance.copy_invoice_line_intake()': [],
   // Refund follow-ups (Milestone 2 task 6): the unpaid-rest credit lines for
   // app_api, the credit note link guard and the notice trigger (trigger
   // functions), the worker's notice definers.

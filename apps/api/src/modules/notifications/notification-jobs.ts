@@ -8,7 +8,7 @@ import type {
   TenantSourceRow,
 } from '../../platform/index.js';
 import type { Logger } from '@nestjs/common';
-import { ConfigError, type WorkerConfig } from '../../platform/index.js';
+import { ConfigError, runRowKeySweep, type WorkerConfig } from '../../platform/index.js';
 import { EmailDeliveryJob } from './deliveries/application/email-delivery-job.js';
 import {
   createEmailSender,
@@ -31,6 +31,8 @@ import { ADMISSIONS_NOTICE_TRIGGERS } from './triggers/application/admissions-no
 import { RENEWAL_NOTICE_TRIGGERS } from './triggers/application/renewal-notices.js';
 import { TRANSFER_COMPLETED_TRIGGER } from './triggers/application/transfer-completed.js';
 import { REFUND_SUCCEEDED_TRIGGER } from './triggers/application/refund-succeeded.js';
+import { INVITATION_CREATED_TRIGGER } from './triggers/application/invitation-created.js';
+import { INVITATION_EMAIL_KEY_SWEEP } from '../identity/index.js';
 
 // The notifications module's jobs in the worker (Milestone 1 task 7;
 // module-jobs.ts): one tenant job queue `notifications` (tenant-fair, API-7),
@@ -50,12 +52,7 @@ export const NOTIFICATIONS_QUEUE = 'notifications';
  */
 export const NOTIFICATION_JOB_ATTEMPTS = 10;
 
-/**
- * Every trigger of this release.
- * TODO(M2-3): add the invitation trigger, which creates the one-time token
- * in prepareSend() so it exists only in the email, in its own pull request
- * before Milestone 1 task 41 (decision log 2026-12-20, review DN3).
- */
+/** Every trigger of this release. */
 export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   ROLE_GRANTED_TRIGGER,
   // Milestone 1 task 4: every security auditor hears of each requested
@@ -84,6 +81,9 @@ export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   TRANSFER_COMPLETED_TRIGGER as NotificationTrigger,
   // Milestone 2 task 6: the student hears that their refund is complete.
   REFUND_SUCCEEDED_TRIGGER as NotificationTrigger,
+  // Milestone 2 task 3: the invitee gets the invitation with its one-time
+  // code, made at send time (decision log 2026-12-20, review DN3).
+  INVITATION_CREATED_TRIGGER as NotificationTrigger,
 ];
 
 /** What the notification jobs need from the app shell. */
@@ -178,6 +178,20 @@ export function notificationJobSet(options: NotificationJobOptions): ModuleJobSe
             cron: '0 30 2 * * *',
             run: async () => {
               await purgeExpiredDeliveryKeys(context.pool);
+            },
+          },
+          // Milestone 2 task 3: an ended invitation's encrypted address is
+          // cleared and its key destroyed daily.
+          {
+            name: 'notifications-invitation-address-sweep',
+            cron: '0 45 2 * * *',
+            run: async () => {
+              await runRowKeySweep(
+                context.pool,
+                options.keyStore,
+                INVITATION_EMAIL_KEY_SWEEP,
+                context.alert,
+              );
             },
           },
         ],
