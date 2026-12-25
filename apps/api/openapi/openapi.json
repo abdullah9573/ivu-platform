@@ -3803,7 +3803,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -5682,7 +5683,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -9364,7 +9366,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -31688,7 +31691,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -32897,7 +32901,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -33376,7 +33381,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -68170,7 +68176,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -70970,7 +70977,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -71721,7 +71729,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -72516,7 +72525,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -73291,7 +73301,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -74056,7 +74067,8 @@
                                         "video_call",
                                         "post",
                                         "waiver",
-                                        "payment"
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
