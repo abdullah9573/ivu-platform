@@ -1,0 +1,31 @@
+# apps/ai-gateway: the AI gateway
+
+The one path for every model call (Milestone 2 task 17; ADR-005; AGENTS.md section 5: one of the four separate services). A small NestJS (Fastify) app with its own login role (`app_ai_gateway`), its own Valkey user, its own Keycloak audience and its own Dockerfile. No other code holds a model provider credential.
+
+Commands (run from the repository root):
+
+| Command                                                                                       | What it does                                                                                                        |
+| --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `pnpm --filter @ivu/ai-gateway test`                                                          | Unit and HTTP tests (Vitest, fakes only, no Docker)                                                                 |
+| `pnpm --filter @ivu/ai-gateway test:changed`                                                  | The tests of the changes since `origin/main`, at most 4 workers                                                     |
+| `pnpm --filter @ivu/ai-gateway dev`                                                           | Build and start on the host; reads `/.env.ai-gateway` (copy `/ai-gateway.env.example`)                              |
+| `pnpm --filter @ivu/ai-gateway build` / `start`                                               | Compile to `dist/` / start the built app                                                                            |
+| `pnpm --filter @ivu/ai-gateway lint` / `check-types`                                          | ESLint / type check                                                                                                 |
+| `docker compose --env-file .env -f docker/compose.yaml --profile ai-gateway up -d ai-gateway` | Run the image locally (`docker/ai-gateway`); needs the migrated database and the role password (`docker/README.md`) |
+
+The database side (the `ai` schema, `ai.agent_runs`, its policy and grants, the manifest entry and the checks) lives with the other migrations in `apps/api/db/migrations/ai/` and is tested by `apps/api/src/ai-agent-runs.int.spec.ts`.
+
+Rules for this app:
+
+- **One call path** (`src/model-calls/application/model-gateway.ts`): idempotency key claimed → approved agent configuration version (pins provider and model; the request cannot name either) → tenant quotas (tokens reserved) → redaction → stored prompt → provider with a timeout and bounded retries → tokens settled → stored answer → one append-only `ai.agent_runs` row. Every call that passes sign-in and validation leaves a row, refused and failed ones too; no answer goes back without its row.
+- **Retries are safe** (AGENTS.md section 4): every call carries `Idempotency-Key`; keys live in Valkey per tenant and calling service (`ivu:aigw:idem:*`, 24 hours after a success). A replay of a finished call is refused with 409 `idempotency_replayed` and never calls the model again (the answer is not stored, so it cannot be replayed); after a refusal or failure the key is released and the caller may retry.
+- **Ports with fakes** (AGENTS.md section 4): `ModelProvider` (the deterministic `FakeModelProvider`; Bedrock in task 66), `AgentConfigRegistry` (`PendingAgentRegistry` refuses everything until task 18), `PayloadStore` (S3), `QuotaCounter` and `IdempotencyStore` (Valkey), `AgentRunStore` (PostgreSQL). `src/index.ts` exports the call path and the run store for the database test in `apps/api` (a devDependency there; no production code imports this package). Tests use the fakes in `src/testing/`, which production code never imports (ESLint).
+- **Fakes never reach production:** `AI_MODEL_PROVIDER=fake` is refused when `NODE_ENV=production`, by the settings and again by `createModelProviders()`; production also refuses plain database and Valkey connections and the AWS emulator.
+- **Callers:** a Keycloak service token with the audience `ivu-ai-gateway` (never the API's audiences) from a client on `AI_GATEWAY_CALLER_CLIENT_IDS` (`ivu-ai-gateway-caller`). The body's tenant, person and student are asserted by that trusted caller (the API derives them from verified identity); the gateway binds them into the database context, so `gw_insert` keeps each row inside the asserted scope and catches gateway mistakes, but it cannot catch a caller that asserts the wrong scope. A student run is accepted only for the student's own session. Owner question: a signed per-request scope assertion from the API with the tutor runtime (`TODO(M2-35)`).
+- **Tenant context:** only `src/infrastructure/run-context.ts` builds the `SET LOCAL app.*` statement (D21, PG-3; ESLint). Scope is one tenant, the acting person or none, never all tenants.
+- **Writes only `ai` tables:** the role has `INSERT` on `ai.agent_runs` and nothing else (no read back). The manifest check `ai-write-outside-ai` and `rls-manifest.spec.ts` fail on any write grant outside `ai` for an AI service role ("AI proposes, services decide").
+- **Redaction** (`src/model-calls/domain/redaction.ts`): patterns for email, phone, card, identity, IBAN, IP and long numbers, then the caller's `redactTerms`, before the provider and before the prompt is stored. A safety net: callers still send only what the task needs.
+- **Quotas** (`src/model-calls/domain/tenant-quota.ts`): calls per minute and tokens per day per tenant, in Valkey keys `ivu:aigw:quota:*`. Tokens are reserved before the call (prompt characters / 2 + `maxOutputTokens`) and settled to the real count after it, so a burst cannot overrun the day; a call that never reached the provider gets its reservation back. Fails closed (`quota_unavailable`).
+- **Logs:** codes and run ids only; never messages, terms, answers, tokens or provider error text. An unexpected error is logged by its class name.
+- **Errors:** RFC 9457 problem bodies with the fixed codes of `MODEL_CALL_ERROR_STATUS` (`@ivu/contracts`).
+- Follow-ups: `TODO(M2-18)` registry, `TODO(M2-19)` kill switches and tool policy, `TODO(M2-66)` Bedrock, prices and per-tenant KMS keys for payloads, `TODO(M1-10)` image build in CI.

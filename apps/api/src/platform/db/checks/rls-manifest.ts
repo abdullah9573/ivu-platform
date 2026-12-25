@@ -4646,6 +4646,43 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...PRIVACY_CORE_TABLES,
   ...SERVICES_TABLES,
   ...CLASSROOM_TABLES,
+  // AI agent runs (Milestone 2 task 17; data model 2.10, 2.19.9): the
+  // gateway only inserts, column by column (no created_at); no reader yet.
+  {
+    table: 'ai.agent_runs',
+    kind: 'M',
+    scopeColumns: ['tenant_id', 'student_id', 'person_id'],
+    grants: {},
+    columnGrants: {
+      app_ai_gateway: columns('INSERT', [
+        'tenant_id',
+        'id',
+        'student_id',
+        'person_id',
+        'conversation_id',
+        'agent_config_version_id',
+        'purpose',
+        'caller_client_id',
+        'outcome',
+        'error_code',
+        'provider',
+        'model_id',
+        'inference_profile',
+        'inference_geo',
+        'input_s3_key',
+        'input_sha256',
+        'input_bytes',
+        'output_s3_key',
+        'output_sha256',
+        'output_bytes',
+        'input_tokens',
+        'output_tokens',
+        'attempts',
+        'latency_ms',
+        'correlation_id',
+      ]),
+    },
+  },
 ];
 
 /**
@@ -4825,6 +4862,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'audit.events_insert_guard()': [],
   'audit.add_truncate_guards()': [],
   'audit.maintain_partitions()': [],
+  // AI agent runs (Milestone 2 task 17): partition helpers, owner only.
+  'ai.add_truncate_guards()': [],
+  'ai.maintain_partitions()': [],
   // Tenant-tree audit events (task 9): a trigger function.
   'core.audit_tenant_tree_change()': [],
   // Outbox, idempotency and status history (task 10). Trigger functions run
