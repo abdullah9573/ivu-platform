@@ -64393,12 +64393,6 @@ CREATE TRIGGER guard_waiver BEFORE UPDATE ON admissions.offer_conditions FOR EAC
 CREATE TRIGGER guard_waiver_independence BEFORE UPDATE ON admissions.decision_appeals FOR EACH ROW EXECUTE FUNCTION admissions.guard_appeal_waiver_independence();
 
 --
--- Name: offers guard_withdrawal; Type: TRIGGER; Schema: admissions; Owner: app_migrator
---
-
-CREATE TRIGGER guard_withdrawal BEFORE UPDATE OF status ON admissions.offers FOR EACH ROW EXECUTE FUNCTION admissions.guard_offer_withdrawal();
-
---
 -- Name: catalog_entries keep_tenant_key; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -64523,6 +64517,12 @@ CREATE TRIGGER sync_public_catalog_listing AFTER INSERT ON admissions.catalog_en
 --
 
 CREATE TRIGGER sync_public_catalog_listing_change AFTER UPDATE ON admissions.catalog_entries FOR EACH ROW WHEN (((old.status = 'published'::text) OR (new.status = 'published'::text))) EXECUTE FUNCTION admissions.sync_public_catalog_listing();
+
+--
+-- Name: offers withdrawal_conditions_guard; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER withdrawal_conditions_guard BEFORE UPDATE OF status ON admissions.offers FOR EACH ROW EXECUTE FUNCTION admissions.guard_offer_withdrawal();
 
 --
 -- Name: agent_runs append_only_row; Type: TRIGGER; Schema: ai; Owner: app_migrator
