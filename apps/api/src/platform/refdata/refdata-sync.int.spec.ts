@@ -160,6 +160,10 @@ describe('reference-data sync (task 1, D2, D23)', () => {
       // inherit down (DM-2).
       '019b2a00-0000-7000-8000-000000000118': ['description', 'inherits_down'],
       '019b2a00-0000-7000-8000-000000000119': ['description', 'inherits_down'],
+      // Approval m2-12-milestone-2-catalog (PR #169): academic_reviewer still
+      // reviews curriculum versions, so its grant needs an approval, like
+      // every holder of a review code.
+      '019b2a00-0000-7000-8000-00000000010a': ['requires_approval'],
     };
     const approvedPermissionUpdates: Readonly<Record<string, readonly string[]>> = {
       // Approval m1-30-transfer-accept (PR #132): the reserved code's
@@ -169,6 +173,18 @@ describe('reference-data sync (task 1, D2, D23)', () => {
       // approval m1-owner-role-additions (owner decision 2026-12-24).
       'franchise.agreement.read': ['description'],
       'sis.enrolment.change_own': ['description'],
+      // Approval m2-12-milestone-2-catalog (PR #169): the task 64 codes
+      // Milestone 2 builds, their reservation removed.
+      'ai.agent.read': ['description'],
+      'ai.agent.approve': ['description'],
+      'classroom.discussion.post_own': ['description'],
+      'finance.settlement.read': ['description'],
+      'finance.settlement.approve': ['description'],
+      'quality.report.read': ['description'],
+      'people.staff_record.read': ['description'],
+      'finance.procurement.read': ['description'],
+      'finance.procurement.submit': ['description'],
+      'finance.procurement.approve': ['description'],
     };
     const approved = (change: (typeof plan.changes)[number]): boolean => {
       const allowed =
@@ -192,7 +208,9 @@ describe('reference-data sync (task 1, D2, D23)', () => {
     if (main.files === undefined) {
       expect(
         plan.changes
-          .filter((change) => change.table === 'core.roles')
+          // New roles only: an approved update (academic_reviewer above)
+          // names its key, not its code.
+          .filter((change) => change.table === 'core.roles' && change.kind === 'insert')
           .map((change) => change.row['code']),
       ).toEqual([
         'franchise_director',
@@ -208,6 +226,19 @@ describe('reference-data sync (task 1, D2, D23)', () => {
         'hq_support_agent',
         'support_specialist',
         'equivalence_approver',
+        // Milestone 2 task 12.
+        'course_author',
+        'curriculum_reviewer',
+        'ai_agent_author',
+        'ai_governance_lead',
+        'settlement_preparer',
+        'settlement_approver',
+        'financial_aid_officer',
+        'procurement_approver',
+        'quality_reviewer',
+        'instructor',
+        'ai_academic_reviewer',
+        'payout_officer',
       ]);
     }
 
