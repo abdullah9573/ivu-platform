@@ -155,6 +155,11 @@ const SIS_COURSES_OWNER = 'fn_sis_courses';
  * timeline and notices (Milestone 1 task 30).
  */
 const SIS_TRANSFERS_OWNER = 'fn_sis_transfers';
+/**
+ * Owner of the classroom roster definers, the only writer of the classroom
+ * projections of offerings and rosters (Milestone 2 task 16).
+ */
+const CLASSROOM_ROSTER_OWNER = 'fn_classroom_roster';
 /** Owner of the academic history read (Milestone 1 task 67). */
 const SIS_RECORD_OWNER = 'fn_sis_record';
 /**
@@ -248,6 +253,8 @@ const SERVICES_RETENTION_OWNER = 'fn_services_retention';
  * sensitive cases; its policies never see a safeguarding case.
  */
 const HELPDESK_OWNER = 'fn_services_helpdesk';
+/** Owner of ai.callable_agent_version(), the gateway's one registry read (Milestone 2 task 18a). */
+const AI_REGISTRY_OWNER = 'fn_ai_registry';
 
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
@@ -360,6 +367,24 @@ const REFERENCE_READERS = {
   app_api_hq: ['SELECT'],
   app_worker: ['SELECT'],
 } as const;
+
+/** The invitation columns the API roles read (Milestone 2 task 3). */
+const INVITATION_API_COLUMNS = [
+  'tenant_id',
+  'id',
+  'kind',
+  'title',
+  'email_hmac',
+  'email_hmac_key_version',
+  'invited_by',
+  'expires_at',
+  'status',
+  'accepted_at',
+  'accepted_person_id',
+  'row_version',
+  'created_at',
+  'updated_at',
+] as const;
 
 /** Membership columns the other identity owners read (task 12). */
 const MEMBERSHIP_READ_COLUMNS = Object.fromEntries(
@@ -817,17 +842,25 @@ const IDENTITY_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id'],
     grants: {
-      app_api: ['SELECT'],
-      app_api_hq: ['SELECT'],
       [MEMBERSHIPS_OWNER]: ['SELECT', 'INSERT'],
     },
     columnGrants: {
+      // Never the encrypted address, its key or the token hash (Milestone 2
+      // task 3, security review finding 3).
+      app_api: columns('SELECT', INVITATION_API_COLUMNS),
+      app_api_hq: columns('SELECT', INVITATION_API_COLUMNS),
+      // The invitation email (Milestone 2 task 3): a fresh token hash at send
+      // time, and the encrypted address cleared once the invitation ends.
       [MEMBERSHIPS_OWNER]: columns('UPDATE', [
         'status',
         'accepted_at',
         'accepted_person_id',
         'row_version',
         'updated_at',
+        'token_sha256',
+        'token_attempt',
+        'email_enc',
+        'email_dek_id',
       ]),
       [PERSON_LINKS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'accepted_person_id']),
       // Erasure replaces the email blind index of every invitation of the
@@ -2104,6 +2137,16 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     grants: { [SIS_TRANSFERS_OWNER]: ['SELECT', 'INSERT'] },
     columnGrants: { [SIS_TRANSFERS_OWNER]: { published_at: ['UPDATE'] } },
+  },
+  // Queued campus-to-learning events (Milestone 2 task 16, SRS §19): only
+  // the course definers' owner reads and writes them, through the triggers
+  // and the worker definers.
+  {
+    table: 'sis.lms_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: { [SIS_COURSES_OWNER]: { published_at: ['UPDATE'] } },
   },
   // Staff told that an accepted applicant is not enrolled yet (owner
   // decision 2026-12-24): only the definers' owner reads and writes it.
@@ -3390,6 +3433,22 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     ),
   },
   {
+    // A withdrawal's unpaid-rest note and its facts (Milestone 2 task 6
+    // follow-up), append-only; the entitlement is set by its guard.
+    table: 'finance.withdrawal_rest_notes',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: FINANCE_DOCUMENT_READERS,
+    columnGrants: apiInserts([
+      'tenant_id',
+      'credit_note_id',
+      'invoice_id',
+      'withdrawn_on',
+      'term_starts_on',
+      'term_ends_on',
+    ]),
+  },
+  {
     table: 'finance.credit_note_lines',
     kind: 'T',
     scopeColumns: ['tenant_id'],
@@ -4206,6 +4265,51 @@ const REPORT_EXPORT_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * The classroom projections of the campus record (Milestone 2 task 16; SRS
+ * §19, D9): app roles read; only fn_classroom_roster writes, through the
+ * definers the worker calls. The roster is behind the section wall (kind C,
+ * task 13).
+ */
+const CLASSROOM_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'classroom.course_offerings',
+    kind: 'G',
+    scopeColumns: [],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [CLASSROOM_ROSTER_OWNER]: ['SELECT', 'INSERT', 'UPDATE'],
+    },
+  },
+  {
+    table: 'classroom.section_rosters',
+    kind: 'C',
+    scopeColumns: ['section_id', 'student_id', 'delivering_tenant_id'],
+    grants: {
+      app_api_hq: ['SELECT'],
+      [CLASSROOM_ROSTER_OWNER]: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+    },
+    // Classmates never learn a student's franchise: app_api reads every
+    // column but the delivering tenant (cross-tenant review, task M2-16).
+    columnGrants: {
+      app_api: columns('SELECT', [
+        'course_enrollment_id',
+        'section_id',
+        'student_id',
+        'course_offering_id',
+        'synced_at',
+      ]),
+    },
+  },
+  {
+    table: 'classroom.projection_versions',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [CLASSROOM_ROSTER_OWNER]: ['SELECT', 'INSERT', 'UPDATE'] },
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -4543,6 +4647,74 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...PRIVACY_TABLES,
   ...PRIVACY_CORE_TABLES,
   ...SERVICES_TABLES,
+  ...CLASSROOM_TABLES,
+  // AI agent runs (Milestone 2 task 17; data model 2.10, 2.19.9): the
+  // gateway only inserts, column by column (no created_at); no reader yet.
+  {
+    table: 'ai.agent_runs',
+    kind: 'M',
+    scopeColumns: ['tenant_id', 'student_id', 'person_id'],
+    grants: {},
+    columnGrants: {
+      app_ai_gateway: columns('INSERT', [
+        'tenant_id',
+        'id',
+        'student_id',
+        'person_id',
+        'conversation_id',
+        'agent_config_version_id',
+        'purpose',
+        'caller_client_id',
+        'outcome',
+        'error_code',
+        'provider',
+        'model_id',
+        'inference_profile',
+        'inference_geo',
+        'input_s3_key',
+        'input_sha256',
+        'input_bytes',
+        'output_s3_key',
+        'output_sha256',
+        'output_bytes',
+        'input_tokens',
+        'output_tokens',
+        'attempts',
+        'latency_ms',
+        'correlation_id',
+      ]),
+    },
+  },
+  // The AI agent registry (Milestone 2 task 18a; data model 2.10): kind G,
+  // written by no app role yet (the HQ routes of task 18b); the gateway
+  // reads it only through ai.callable_agent_version() (owner fn_ai_registry).
+  {
+    table: 'ai.agent_configs',
+    kind: 'G',
+    scopeColumns: [],
+    grants: {},
+    columnGrants: { [AI_REGISTRY_OWNER]: columns('SELECT', ['id', 'kind']) },
+  },
+  {
+    table: 'ai.agent_config_versions',
+    kind: 'G',
+    scopeColumns: [],
+    grants: {},
+    columnGrants: {
+      [AI_REGISTRY_OWNER]: columns('SELECT', [
+        'id',
+        'agent_config_id',
+        'provider',
+        'model_id',
+        'status',
+        'content_revision',
+      ]),
+    },
+  },
+  { table: 'ai.agent_config_tools', kind: 'G', scopeColumns: [], grants: {} },
+  { table: 'ai.agent_config_sources', kind: 'G', scopeColumns: [], grants: {} },
+  { table: 'ai.evaluations', kind: 'G', scopeColumns: [], grants: {} },
+  { table: 'ai.agent_version_approvals', kind: 'G', scopeColumns: [], grants: {} },
 ];
 
 /**
@@ -4682,6 +4854,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   ],
   'app.hq_tenant_id()': [
     ...ALL_LOGIN_ROLES,
+    AI_REGISTRY_OWNER,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
@@ -4722,6 +4895,17 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'audit.events_insert_guard()': [],
   'audit.add_truncate_guards()': [],
   'audit.maintain_partitions()': [],
+  // AI agent runs (Milestone 2 task 17): partition helpers, owner only.
+  'ai.add_truncate_guards()': [],
+  'ai.maintain_partitions()': [],
+  // The agent registry (Milestone 2 task 18a): lifecycle triggers run
+  // without an EXECUTE check; the gateway's one read.
+  'ai.guard_agent_config()': [],
+  'ai.guard_version_insert()': [],
+  'ai.guard_version_update()': [],
+  'ai.guard_version_part()': [],
+  'ai.guard_version_fact()': [],
+  'ai.callable_agent_version(uuid, text, uuid)': ['app_ai_gateway'],
   // Tenant-tree audit events (task 9): a trigger function.
   'core.audit_tenant_tree_change()': [],
   // Outbox, idempotency and status history (task 10). Trigger functions run
@@ -4752,6 +4936,16 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   ],
   'core.accept_invitation(text)': ['app_api'],
   'core.invite_member(uuid, text, text, bytea, integer, bytea)': ['app_api', 'app_api_hq'],
+  // The invitation email (Milestone 2 task 3): the API creates with the
+  // encrypted address; the worker reads, re-tokens and clears it.
+  'core.invite_member_v2(uuid, text, text, bytea, integer, bytea, uuid)': ['app_api', 'app_api_hq'],
+  'core.invitation_email_facts(uuid)': ['app_worker'],
+  'core.issue_invitation_token(uuid, bytea, integer)': ['app_worker'],
+  'core.invitation_emails_to_clear(uuid, uuid, integer)': ['app_worker'],
+  'core.clear_invitation_email(uuid, uuid)': ['app_worker'],
+  // Row triggers on core.invitations (Milestone 2 task 3): nobody calls them.
+  'core.refuse_invitation_without_address()': [],
+  'core.clear_invitation_email_on_erasure()': [],
   'core.revoke_invitation(uuid, uuid)': ['app_api', 'app_api_hq'],
   'core.create_staff_person(uuid, text, text, bytea, integer, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, timestamp with time zone)':
     ['app_api', 'app_api_hq'],
@@ -5072,6 +5266,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // check of the two franchise codes and the invoker helper of the
   // triggers, for app_api (policies and triggers run as the caller).
   'core.caller_holds_remediation_permission(uuid, text)': ['app_api'],
+  // The staff list's display names (Milestone 2 task 4).
+  'core.caller_reads_staff_names(uuid)': ['app_api'],
   'franchise.remediation_franchise_writer(oid, uuid)': ['app_api'],
   'core.renewal_notice_recipients(uuid, text, uuid)': [FRANCHISE_RENEWAL_OWNER],
   'core.franchise_lifecycle_status(uuid)': [FRANCHISE_RENEWAL_OWNER],
@@ -5156,10 +5352,19 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_invoice_award_text()': [],
   'finance.match_checkout_award()': [],
   'finance.payer_invoice_award(uuid)': ['app_api'],
+  // Pilot report follow-ups (Milestone 2 task 8): a trigger function.
+  'finance.copy_invoice_line_intake()': [],
   // Refund follow-ups (Milestone 2 task 6): the unpaid-rest credit lines for
   // app_api, the credit note link guard and the notice trigger (trigger
   // functions), the worker's notice definers.
   'finance.withdrawal_credit_lines(uuid, uuid)': ['app_api'],
+  // The unpaid rest of a withdrawal with nothing to refund (task 6 follow-up).
+  'finance.tuition_credit_lines(uuid, uuid, bigint)': ['app_api'],
+  'finance.withdrawal_rest_lines(uuid, uuid, date, date, date)': ['app_api'],
+  'finance.withdrawal_entitlement_minor(uuid, uuid, date, date, date)': ['app_api'],
+  'finance.guard_withdrawal_rest_note()': [],
+  'finance.guard_withdrawal_rest_issue()': [],
+  'finance.guard_refund_rest_note()': [],
   'finance.guard_refund_credit_note()': [],
   'finance.queue_refund_notice()': [],
   'finance.pending_refund_notices(integer)': ['app_worker'],
@@ -5623,6 +5828,17 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.transferred_away_from_caller(uuid)': ['app_api'],
   'sis.set_transfer_delivering_tenant()': [],
   'sis.pending_transfer_notices(integer)': ['app_worker'],
+  // Campus-to-learning events (Milestone 2 task 16): the queue trigger runs
+  // without an EXECUTE check; the worker publishes and reads the state; the
+  // classroom definers apply it (the version claim only as their owner).
+  'sis.queue_lms_event()': [],
+  'sis.pending_lms_events(integer)': ['app_worker'],
+  'sis.mark_lms_event_published(uuid, uuid)': ['app_worker'],
+  'sis.course_enrollment_roster_state(uuid)': ['app_worker'],
+  'sis.course_offering_lms_state(uuid)': ['app_worker'],
+  'classroom.claim_projection_version(text, uuid, bigint)': [],
+  'classroom.apply_roster_state(uuid, bigint, uuid, uuid, uuid, text, uuid)': ['app_worker'],
+  'classroom.apply_offering_state(uuid, bigint, uuid, uuid, text)': ['app_worker'],
   'sis.mark_transfer_notice_published(uuid)': ['app_worker'],
   'sis.transfer_notice(uuid)': ['app_worker'],
   'sis.franchise_open_links(uuid)': [FRANCHISE_EXIT_OWNER],
@@ -5764,6 +5980,20 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'services.guard_helpdesk_ticket_delete_v2()': [],
   'services.retention_ticket_keys(uuid, uuid, integer)': ['app_worker'],
   'services.destroy_ticket_key_for_retention(uuid, uuid)': ['app_worker'],
+  // Task 67c follow-ups: privacy's and sis's answers for the helpdesk owner
+  // only; the erasure of a person's ticket keys for app_api; the retention
+  // v2 pair (an accessibility case kept while its accommodation applies) for
+  // app_worker; the request guard's v2 copy.
+  'privacy.erasure_allows_services(uuid, uuid)': [HELPDESK_OWNER],
+  'privacy.person_erasure_started(uuid)': [HELPDESK_OWNER],
+  'services.guard_ticket_requester_erasure()': [],
+  'privacy.guard_dsr_request_change_v2()': [],
+  'sis.case_accommodation_applies(uuid, uuid)': [HELPDESK_OWNER],
+  'services.ticket_key_due_v2(services.tickets, timestamp with time zone)': [],
+  'services.retention_ticket_keys_v2(uuid, uuid, integer)': ['app_worker'],
+  'services.destroy_ticket_key_for_retention_v2(uuid, uuid)': ['app_worker'],
+  'services.erasure_ticket_keys(uuid, uuid)': ['app_api'],
+  'services.destroy_ticket_key_for_erasure(uuid, uuid, uuid, uuid)': ['app_api'],
   // Enrolment letters (Milestone 1 task 58): core answers the two letter
   // checks to the letter owner only; the helpers run as that owner; the
   // API calls the steps, the reads and the public verification.

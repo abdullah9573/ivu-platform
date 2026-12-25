@@ -14,6 +14,8 @@ import { maintainOutbox } from './maintenance.js';
 //                                          dropped one per transaction (maintenance.ts)
 //   notifications.maintain_partitions()    email delivery partitions ahead
 //                                          (Milestone 1 task 7)
+//   ai.maintain_partitions()               agent-run partitions ahead and guarded
+//                                          (Milestone 2 task 17)
 // then the partition checks (PG-7, D10). Locally run it at least weekly; in
 // AWS pg_cron runs the same functions as the owner (Milestone 1 task 10).
 
@@ -39,9 +41,12 @@ async function main(): Promise<number> {
     );
     const outbox = await maintainOutbox(client);
     await client.query('SELECT notifications.maintain_partitions()');
+    const aiRuns = await client.query<{ guarded: number }>(
+      'SELECT ai.maintain_partitions() AS guarded',
+    );
     write(
       process.stdout,
-      `audit partitions guarded: ${audit.rows[0]?.guarded ?? 0}; outbox partitions dropped: ${outbox.dropped}, skipped (busy locks): ${outbox.skipped}`,
+      `audit partitions guarded: ${audit.rows[0]?.guarded ?? 0}; agent-run partitions guarded: ${aiRuns.rows[0]?.guarded ?? 0}; outbox partitions dropped: ${outbox.dropped}, skipped (busy locks): ${outbox.skipped}`,
     );
     if (outbox.lockBusy) {
       write(process.stderr, 'an outbox lock was busy; the rest is done on the next run');

@@ -32,6 +32,7 @@ export {
 } from './requests/application/exports.js';
 export {
   approveRequestErasure,
+  closeHeldErasure,
   confirmErasureTask,
   executeErasure,
   planRequestErasure,

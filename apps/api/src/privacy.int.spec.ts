@@ -31,6 +31,7 @@ import {
   acceptIntake,
   approveExport,
   approveRequestErasure,
+  closeHeldErasure,
   cancelLegalHoldRelease,
   confirmErasureTask,
   createExportLink,
@@ -434,8 +435,9 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       await asOwnerRole(DB, 'fn_core_memberships', async (client) => {
         await client.query(
           `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
-             token_sha256, invited_by, expires_at, status, accepted_at, accepted_person_id)
-           VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'accepted', now(), $6)`,
+             token_sha256, invited_by, expires_at, status, accepted_at, accepted_person_id,
+             email_enc, email_dek_id)
+           VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'accepted', now(), $6, '\\x01'::bytea, gen_random_uuid())`,
           [
             HQ_TENANT_ID,
             invitationId,
@@ -452,15 +454,17 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         ] as const) {
           await client.query(
             `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
-               token_sha256, invited_by, expires_at, status)
-             VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', $6)`,
+               token_sha256, invited_by, expires_at, status,
+             email_enc, email_dek_id)
+             VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', $6, '\\x01'::bytea, gen_random_uuid())`,
             [HQ_TENANT_ID, id, hmac, Buffer.alloc(32, token), runbookA.personId, status],
           );
         }
         await client.query(
           `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
-             token_sha256, invited_by, expires_at, status, accepted_at, accepted_person_id)
-           VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'accepted', now(), $6)`,
+             token_sha256, invited_by, expires_at, status, accepted_at, accepted_person_id,
+             email_enc, email_dek_id)
+           VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'accepted', now(), $6, '\\x01'::bytea, gen_random_uuid())`,
           [
             HQ_TENANT_ID,
             acceptedByOtherId,
@@ -545,9 +549,12 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
           id: string;
           email_hmac: Buffer;
           status: string;
-        }>('SELECT id::text AS id, email_hmac, status FROM core.invitations WHERE id = ANY ($1)', [
-          [invitationId, pendingId, revokedId, otherId, acceptedByOtherId],
-        ]);
+          has_email: boolean;
+        }>(
+          `SELECT id::text AS id, email_hmac, status, email_enc IS NOT NULL AS has_email
+             FROM core.invitations WHERE id = ANY ($1)`,
+          [[invitationId, pendingId, revokedId, otherId, acceptedByOtherId]],
+        );
         return new Map(found.map((row) => [row.id, row]));
       });
       expect(invitations.get(invitationId)!.email_hmac.equals(invitationHmac)).toBe(false);
@@ -556,6 +563,12 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         expect(invitations.get(id)!.email_hmac.equals(addressHmac)).toBe(false);
         expect(invitations.get(id)!.status).toBe('revoked');
       }
+      // The erasure clears each erased invitation's encrypted address at once
+      // (Milestone 2 task 3); the key goes in the daily sweep.
+      for (const id of [invitationId, pendingId, revokedId]) {
+        expect(invitations.get(id)!.has_email).toBe(false);
+      }
+      expect(invitations.get(acceptedByOtherId)!.has_email).toBe(true);
       // Each revoked pending invitation is audited in its tenant, codes only.
       const revokedAudit = await auditActions(pendingId);
       expect(revokedAudit.map((row) => [row.action, row.reason_code])).toEqual([
@@ -721,6 +734,60 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
       expect(await canDecrypt(name)).toBe(false);
     });
 
+    it('closes an approved erasure a later hold stopped, only for that hold (M1-67c follow-up)', async () => {
+      const subject = await registerFakePerson(api, keyStore, fakeEmail('subject-cancel'));
+      const requestId = await subjectRequest(subject, 'erase');
+      await verify(officerA, requestId);
+      await plan(officerA, requestId);
+      const failing = Object.create(keyStore) as LocalKeyStore;
+      failing.destroyDataKey = () => Promise.reject(new Error('example outage'));
+      await expect(
+        approveRequestErasure(api.writer, failing, {
+          caller: await staff(officerB),
+          idempotency: idem('POST /v1/privacy-requests/:requestId/approve-erasure'),
+          requestId,
+        }),
+      ).rejects.toThrow('example outage');
+      const close = async (by: FakePerson) =>
+        closeHeldErasure(api.writer, {
+          caller: await staff(by),
+          idempotency: idem('POST /v1/privacy-requests/:requestId/erasure/close-held'),
+          requestId,
+        });
+      // No hold: an approved erasure is never closed.
+      expect(await problemOf(close(officerA))).toMatchObject({
+        status: 409,
+        code: 'privacy.legal_hold_missing',
+      });
+      await hold(officerC, 'person', subject.personId);
+      // The plain reject step never takes an approved erasure.
+      const refusalBasis = 'legal_hold';
+      expect(
+        await problemOf(
+          rejectRequest(api.writer, {
+            caller: await staff(officerA),
+            idempotency: idem('POST /v1/privacy-requests/:requestId/reject', { refusalBasis }),
+            requestId,
+            body: { refusalBasis },
+          }),
+        ),
+      ).toMatchObject({ status: 409, code: 'privacy.request_status_invalid' });
+      // Four eyes: the officer who placed the hold does not close the erasure.
+      expect(await problemOf(close(officerC))).toMatchObject({
+        status: 409,
+        code: 'privacy.legal_hold_missing',
+      });
+      const closed = await close(officerA);
+      expect(closed.request).toMatchObject({ status: 'rejected', refusalBasis: 'legal_hold' });
+      // The key step that did not run stays pending, as the record of it.
+      expect(closed.request.tasks.find((task) => task.target === 'key_store')?.status).toBe(
+        'pending',
+      );
+      expect((await auditActions(requestId)).map((row) => row.action)).toContain(
+        'privacy.dsr_request.rejected',
+      );
+    });
+
     it('refuses to erase a person who still holds a staff membership (offboard first)', async () => {
       // Refused when planned (the service) ...
       const staffSubject = await hqHolder('registrar');
@@ -822,8 +889,9 @@ describe('privacy requests, legal holds and retention (M1-46)', () => {
         ] as const) {
           await client.query(
             `INSERT INTO core.invitations (tenant_id, id, kind, email_hmac, email_hmac_key_version,
-               token_sha256, invited_by, expires_at, status)
-             VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'pending')`,
+               token_sha256, invited_by, expires_at, status,
+             email_enc, email_dek_id)
+             VALUES ($1, $2, 'staff', $3, 1, $4, $5, now() + interval '1 day', 'pending', '\\x01'::bytea, gen_random_uuid())`,
             [HQ_TENANT_ID, id, addressHmac, Buffer.alloc(32, token), runbookA.personId],
           );
         }

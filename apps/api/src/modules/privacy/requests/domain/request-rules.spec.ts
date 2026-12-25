@@ -129,7 +129,12 @@ describe('deadline extension', () => {
 });
 
 describe("the officer's next steps", () => {
-  const base = { receivedVia: 'self_service', intakeApproved: false, extended: false } as const;
+  const base = {
+    receivedVia: 'self_service',
+    intakeApproved: false,
+    extended: false,
+    held: false,
+  } as const;
 
   it('asks a second officer to accept a request recorded for someone else first', () => {
     expect(
@@ -160,6 +165,10 @@ describe("the officer's next steps", () => {
     expect(allowedRequestActions({ ...base, kind: 'erase', status: 'approved' })).toEqual([
       'resume_erasure',
     ]);
+    // A later hold: the erasure may also be closed as refused (task 67c follow-ups).
+    expect(
+      allowedRequestActions({ ...base, kind: 'erase', status: 'approved', held: true }),
+    ).toEqual(['resume_erasure', 'close_held_erasure']);
     expect(allowedRequestActions({ ...base, kind: 'access', status: 'completed' })).toEqual([]);
     expect(
       allowedRequestActions({ ...base, kind: 'rectify', status: 'in_progress', extended: true }),
