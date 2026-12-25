@@ -43,7 +43,6 @@ export const SCRATCH_DATABASES = [
   'scratch_academic',
   'scratch_student_template',
   'scratch_section_template',
-  'scratch_classroom_videos',
   'scratch_template',
   'scratch_kit',
   'scratch_outbox',

@@ -15,7 +15,7 @@ function fake(): FakeVideoProvider {
 async function signed(provider = fake(), viewerId = VIEWER): Promise<string> {
   return provider.signPlayback({
     kind: 'video',
-    providerRef: 'fake_example01',
+    playbackRef: 'fakeplay_example01',
     viewerId,
     expiresAt: new Date(NOW.getTime() + 300_000),
   });

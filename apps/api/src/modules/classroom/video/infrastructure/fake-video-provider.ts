@@ -1,13 +1,19 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { SignedPlaybackRequest, VideoProvider } from '../domain/video-provider.js';
+import type {
+  IngestedVideo,
+  SignedPlaybackRequest,
+  VideoProvider,
+} from '../domain/video-provider.js';
 
 // The local video provider (Milestone 2 task 26): development and test only
-// (config refuses `local-fake` in production). It serves local files through
-// URLs signed with HMAC-SHA256 over the media kind, reference, viewer and
-// expiry, as Mux signs its playback tokens; verify() is what the local file
-// server (and the tests) use to refuse an expired or altered URL.
+// (config refuses `local-fake` in production, and so does the constructor).
+// It signs local playback URLs with HMAC-SHA256 over the media kind, playback
+// reference, viewer and expiry, as Mux signs its playback tokens, and
+// verify() refuses an expired or altered URL. It serves no media yet: a
+// development file route comes with the first task that plays a video
+// (tasks 25 and 31), which will call verify() before it serves.
 
-/** Where the fake's signed URLs point (the local video file server). */
+/** Where the fake's signed URLs point (a local development address). */
 export const FAKE_VIDEO_BASE_URL = 'http://localhost:4100/fake-video';
 
 /** Why the fake refuses a URL, or `valid`. */
@@ -27,14 +33,15 @@ export class FakeVideoProvider implements VideoProvider {
     this.secret = options.secret;
   }
 
-  ingest(): Promise<string> {
-    return Promise.resolve(`fake_${randomUUID().replaceAll('-', '')}`);
+  ingest(): Promise<IngestedVideo> {
+    const id = randomUUID().replaceAll('-', '');
+    return Promise.resolve({ assetRef: `fakeasset_${id}`, playbackRef: `fakeplay_${id}` });
   }
 
   signPlayback(request: SignedPlaybackRequest): Promise<string> {
     const exp = Math.floor(request.expiresAt.getTime() / 1000);
-    const sig = this.signature(request.kind, request.providerRef, request.viewerId, exp);
-    const url = new URL(`${FAKE_VIDEO_BASE_URL}/${request.kind}/${request.providerRef}`);
+    const sig = this.signature(request.kind, request.playbackRef, request.viewerId, exp);
+    const url = new URL(`${FAKE_VIDEO_BASE_URL}/${request.kind}/${request.playbackRef}`);
     url.searchParams.set('viewer', request.viewerId);
     url.searchParams.set('exp', String(exp));
     url.searchParams.set('sig', sig);
