@@ -51,6 +51,8 @@ import { createCalendar, createIntake, createSession } from './modules/sis/index
 // used only by this file.
 
 const DB = 'scratch_franchise_exit';
+/** An encrypted-envelope placeholder the table checks accept (fake bytes). */
+const ENVELOPE = `decode('49564501' || repeat('00', 40), 'hex')`;
 
 function idem(route: string, body: unknown = {}): IdempotencyRequest {
   return {
@@ -185,7 +187,11 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
   }
 
   /** A student of `tenantId` with one active enrollment through it. */
-  async function enrol(person: FakePerson, tenantId: string): Promise<void> {
+  async function enrol(
+    person: FakePerson,
+    tenantId: string,
+    applicationId: string = randomUUID(),
+  ): Promise<void> {
     counter += 1;
     const enrollmentId = randomUUID();
     await asTableOwner(
@@ -211,7 +217,7 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
             FIXTURE_PROGRAM_VERSION,
             intakeId,
             tenantId,
-            randomUUID(),
+            applicationId,
             randomUUID(),
           ],
         );
@@ -222,6 +228,113 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
       { tenantIds: [tenantId], personId: null, scopeAll: false },
       (tx) => tx.execute(sql`SELECT core.link_student(${person.personId}::uuid)`),
     );
+  }
+
+  /**
+   * Admissions rows of the franchise, its centre and another franchise
+   * (Milestone 2 task 10), written as the table owner: catalog entries,
+   * applications in several states and a contacted lead.
+   */
+  const rows = {
+    entryPublished: randomUUID(),
+    entryDraft: randomUUID(),
+    entryCentre: randomUUID(),
+    entryOther: randomUUID(),
+    submitted: randomUUID(),
+    offered: randomUUID(),
+    accepted: randomUUID(),
+    enrolledAccepted: randomUUID(),
+    held: randomUUID(),
+    heldPerson: randomUUID(),
+    hold: randomUUID(),
+    rejected: randomUUID(),
+    centreReview: randomUUID(),
+    otherSubmitted: randomUUID(),
+    draft: randomUUID(),
+    lead: randomUUID(),
+  };
+
+  async function admissionsFixtures(): Promise<void> {
+    const entry = (id: string, tenant: string, status: 'draft' | 'published') =>
+      status === 'draft'
+        ? `('${tenant}', '${id}', '${FIXTURE_PROGRAM_VERSION}', '${intakeId}', 'XA', 'hybrid',
+            now() - interval '1 day', 'draft', NULL, '${registrar.personId}', NULL, NULL)`
+        : `('${tenant}', '${id}', '${FIXTURE_PROGRAM_VERSION}', '${intakeId}', 'XA', 'online',
+            now() - interval '1 day', 'published', '${randomUUID()}', '${registrar.personId}',
+            '${registrar.personId}', now())`;
+    const application = (
+      id: string,
+      entryId: string,
+      tenant: string | null,
+      status: string,
+      person: string = randomUUID(),
+    ) =>
+      tenant === null
+        ? `('${id}', '${randomUUID()}', '${entryId}', '${intakeId}', '${FIXTURE_PROGRAM_VERSION}',
+            NULL, NULL, '${randomUUID()}', now(), '${randomUUID()}', ${ENVELOPE}, 'draft', NULL)`
+        : `('${id}', '${person}', '${entryId}', '${intakeId}', '${FIXTURE_PROGRAM_VERSION}',
+            '${tenant}', 'A2099-${String(Math.floor(Math.random() * 9e6) + 1e6)}',
+            '${randomUUID()}', now(), '${randomUUID()}', ${ENVELOPE}, '${status}', now())`;
+    await asTableOwner(
+      ['admissions.catalog_entries', 'admissions.applications', 'admissions.leads'],
+      async (client) => {
+        // The timeline triggers record a signed-in person's step; these rows
+        // are fixtures, written with them off inside this transaction.
+        await client.query('ALTER TABLE admissions.applications DISABLE TRIGGER record_status');
+        await client.query('ALTER TABLE admissions.leads DISABLE TRIGGER record_status');
+        await client.query('ALTER TABLE admissions.leads DISABLE TRIGGER guard_change_v2');
+        await client.query(`
+          INSERT INTO admissions.catalog_entries (tenant_id, id, program_version_id, intake_id,
+            country_code, delivery_mode, published_from, status, program_authorization_id,
+            created_by, published_by, published_at) VALUES
+            ${entry(rows.entryPublished, franchise, 'published')},
+            ${entry(rows.entryDraft, franchise, 'draft')},
+            ${entry(rows.entryCentre, centre, 'published')},
+            ${entry(rows.entryOther, otherFranchise, 'published')}`);
+        await client.query(`
+          INSERT INTO admissions.applications (id, person_id, catalog_entry_id, intake_id,
+            program_version_id, handling_tenant_id, application_number, policy_version_id,
+            policy_accepted_at, answers_dek_id, form_answers_enc, status, submitted_at) VALUES
+            ${application(rows.submitted, rows.entryPublished, franchise, 'submitted')},
+            ${application(rows.offered, rows.entryPublished, franchise, 'offer_made')},
+            ${application(rows.accepted, rows.entryPublished, franchise, 'accepted')},
+            ${application(rows.enrolledAccepted, rows.entryPublished, franchise, 'accepted')},
+            ${application(rows.held, rows.entryPublished, franchise, 'submitted', rows.heldPerson)},
+            ${application(rows.rejected, rows.entryPublished, franchise, 'rejected')},
+            ${application(rows.centreReview, rows.entryCentre, centre, 'under_review')},
+            ${application(rows.otherSubmitted, rows.entryOther, otherFranchise, 'submitted')},
+            ${application(rows.draft, rows.entryPublished, null, 'draft')}`);
+        await client.query(
+          `INSERT INTO admissions.leads (tenant_id, id, catalog_entry_id, campaign_source, status,
+             dek_id, given_name_enc, family_name_enc, email_enc, email_hmac, hmac_key_version,
+             first_contact_at, first_contact_method, first_contact_by, created_by)
+           VALUES ($1, $2, $3, 'example', 'contacted', $4, ${ENVELOPE}, ${ENVELOPE}, ${ENVELOPE},
+                   decode(repeat('ab', 32), 'hex'), 1, now(), 'email', $5, $5)`,
+          [franchise, rows.lead, rows.entryPublished, randomUUID(), registrar.personId],
+        );
+        await client.query('ALTER TABLE admissions.applications ENABLE TRIGGER record_status');
+        await client.query('ALTER TABLE admissions.leads ENABLE TRIGGER record_status');
+        await client.query('ALTER TABLE admissions.leads ENABLE TRIGGER guard_change_v2');
+      },
+    );
+    // A legal hold on one applicant (SEC-08), placed as the table owner.
+    await holdRow(
+      `INSERT INTO privacy.legal_holds (tenant_id, id, scope_type, scope_id, reason_code,
+         case_reference, placed_by)
+       VALUES ('${HQ_TENANT_ID}', '${rows.hold}', 'person', '${rows.heldPerson}', 'litigation',
+               'CASE-EXAMPLE-1', '${registrar.personId}')`,
+    );
+  }
+
+  /** One statement on privacy.legal_holds as the table owner (a fixture). */
+  async function holdRow(statement: string): Promise<void> {
+    await asTableOwner(['privacy.legal_holds'], async (client) => {
+      await client.query('ALTER TABLE privacy.legal_holds DISABLE TRIGGER guard_change');
+      await client.query('ALTER TABLE privacy.legal_holds DISABLE TRIGGER record_status');
+      await client.query(statement);
+      await client.query('ALTER TABLE privacy.legal_holds ENABLE TRIGGER guard_change');
+      await client.query('ALTER TABLE privacy.legal_holds ENABLE TRIGGER record_status');
+    });
   }
 
   /** What the student reads of their own record (self scope, D4). */
@@ -313,8 +426,10 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
       })
     ).value.id;
     student = await registerFakePerson(api, keyStore, fakeEmail('student'));
-    await enrol(student, franchise);
+    // The student's enrollment came from an accepted application (task 10).
+    await enrol(student, franchise, rows.enrolledAccepted);
     await enrol(await registerFakePerson(api, keyStore, fakeEmail('centre-student')), centre);
+    await admissionsFixtures();
   }, 240_000);
 
   afterAll(async () => {
@@ -408,9 +523,28 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
     // The student reads their record throughout.
     expect(await ownEnrollments(student)).toBe(1);
 
-    // Move students: their links close; the record stays with HQ.
+    // Move students: their links close; the record stays with HQ. The
+    // franchise's live applications move to HQ too, but one is under a legal
+    // hold (SEC-08): it stays, and the step is not stamped (Milestone 2
+    // task 10).
+    expect(await problemOf(moveExitStudents(api.writer, await writeOf(directorA)))).toEqual({
+      status: 409,
+      code: 'franchise.exit_applications_left',
+    });
+    const waiting = await readExitCase(api.writer, await callerOf(directorA), franchise);
+    expect(waiting.studentsMovedAt).toBeNull();
+    expect(waiting.blockers).toEqual(['franchise.exit_students_not_moved']);
+    // Once the hold is released, the step runs again and is stamped.
+    await holdRow(
+      `UPDATE privacy.legal_holds
+          SET release_requested_by = '${registrar.personId}', release_requested_at = now(),
+              release_reason_code = 'matter_closed', released_by = '${directorB.personId}',
+              released_at = now()
+        WHERE id = '${rows.hold}'`,
+    );
     const moved = await moveExitStudents(api.writer, await writeOf(directorA));
-    expect(moved.body.changed).toBe(2);
+    // The links were already ended by the first run (safe to repeat).
+    expect(moved.body.changed).toBe(0);
     expect(moved.body.exitCase.blockers).toEqual([]);
     expect(await ownEnrollments(student)).toBe(1);
     // HQ, the successor, serves the student: a registrar (HQ scope, not
@@ -448,6 +582,114 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
     const after = await readExitCase(api.writer, await callerOf(directorA), franchise);
     expect(after.blockers).toEqual([]);
     expect(after.studentsMovedBy).toBe(directorA.personId);
+  });
+
+  // Reads what the main exit test's "move students" step did (runs after it).
+  it("withdrew the ended franchise's entries and moved its live applications to HQ (M2-10)", async () => {
+    const client = await connect(MIGRATOR_ROLE, DB);
+    try {
+      await client.query('BEGIN');
+      await client.query('ALTER TABLE admissions.catalog_entries NO FORCE ROW LEVEL SECURITY');
+      await client.query('ALTER TABLE admissions.applications NO FORCE ROW LEVEL SECURITY');
+      await client.query('ALTER TABLE admissions.status_history NO FORCE ROW LEVEL SECURITY');
+      const entries = await client.query<{ id: string; status: string; reason: string | null }>(
+        `SELECT id::text, status, withdrawal_reason_code AS reason FROM admissions.catalog_entries
+          WHERE id = ANY ($1::uuid[])`,
+        [[rows.entryPublished, rows.entryDraft, rows.entryCentre, rows.entryOther]],
+      );
+      const entryOf = (id: string) => entries.rows.find((row) => row.id === id);
+      for (const id of [rows.entryPublished, rows.entryDraft, rows.entryCentre]) {
+        expect(entryOf(id)).toMatchObject({ status: 'withdrawn', reason: 'no_longer_offered' });
+      }
+      expect(entryOf(rows.entryOther)?.status).toBe('published');
+
+      const apps = await client.query<{ id: string; tenant: string | null; status: string }>(
+        `SELECT id::text, handling_tenant_id::text AS tenant, status FROM admissions.applications
+          WHERE id = ANY ($1::uuid[])`,
+        [Object.values(rows)],
+      );
+      const appOf = (id: string) => apps.rows.find((row) => row.id === id);
+      // Live applications continue with HQ, in the same status.
+      expect(appOf(rows.submitted)).toMatchObject({ tenant: HQ_TENANT_ID, status: 'submitted' });
+      expect(appOf(rows.offered)).toMatchObject({ tenant: HQ_TENANT_ID, status: 'offer_made' });
+      // The once-held application moved on the second run.
+      expect(appOf(rows.held)).toMatchObject({ tenant: HQ_TENANT_ID, status: 'submitted' });
+      expect(appOf(rows.centreReview)).toMatchObject({
+        tenant: HQ_TENANT_ID,
+        status: 'under_review',
+      });
+      // Decided ones keep their history; another franchise's stay; a draft
+      // has no handling tenant.
+      expect(appOf(rows.rejected)?.tenant).toBe(franchise);
+      // An accepted application waiting for its enrollment moves (the gate
+      // refuses an ended tenant); an enrolled one keeps its history.
+      expect(appOf(rows.accepted)).toMatchObject({ tenant: HQ_TENANT_ID, status: 'accepted' });
+      expect(appOf(rows.enrolledAccepted)?.tenant).toBe(franchise);
+      expect(appOf(rows.otherSubmitted)?.tenant).toBe(otherFranchise);
+      expect(appOf(rows.draft)?.tenant).toBeNull();
+      const history = await client.query<{ n: number }>(
+        `SELECT count(*)::integer AS n FROM admissions.status_history
+          WHERE entity_type = 'admissions.application_handler' AND reason_code = 'franchise_closed'
+            AND actor_id = $1`,
+        [directorA.personId],
+      );
+      expect(history.rows[0]!.n).toBe(5);
+    } finally {
+      await client.query('ROLLBACK');
+      await client.end();
+    }
+  });
+
+  it('refuses a submission or a lead conversion under the ended franchise (M2-10)', async () => {
+    /** One statement in a rolled-back transaction, as the owner or as the submission's role. */
+    const attempt = async (statement: string, asSubmitter = false): Promise<string> => {
+      const client = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await client.query('BEGIN');
+        if (asSubmitter) {
+          // The lead guard needs a signed-in person; the conversion runs as
+          // the submission definer's owner (the real path).
+          await client.query(`SELECT set_config('app.person_id', $1, true)`, [registrar.personId]);
+          await client.query('SET LOCAL ROLE fn_admissions_submit');
+        }
+        await client.query(statement);
+        return 'allowed';
+      } catch (error) {
+        return (error as Error).message;
+      } finally {
+        await client.query('ROLLBACK');
+        await client.end();
+      }
+    };
+    // The submission's own role, with a signed-in person, is refused.
+    expect(
+      await attempt(
+        `UPDATE admissions.applications
+                        SET status = 'submitted', submitted_at = now(),
+                            handling_tenant_id = '${franchise}', application_number = 'A2099-9999999'
+                      WHERE id = '${rows.draft}'`,
+        true,
+      ),
+    ).toContain('admissions.franchise_not_open');
+    expect(
+      await attempt(
+        `UPDATE admissions.leads
+                        SET status = 'converted', converted_application_id = '${rows.draft}'
+                      WHERE tenant_id = '${franchise}' AND id = '${rows.lead}'`,
+        true,
+      ),
+    ).toContain('admissions.franchise_not_open');
+    // Another franchise still recruits.
+    expect(
+      await attempt(
+        `UPDATE admissions.applications
+                        SET status = 'submitted', submitted_at = now(),
+                            handling_tenant_id = '${otherFranchise}',
+                            application_number = 'A2099-9999998'
+                      WHERE id = '${rows.draft}'`,
+        true,
+      ),
+    ).toBe('allowed');
   });
 
   it('exits a franchise ended before it had a student, without a teach-out plan', async () => {
