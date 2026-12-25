@@ -102,17 +102,28 @@ export async function ensureFactor(admin, person) {
   const type = person.factor === 'key' ? 'webauthn' : 'otp';
   const has = async () =>
     (await adminCall(admin, 'GET', `/users/${user.id}/credentials`)).some((c) => c.type === type);
-  if (await has()) return;
-  const role = person.factor === 'key' ? 'ivu-mfa-phishing-resistant' : 'ivu-mfa-required';
-  await waitFor(`the login-policy role of ${person.email}`, async () => {
-    const roles = await adminCall(admin, 'GET', `/users/${user.id}/role-mappings/realm`);
-    return roles.some((r) => r.name === role);
-  });
-  await waitFor(`the enrolment link of ${person.email}`, () => enrolmentLinkSent(admin, user.id));
+  const hadFactor = await has();
+  if (!hadFactor) {
+    const role = person.factor === 'key' ? 'ivu-mfa-phishing-resistant' : 'ivu-mfa-required';
+    await waitFor(`the login-policy role of ${person.email}`, async () => {
+      const roles = await adminCall(admin, 'GET', `/users/${user.id}/role-mappings/realm`);
+      return roles.some((r) => r.name === role);
+    });
+    await waitFor(`the enrolment link of ${person.email}`, () => enrolmentLinkSent(admin, user.id));
+  }
+  // After the last emailed link: a setup link sent after an earlier update
+  // can leave the email unverified with a pending action, so both are set
+  // again here, with the factor when it is missing.
+  const fresh = await findUser(admin, person.email);
+  if (hadFactor && fresh.emailVerified && (fresh.requiredActions ?? []).length === 0) return;
   const credential =
     person.factor === 'key' ? webauthnCredential(person.email) : otpCredential(person.email);
-  const fresh = await findUser(admin, person.email);
-  await adminCall(admin, 'PUT', `/users/${user.id}`, { ...fresh, credentials: [credential] });
+  await adminCall(admin, 'PUT', `/users/${user.id}`, {
+    ...fresh,
+    emailVerified: true,
+    requiredActions: [],
+    ...(hadFactor ? {} : { credentials: [credential] }),
+  });
 }
 
 /**

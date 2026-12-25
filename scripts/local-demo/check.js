@@ -36,6 +36,8 @@ async function signIn(page, journey) {
   if (await page.locator('#authenticateWebAuthnButton').count())
     await page.click('#authenticateWebAuthnButton');
   if (await page.locator('#otp').count()) {
+    // A code works once: wait for a 30-second period no earlier sign-in used.
+    await page.waitForTimeout(30_500 - (Date.now() % 30_000));
     await page.fill('#otp', totpCode(journey.email));
     await page.click('#kc-login');
   }
