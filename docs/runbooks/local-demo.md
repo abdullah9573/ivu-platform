@@ -53,7 +53,7 @@ Password for every account: `Demo-Local-Only-2027`. Staff sign in with **Sign in
 
 There is no teacher account: the role catalog has no teacher role (AI agents teach; `examiner` and `marker` are object-scoped roles granted per course offering or section).
 
-**One-time code:** `pnpm demo:otp counsellor@example.com` prints the current code, and the secret if you prefer an authenticator app.
+**One-time code:** `pnpm demo:otp counsellor@example.com` prints the current code, and the secret if you prefer an authenticator app. The codes and security keys are derived from the email and this machine's random salt (`LOCAL_DEMO_FACTOR_SALT`, which `pnpm demo:up` writes once into `.env`); if you change the salt, run `pnpm demo:reset --yes` and seed again.
 
 **Security key:** HQ privileged roles need a security key or passkey (phishing-resistant sign-in). `pnpm demo:browser` opens Chrome (or Playwright's Chromium) with a virtual security key that holds the demo keys of all HQ accounts: on Keycloak's "Sign in with Passkey" page it answers by itself. A normal browser cannot sign in as these accounts.
 

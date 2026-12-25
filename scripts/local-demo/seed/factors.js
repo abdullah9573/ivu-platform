@@ -1,8 +1,9 @@
-// Second factors of the demo people, derived from their email so every run
-// (and `pnpm demo:otp`) gets the same values: a one-time code secret (TOTP,
+// Second factors of the demo people, derived from their email and the
+// machine's random demo salt (LOCAL_DEMO_FACTOR_SALT in the git-ignored
+// /.env, written once by `pnpm demo:up`), so every run, `pnpm demo:otp` and
+// `pnpm demo:browser` get the same values: a one-time code secret (TOTP,
 // RFC 6238) and a software security key (WebAuthn, ES256). Local demo only:
-// anyone can derive them from this file, so they protect nothing and are
-// never used outside the local stack.
+// they exist only in the local stack and are never used anywhere else.
 import {
   createECDH,
   createHash,
@@ -11,9 +12,25 @@ import {
   randomBytes,
   sign,
 } from 'node:crypto';
+import { readEnvFile } from '../env.js';
 
-const DEMO_SALT = 'ivu-local-demo-only-not-a-secret';
 const TOTP_PERIOD_SECONDS = 30;
+
+/** @type {string | undefined} */
+let salt;
+
+/**
+ * The machine's random demo salt, which `pnpm demo:up` writes once into the
+ * git-ignored /.env (LOCAL_DEMO_FACTOR_SALT); never a value in the source.
+ * @returns {string} The salt.
+ */
+function demoSalt() {
+  salt ??= readEnvFile('.env').LOCAL_DEMO_FACTOR_SALT;
+  if (!salt || salt.length < 32) {
+    throw new Error('local-demo: LOCAL_DEMO_FACTOR_SALT is missing from /.env; run pnpm demo:up');
+  }
+  return salt;
+}
 
 /**
  * Derived bytes for one purpose and person.
@@ -22,7 +39,7 @@ const TOTP_PERIOD_SECONDS = 30;
  * @returns {Buffer} 32 bytes.
  */
 function derived(purpose, email) {
-  return createHmac('sha256', DEMO_SALT).update(`${purpose}:${email.toLowerCase()}`).digest();
+  return createHmac('sha256', demoSalt()).update(`${purpose}:${email.toLowerCase()}`).digest();
 }
 
 /**

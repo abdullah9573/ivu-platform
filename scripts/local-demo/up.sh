@@ -21,6 +21,11 @@ ensure_from_example "$ROOT/.env.example" "$ENV_FILE"
 ensure_from_example "$ROOT/migrator.env.example" "$ROOT/.env.migrator"
 ensure_from_example "$ROOT/refdata-sync.env.example" "$ROOT/.env.refdata-sync"
 [[ "$(env_value NODE_ENV)" == "development" ]] || demo_fail "NODE_ENV in .env must be development."
+# The machine's random salt of the demo people's second factors, once
+# (seed/factors.js); never a value in the source.
+if [[ -z "$(env_value LOCAL_DEMO_FACTOR_SALT)" ]]; then
+  set_file_value "$ENV_FILE" LOCAL_DEMO_FACTOR_SALT "$(openssl rand -hex 24)"
+fi
 # Every database, sign-in and API address in the settings files must be on
 # this machine: the steps below migrate, write and start processes on them.
 node "$ROOT/scripts/local-demo/check-settings.js" || demo_fail "the settings files must point at the local stack only."

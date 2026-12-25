@@ -64,9 +64,13 @@ function unescapeHtml(value) {
  * @returns {string | undefined} The URL.
  */
 function formAction(html, id) {
-  const match = new RegExp(`<form[^>]*id="${id}"[^>]*>`).exec(html);
-  if (!match) return undefined;
-  const action = /action="([^"]+)"/.exec(match[0]);
+  // String search, not a regular expression built from the id.
+  const at = html.indexOf(`id="${id}"`);
+  if (at < 0) return undefined;
+  const start = html.lastIndexOf('<form', at);
+  const end = html.indexOf('>', at);
+  if (start < 0 || end < 0) return undefined;
+  const action = /action="([^"]+)"/.exec(html.slice(start, end + 1));
   return action ? unescapeHtml(action[1]) : undefined;
 }
 
