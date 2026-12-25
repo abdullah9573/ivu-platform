@@ -208,7 +208,9 @@ describe('reference-data sync (task 1, D2, D23)', () => {
     if (main.files === undefined) {
       expect(
         plan.changes
-          .filter((change) => change.table === 'core.roles')
+          // New roles only: an approved update (academic_reviewer above)
+          // names its key, not its code.
+          .filter((change) => change.table === 'core.roles' && change.kind === 'insert')
           .map((change) => change.row['code']),
       ).toEqual([
         'franchise_director',
