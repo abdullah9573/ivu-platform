@@ -26,7 +26,7 @@
 --    calls the v2 pair. Task 67c's functions stay (the migrator cannot
 --    revoke on a function another role owns) and no code calls them.
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: definers owned by the NOLOGIN fn_services_helpdesk (D3), executable only by app_api (erasure) and app_worker (retention) as FUNCTION_GRANTS lists; their audit event uses the owner's existing insert policy events_insert_helpdesk_retention (20261231900400)
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: definers owned by the NOLOGIN fn_services_helpdesk (D3), executable only by app_api (erasure) and app_worker (retention) as FUNCTION_GRANTS lists; AUDIT_SCHEMA because two definers only insert one audit event each (services.ticket.key_destroyed) through the owner's existing insert policy events_insert_helpdesk_retention (20261231900400); nothing changes the audit schema
 
 -- Task 67c's due rule plus the accessibility case kept while its
 -- accommodation applies.
