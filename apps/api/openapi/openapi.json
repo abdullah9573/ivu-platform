@@ -84720,6 +84720,47 @@
                         }
                       ]
                     },
+                    "programEnrollmentId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "award": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "disclosureId": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            "awardingBody": {
+                              "type": "string"
+                            },
+                            "recognitionNotes": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "disclosureId",
+                            "awardingBody",
+                            "recognitionNotes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "lines": {
                       "type": "array",
                       "items": {
@@ -84907,6 +84948,8 @@
                     "issuedAt",
                     "taxRounding",
                     "journalEntryId",
+                    "programEnrollmentId",
+                    "award",
                     "lines",
                     "installments",
                     "subtotalMinor",
@@ -85166,6 +85209,47 @@
                               }
                             ]
                           },
+                          "programEnrollmentId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "award": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "disclosureId": {
+                                    "type": "string",
+                                    "format": "uuid",
+                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                  },
+                                  "awardingBody": {
+                                    "type": "string"
+                                  },
+                                  "recognitionNotes": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "disclosureId",
+                                  "awardingBody",
+                                  "recognitionNotes"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "subtotalMinor": {
                             "type": "string",
                             "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
@@ -85203,6 +85287,8 @@
                           "issuedAt",
                           "taxRounding",
                           "journalEntryId",
+                          "programEnrollmentId",
+                          "award",
                           "subtotalMinor",
                           "taxMinor",
                           "totalMinor",
@@ -85430,6 +85516,47 @@
                         }
                       ]
                     },
+                    "programEnrollmentId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "award": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "disclosureId": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            "awardingBody": {
+                              "type": "string"
+                            },
+                            "recognitionNotes": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "disclosureId",
+                            "awardingBody",
+                            "recognitionNotes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "lines": {
                       "type": "array",
                       "items": {
@@ -85617,6 +85744,8 @@
                     "issuedAt",
                     "taxRounding",
                     "journalEntryId",
+                    "programEnrollmentId",
+                    "award",
                     "lines",
                     "installments",
                     "subtotalMinor",
@@ -85836,6 +85965,47 @@
                         }
                       ]
                     },
+                    "programEnrollmentId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "award": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "disclosureId": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            "awardingBody": {
+                              "type": "string"
+                            },
+                            "recognitionNotes": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "disclosureId",
+                            "awardingBody",
+                            "recognitionNotes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "lines": {
                       "type": "array",
                       "items": {
@@ -86023,6 +86193,8 @@
                     "issuedAt",
                     "taxRounding",
                     "journalEntryId",
+                    "programEnrollmentId",
+                    "award",
                     "lines",
                     "installments",
                     "subtotalMinor",
@@ -86540,6 +86712,47 @@
                         }
                       ]
                     },
+                    "programEnrollmentId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "award": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "disclosureId": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            "awardingBody": {
+                              "type": "string"
+                            },
+                            "recognitionNotes": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "disclosureId",
+                            "awardingBody",
+                            "recognitionNotes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "lines": {
                       "type": "array",
                       "items": {
@@ -86727,6 +86940,8 @@
                     "issuedAt",
                     "taxRounding",
                     "journalEntryId",
+                    "programEnrollmentId",
+                    "award",
                     "lines",
                     "installments",
                     "subtotalMinor",
