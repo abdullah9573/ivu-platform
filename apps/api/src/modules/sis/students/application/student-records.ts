@@ -58,6 +58,56 @@ export async function isStudent(db: Database, personId: string): Promise<boolean
 }
 
 /**
+ * The program facts of the given versions. The curriculum is global
+ * reference data (kind R) with no module of its own yet, read in a
+ * transaction of its own (D9), as the gate does.
+ */
+async function readProgramFacts(
+  db: Database,
+  context: TransactionContext,
+  versionIds: readonly string[],
+): Promise<Map<string, ProgramRow>> {
+  return withTransactionContext(db, context, async (tx) => {
+    const found = new Map<string, ProgramRow>();
+    if (versionIds.length === 0) return found;
+    const result = await tx.execute<ProgramRow>(
+      sql`SELECT v.id::text, p.code, p.name, v.version_no
+            FROM curriculum.program_versions v
+            JOIN curriculum.programs p ON p.id = v.program_id
+           WHERE v.id = ANY (${`{${versionIds.join(',')}}`}::uuid[])`,
+    );
+    for (const row of result.rows) found.set(row.id, row);
+    return found;
+  });
+}
+
+/** One of the student's program enrollments with its program and cohort. */
+function toOwnEnrollment(
+  row: EnrollmentRow,
+  program: ProgramRow,
+  cohort: { readonly sessionName: string; readonly startsOn: string; readonly endsOn: string },
+): OwnProgramEnrollment {
+  return {
+    id: row.id,
+    status: row.status,
+    startedOn: row.started_on,
+    completedOn: row.completed_on,
+    program: {
+      programVersionId: row.program_version_id,
+      code: program.code,
+      name: program.name,
+      versionNo: program.version_no,
+    },
+    cohort: {
+      intakeId: row.intake_id,
+      sessionName: cohort.sessionName,
+      startsOn: cohort.startsOn,
+      endsOn: cohort.endsOn,
+    },
+  };
+}
+
+/**
  * The signed-in person's own student record with their program enrollments,
  * each with the program version it keeps and its cohort, or undefined when
  * they have none.
@@ -89,21 +139,9 @@ export async function readOwnStudentRecord(
     return { student: student.rows[0], enrollments: enrollments.rows };
   });
   if (own === undefined) return undefined;
-  const versionIds = [...new Set(own.enrollments.map((row) => row.program_version_id))];
-  // The curriculum is global reference data (kind R) with no module of its
-  // own yet, read in a transaction of its own (D9), as the gate does.
-  const programs = await withTransactionContext(db, context, async (tx) => {
-    const found = new Map<string, ProgramRow>();
-    if (versionIds.length === 0) return found;
-    const result = await tx.execute<ProgramRow>(
-      sql`SELECT v.id::text, p.code, p.name, v.version_no
-            FROM curriculum.program_versions v
-            JOIN curriculum.programs p ON p.id = v.program_id
-           WHERE v.id = ANY (${`{${versionIds.join(',')}}`}::uuid[])`,
-    );
-    for (const row of result.rows) found.set(row.id, row);
-    return found;
-  });
+  const programs = await readProgramFacts(db, context, [
+    ...new Set(own.enrollments.map((row) => row.program_version_id)),
+  ]);
   const cohorts = await readIntakeFacts(db, context, [
     ...new Set(own.enrollments.map((row) => row.intake_id)),
   ]);
@@ -117,24 +155,7 @@ export async function readOwnStudentRecord(
       logger.error({ code: 'sis.enrollment_facts_missing', enrollmentId: row.id }, 'Data error');
       continue;
     }
-    enrollments.push({
-      id: row.id,
-      status: row.status,
-      startedOn: row.started_on,
-      completedOn: row.completed_on,
-      program: {
-        programVersionId: row.program_version_id,
-        code: program.code,
-        name: program.name,
-        versionNo: program.version_no,
-      },
-      cohort: {
-        intakeId: row.intake_id,
-        sessionName: cohort.sessionName,
-        startsOn: cohort.startsOn,
-        endsOn: cohort.endsOn,
-      },
-    });
+    enrollments.push(toOwnEnrollment(row, program, cohort));
   }
   return {
     studentId: personId,

@@ -32,6 +32,8 @@ export type {
   SafeguardingOutcomeOf,
   SafeguardingWrite,
 } from './safeguarding/application/safeguarding-access.js';
+export { destroyTicketKeysForErasure } from './helpdesk/application/ticket-erasure.js';
+export type { TicketErasure } from './helpdesk/application/ticket-erasure.js';
 export {
   addMyTicketMessage,
   listMyTickets,
@@ -64,6 +66,7 @@ export { readTicketFigures } from './helpdesk/application/ticket-figures.js';
 export type { TicketFigures } from './helpdesk/application/ticket-figures.js';
 export {
   HELPDESK_QUEUE,
+  TICKET_KEY_SWEEP,
   helpdeskJobSet,
   routeWaitingSensitiveCases,
 } from './helpdesk/helpdesk-jobs.js';

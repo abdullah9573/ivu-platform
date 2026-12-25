@@ -1467,6 +1467,30 @@ export {
   type TicketTopic,
   type WithdrawTicketRequest,
 } from './services/helpdesk.js';
+export {
+  CALL_SCOPE_HEADER,
+  CALL_SCOPE_TOKEN_TYPE,
+  CallScopeClaimsSchema,
+  canonicalJson,
+  CallScopeSchema,
+  ModelCallBodySchema,
+  type CallScope,
+  type CallScopeClaims,
+  type ModelCallBody,
+  IDEMPOTENCY_KEY_PATTERN,
+  MAX_MESSAGE_LENGTH,
+  MODEL_CALL_ERROR_STATUS,
+  MODEL_CALL_PURPOSES,
+  ModelCallRequestSchema,
+  ModelCallResponseSchema,
+  ModelMessageSchema,
+  STUDENT_PURPOSES,
+  type ModelCallErrorCode,
+  type ModelCallPurpose,
+  type ModelCallRequest,
+  type ModelCallResponse,
+  type ModelMessage,
+} from './ai/model-calls.js';
 
 // A student's own fee reads (follow-up of Milestone 1 tasks 18 and 31).
 export {

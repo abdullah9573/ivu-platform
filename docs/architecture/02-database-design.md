@@ -491,7 +491,7 @@ LIMIT 500;
 | `app_api` | The API, for every caller without global scope | Per-command policies on `app.tenant_ids()`, self scope and the academic scope (D3, D4) |
 | `app_api_hq` | The API, only when `scope_all` may be set (D3) | Per-command policies gated by `app.scope_all()`; authors of `Gx` item content |
 | `app_worker` | Background jobs and event consumers | The same tenant-scoped policies as `app_api`. Every job sets a tenant context per unit of work; it never runs with `scope_all` and never with an empty scope on `T` tables |
-| `app_ai_gateway` | AI gateway | Inserts `ai.agent_runs`, `agent_run_citations`, `tool_calls` under the run's tenant and student scope |
+| `app_ai_gateway` | AI gateway | Inserts `ai.agent_runs`, `agent_run_citations`, `tool_calls` under the run's tenant and student scope; writes no table outside `ai` (manifest check `ai-write-outside-ai`, Milestone 2 task 17) |
 | `app_ai_tutor` | Tutor runtime | Reads `ai.content_chunks` (D3 rule for chunks) and its own conversation data. **No `USAGE` on `assessment` or `assessment_secure`**; its IAM role is denied the S3 prefix that holds item bodies (`assessment/items/`) |
 | `app_ai_grader` | AI grading runtime | Reads `assessment_secure.item_keys` and the attempt it grades; inserts `assessment.grading_evidence` and its own `ai.agent_runs` rows (`purpose = 'grading'`, `student_id` required) under its own policy |
 | `app_scoring` | Scoring service: deterministic scoring, recording human and AI grade proposals, releases, course results | Reads `assessment_secure.item_keys`; inserts `grade_revisions`, `grade_criterion_scores`, `grade_releases`, `current_grades`, `course_result_*` under named policies. The API calls it after the OpenFGA check of the marker, moderator or registrar |
