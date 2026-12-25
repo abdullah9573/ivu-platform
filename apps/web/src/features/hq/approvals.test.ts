@@ -1,5 +1,5 @@
 import { configureApiAuth, liveApi } from '@/lib/api';
-import { mayDecide, memberLabel, personLabel } from './approvals';
+import { cleanName, mayDecide, memberLabel, personLabel } from './approvals';
 
 const approver = { personId: 'p-approver', permissions: ['core.role_grant.manage'] };
 
@@ -139,13 +139,30 @@ describe('memberLabel (staff lists show the display name the API returns, M2-4)'
     displayName: 'Example Person',
   };
 
-  it('names the viewer "you" and another member by their display name', () => {
+  it('names the viewer "you" and another member by name with the unique reference', () => {
     expect(memberLabel(member, member.personId)).toBe('you');
-    expect(memberLabel(member, 'p-viewer')).toBe('Example Person');
+    expect(memberLabel(member, 'p-viewer')).toBe('Example Person (staff member 000000AA)');
+  });
+
+  it('keeps two people with the same name apart', () => {
+    const twin = {
+      personId: '00000000-0000-4000-8000-0000000000bb',
+      displayName: 'Example Person',
+    };
+    expect(memberLabel(twin, 'p-viewer')).not.toBe(memberLabel(member, 'p-viewer'));
   });
 
   it('falls back to the short reference when the API gives no name', () => {
     expect(memberLabel({ ...member, displayName: null }, 'p-viewer')).toBe('staff member 000000AA');
     expect(memberLabel({ ...member, displayName: '  ' }, 'p-viewer')).toBe('staff member 000000AA');
+  });
+
+  it('strips control and bidirectional characters from names', () => {
+    expect(cleanName('Example\u202E nosreP\u202C')).toBe('Example nosreP');
+    expect(cleanName('Ex\u0000am\u200Fple\tPerson\n')).toBe('Example Person');
+    expect(cleanName('Exa\u200Bmple\uFEFF Per\u2060son')).toBe('Example Person');
+    expect(memberLabel({ ...member, displayName: '\u2066\u2069' }, 'p-viewer')).toBe(
+      'staff member 000000AA',
+    );
   });
 });

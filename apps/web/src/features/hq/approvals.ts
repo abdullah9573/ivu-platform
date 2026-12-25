@@ -57,14 +57,33 @@ export function personLabel(personId: string, viewerId: string, noun = 'staff me
 }
 
 /**
- * How a staff member is named in a staff list: "you", the display name the membership reads return
- * (decrypted on the server for the tenant's own staff administrators, Milestone 2 task 4), or the
- * short reference when the API gives no name.
+ * Control characters, bidirectional marks and invisible zero-width characters, which could make one
+ * name look like another.
+ */
+const UNSAFE_IN_NAME = /[\p{Cc}\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu;
+
+/** A display name as the screens show it: no control or bidirectional characters, single spaces. */
+export function cleanName(name: string | null | undefined): string {
+  return (name ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(UNSAFE_IN_NAME, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * How a staff member is named: "you", the display name the membership reads return (decrypted on
+ * the server for the tenant's own staff administrators, Milestone 2 task 4) followed by the short
+ * reference, or the reference alone when the API gives no name. The reference stays because two
+ * people may share a name: the requester and the approver of a privileged action must see the same
+ * unique identifier (removal requests name the person by reference only).
  */
 export function memberLabel(
   member: { readonly personId: string; readonly displayName?: string | null },
   viewerId: string,
 ): string {
   if (member.personId === viewerId) return 'you';
-  return member.displayName?.trim() || personLabel(member.personId, viewerId);
+  const reference = personLabel(member.personId, viewerId);
+  const name = cleanName(member.displayName);
+  return name ? `${name} (${reference})` : reference;
 }
