@@ -12,6 +12,10 @@
 #            INFO (version and maxmemory checks), CLIENT SETNAME/GETNAME/LIST/INFO
 #            (connection names, worker discovery); EVAL/EVALSHA, blocking and
 #            stream commands are already in the allowed categories
+#   ai_gateway  the AI gateway's tenant quotas and idempotency keys
+#            (Milestone 2 task 17): keys ivu:aigw:* only; GET, SET, DEL,
+#            INCRBY, PEXPIRE in MULTI/EXEC, PING and INFO (the client's ready
+#            check); created only when VALKEY_AI_GATEWAY_PASSWORD is set
 #   health   PING only, for the container health check
 set -eu
 
@@ -37,5 +41,9 @@ user worker on #$(hash "$VALKEY_WORKER_PASSWORD") resetkeys resetchannels ~bull:
 user health on #$(hash "$VALKEY_HEALTH_PASSWORD") resetkeys resetchannels -@all +ping
 EOF
 
-unset VALKEY_API_PASSWORD VALKEY_WORKER_PASSWORD
+if [ -n "${VALKEY_AI_GATEWAY_PASSWORD:-}" ]; then
+  echo "user ai_gateway on #$(hash "$VALKEY_AI_GATEWAY_PASSWORD") resetkeys resetchannels ~ivu:aigw:* -@all +get +set +del +incrby +pexpire +multi +exec +discard +ping +info" >>"$ACL_FILE"
+fi
+
+unset VALKEY_API_PASSWORD VALKEY_WORKER_PASSWORD VALKEY_AI_GATEWAY_PASSWORD
 exec valkey-server --aclfile "$ACL_FILE" --appendonly yes --maxmemory-policy noeviction
