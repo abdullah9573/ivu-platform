@@ -12,6 +12,7 @@ export async function unmatchedReconciliation(
   tx: ContextTransaction,
   tenantId: string,
   query: FinanceReportQuery,
+  cap: number = MAX_REPORT_ROWS,
 ): Promise<ComputedReport> {
   const result = await tx.execute<{
     provider_account_id: string;
@@ -30,7 +31,7 @@ export async function unmatchedReconciliation(
            AND finance.reconciliation_item_open(i.tenant_id, i.id)
          GROUP BY r.provider_account_id, r.currency, i.kind
          ORDER BY r.provider_account_id, r.currency, i.kind
-         LIMIT ${MAX_REPORT_ROWS + 1}`,
+         LIMIT ${cap + 1}`,
   );
   return {
     columns: [
