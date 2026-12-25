@@ -40,8 +40,8 @@ import { IN_APP_TEMPLATES } from './templates/domain/in-app-templates.js';
 import { INVITATION_CREATED_TRIGGER } from './triggers/application/invitation-created.js';
 
 // The staff invitation email against the real database (Milestone 2 task 3;
-// SRS OPS-05, CMS-AWARD-05; threat model IDN-12; migrations 20270113500000
-// and 20270113500100). The job runs as app_worker in the invitation's
+// SRS OPS-05, CMS-AWARD-05; threat model IDN-12; migrations 20270121000000
+// and 20270121000100). The job runs as app_worker in the invitation's
 // tenant with the in-memory sender; scratch_invitation_email is used only
 // by this file.
 

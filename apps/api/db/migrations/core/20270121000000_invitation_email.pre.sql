@@ -30,7 +30,7 @@
 -- A ciphertext always has its key; a key without a ciphertext is one whose
 -- ciphertext an erasure cleared and the sweep has yet to destroy. Both
 -- checks are added NOT VALID and validated after the deploy
--- (20270113500010, D20); existing rows have neither column set.
+-- (20270121000010, D20); existing rows have neither column set.
 -- token_attempt: the delivery attempt that issued the current token hash
 -- (0: none yet); a lower attempt never replaces it (review finding 1).
 ALTER TABLE core.invitations
