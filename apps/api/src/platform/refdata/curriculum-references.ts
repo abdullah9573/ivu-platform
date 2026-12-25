@@ -1,8 +1,10 @@
+import { checkContentReferences } from './content-references.js';
 import type { ReferenceContext } from './reference-context.js';
 
 // The cross references of curriculum.json (rule 3 of refdata-files.ts):
 // grade schemes, academic rules, courses, programs, eligibility rules,
-// credit frameworks and equivalence mappings.
+// credit frameworks and equivalence mappings; the course content's are in
+// content-references.ts.
 
 /** What the later checks need from the curriculum: its program versions. */
 export interface CurriculumFacts {
@@ -298,5 +300,6 @@ export function checkCurriculumReferences(ctx: ReferenceContext): CurriculumFact
   const programVersions = checkPrograms(ctx, { ...facts, rulesVersions, courseVersions });
   checkEligibilityRules(ctx, programVersions);
   checkEquivalence(ctx, facts);
+  checkContentReferences(ctx);
   return { programVersions };
 }

@@ -68,6 +68,8 @@ Every value of every provider setting in `apps/api/src/platform/config/config.ts
 | `ESIGNATURE_PROVIDER` | `local-fake` | local |
 | `ACCOUNTING_EXPORT_PROVIDER` | `none` | off |
 | `ACCOUNTING_EXPORT_PROVIDER` | `csv-fake` | local |
+| `VIDEO_PROVIDER` | `none` | off |
+| `VIDEO_PROVIDER` | `local-fake` | local |
 | `OTEL_TRACES_EXPORTER` | `none` | off |
 | `OTEL_TRACES_EXPORTER` | `otlp` | SP-01, SP-13 |
 | `OTEL_TRACES_EXPORTER` | `console` | SP-01 |
