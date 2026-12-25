@@ -682,6 +682,45 @@
       ]
     },
     {
+      "clientId": "ivu-ai-gateway-caller",
+      "name": "IVU services calling the AI gateway (service principal)",
+      "description": "Confidential, client credentials only. Tokens carry only the audience ivu-ai-gateway: the API refuses them, the gateway refuses API tokens (M2-17). For the tutor runtime (M2-35). Secret generated on import.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "frontchannelLogout": false,
+      "fullScopeAllowed": false,
+      "consentRequired": false,
+      "redirectUris": [],
+      "webOrigins": [],
+      "attributes": {
+        "access.token.header.type.rfc9068": "true",
+        "client_credentials.use_refresh_token": "false"
+      },
+      "defaultClientScopes": ["basic"],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "audience ivu-ai-gateway",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "ivu-ai-gateway",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true",
+            "lightweight.claim": "false"
+          }
+        }
+      ]
+    },
+    {
       "clientId": "ivu-api-identity-admin",
       "name": "IVU API identity administration (service principal)",
       "description": "Confidential, client credentials only: ends sessions on offboarding and sends enrolment links (SEC-01). Secret held only by the task-12 offboarding job, never by the API. Tokens carry no IVU audience.",

@@ -1,0 +1,40 @@
+# The AI gateway (Milestone 2 task 17), built from apps/ai-gateway/Dockerfile.
+# Local development only, and only with the profile, because it needs the
+# migrated database and the app_ai_gateway password set first (docker/README.md
+# "AI gateway"):
+#   docker compose --env-file .env -f docker/compose.yaml --profile ai-gateway up -d ai-gateway
+# It runs the deterministic fake model; no model provider credential exists.
+services:
+  ai-gateway:
+    profiles: ['ai-gateway']
+    build:
+      context: ../..
+      dockerfile: apps/ai-gateway/Dockerfile
+    image: ivu-local/ai-gateway:dev
+    environment:
+      NODE_ENV: development
+      AUTH_ISSUER: http://localhost:8180/realms/ivu
+      AUTH_JWKS_URI: http://keycloak:8080/realms/ivu/protocol/openid-connect/certs
+      AI_GATEWAY_CALLER_CLIENT_IDS: ivu-ai-gateway-caller
+      DATABASE_HOST: postgres
+      DATABASE_NAME: ${IVU_APP_DB:?set IVU_APP_DB in .env}
+      DATABASE_SSL: 'off'
+      DATABASE_AI_GATEWAY_PASSWORD: ${DATABASE_AI_GATEWAY_PASSWORD:-}
+      VALKEY_HOST: valkey
+      VALKEY_AI_GATEWAY_PASSWORD: ${VALKEY_AI_GATEWAY_PASSWORD:-}
+      AWS_REGION: ${AWS_EMULATOR_REGION:?set AWS_EMULATOR_REGION in .env}
+      AWS_ENDPOINT_URL: http://aws-emulator:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AI_PAYLOAD_BUCKET: ivu-local-ai-payloads
+      AI_MODEL_PROVIDER: fake
+    ports:
+      - '127.0.0.1:${AI_GATEWAY_PORT:-3300}:3300'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      aws-emulator:
+        condition: service_healthy
+    restart: unless-stopped

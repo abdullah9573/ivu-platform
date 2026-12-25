@@ -29,6 +29,20 @@ ALTER SCHEMA admissions OWNER TO app_migrator;
 COMMENT ON SCHEMA admissions IS 'Admissions: leads, duplicate checks and disputes (task 23); applications and offers later (T, H).';
 
 --
+-- Name: ai; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA ai;
+
+ALTER SCHEMA ai OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA ai; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA ai IS 'AI agents, runs and retrieval (data model 2.10). Written only by the AI service roles (Milestone 2 task 17).';
+
+--
 -- Name: app; Type: SCHEMA; Schema: -; Owner: app_migrator
 --
 
@@ -7060,6 +7074,53 @@ ALTER FUNCTION admissions.withdraw_offer(p_offer_id uuid, p_reason_code text) OW
 --
 
 COMMENT ON FUNCTION admissions.withdraw_offer(p_offer_id uuid, p_reason_code text) IS 'The counsellor withdraws an issued offer with a reason code, or an accepted one for a failed condition (CMS-ADM-04; task 27).';
+
+--
+-- Name: add_truncate_guards(); Type: FUNCTION; Schema: ai; Owner: app_migrator
+--
+
+CREATE FUNCTION ai.add_truncate_guards() RETURNS integer
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  child regclass;
+  added integer := 0;
+BEGIN
+  FOR child IN
+    SELECT i.inhrelid::regclass
+      FROM pg_catalog.pg_inherits i
+     WHERE i.inhparent = 'ai.agent_runs'::regclass
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+                        WHERE t.tgrelid = i.inhrelid AND t.tgname = 'append_only_truncate')
+     ORDER BY 1
+  LOOP
+    EXECUTE pg_catalog.format(
+      'CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON %s '
+      'FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change()', child);
+    added := added + 1;
+  END LOOP;
+  RETURN added;
+END
+$$;
+
+ALTER FUNCTION ai.add_truncate_guards() OWNER TO app_migrator;
+
+--
+-- Name: maintain_partitions(); Type: FUNCTION; Schema: ai; Owner: app_migrator
+--
+
+CREATE FUNCTION ai.maintain_partitions() RETURNS integer
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM partman.run_maintenance(p_parent_table := 'ai.agent_runs');
+  RETURN ai.add_truncate_guards();
+END
+$$;
+
+ALTER FUNCTION ai.maintain_partitions() OWNER TO app_migrator;
 
 --
 -- Name: outbox_insert_guard(); Type: FUNCTION; Schema: app; Owner: app_migrator
@@ -45680,6 +45741,230 @@ COMMENT ON COLUMN admissions.public_catalog_listings.published_to IS 'class=publ
 COMMENT ON COLUMN admissions.public_catalog_listings.synced_at IS 'class=internal';
 
 --
+-- Name: agent_runs; Type: TABLE; Schema: ai; Owner: app_migrator
+--
+
+CREATE TABLE ai.agent_runs (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    student_id uuid,
+    person_id uuid,
+    conversation_id uuid,
+    agent_config_version_id uuid NOT NULL,
+    purpose text NOT NULL,
+    caller_client_id text NOT NULL,
+    outcome text NOT NULL,
+    error_code text,
+    provider text,
+    model_id text,
+    inference_profile text,
+    inference_geo text,
+    input_s3_key text,
+    input_sha256 bytea,
+    input_bytes bigint,
+    output_s3_key text,
+    output_sha256 bytea,
+    output_bytes bigint,
+    input_tokens bigint,
+    output_tokens bigint,
+    attempts integer NOT NULL,
+    latency_ms integer NOT NULL,
+    correlation_id uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agent_runs_attempts_range CHECK (((attempts >= 0) AND (attempts <= 10))),
+    CONSTRAINT agent_runs_caller_format CHECK ((caller_client_id ~ '^[a-z][a-z0-9-]{1,63}$'::text)),
+    CONSTRAINT agent_runs_error_code_format CHECK ((error_code ~ '^[a-z][a-z0-9_]{1,63}$'::text)),
+    CONSTRAINT agent_runs_failed_shape CHECK (((outcome <> 'failed'::text) OR ((error_code IS NOT NULL) AND (output_s3_key IS NULL)))),
+    CONSTRAINT agent_runs_geo_format CHECK ((inference_geo ~ '^[a-z0-9-]{1,32}$'::text)),
+    CONSTRAINT agent_runs_input_bytes_range CHECK ((input_bytes >= 0)),
+    CONSTRAINT agent_runs_input_hash_size CHECK ((length(input_sha256) = 32)),
+    CONSTRAINT agent_runs_input_key_format CHECK ((input_s3_key ~ '^ai-runs/[0-9a-f-]{36}/[0-9a-f-]{36}/input\.json$'::text)),
+    CONSTRAINT agent_runs_input_tokens_range CHECK ((input_tokens >= 0)),
+    CONSTRAINT agent_runs_input_triple CHECK ((((input_s3_key IS NULL) = (input_sha256 IS NULL)) AND ((input_s3_key IS NULL) = (input_bytes IS NULL)))),
+    CONSTRAINT agent_runs_latency_range CHECK ((latency_ms >= 0)),
+    CONSTRAINT agent_runs_model_format CHECK ((model_id ~ '^[A-Za-z0-9._:/-]{1,200}$'::text)),
+    CONSTRAINT agent_runs_outcome_known CHECK ((outcome = ANY (ARRAY['succeeded'::text, 'failed'::text, 'refused'::text]))),
+    CONSTRAINT agent_runs_output_bytes_range CHECK ((output_bytes >= 0)),
+    CONSTRAINT agent_runs_output_hash_size CHECK ((length(output_sha256) = 32)),
+    CONSTRAINT agent_runs_output_key_format CHECK ((output_s3_key ~ '^ai-runs/[0-9a-f-]{36}/[0-9a-f-]{36}/output\.json$'::text)),
+    CONSTRAINT agent_runs_output_tokens_range CHECK ((output_tokens >= 0)),
+    CONSTRAINT agent_runs_output_triple CHECK ((((output_s3_key IS NULL) = (output_sha256 IS NULL)) AND ((output_s3_key IS NULL) = (output_bytes IS NULL)))),
+    CONSTRAINT agent_runs_profile_format CHECK ((inference_profile ~ '^[A-Za-z0-9._:/-]{1,200}$'::text)),
+    CONSTRAINT agent_runs_provider_format CHECK ((provider ~ '^[a-z][a-z0-9-]{1,31}$'::text)),
+    CONSTRAINT agent_runs_purpose_known CHECK ((purpose = ANY (ARRAY['tutoring'::text, 'advising'::text, 'grading'::text, 'admissions_summary'::text, 'lesson_draft'::text, 'evaluation'::text]))),
+    CONSTRAINT agent_runs_refused_shape CHECK (((outcome <> 'refused'::text) OR ((error_code IS NOT NULL) AND (input_s3_key IS NULL) AND (output_s3_key IS NULL) AND (input_tokens IS NULL) AND (output_tokens IS NULL) AND (attempts = 0)))),
+    CONSTRAINT agent_runs_student_purposes CHECK (((purpose <> ALL (ARRAY['tutoring'::text, 'grading'::text, 'advising'::text])) OR (student_id IS NOT NULL))),
+    CONSTRAINT agent_runs_succeeded_shape CHECK (((outcome <> 'succeeded'::text) OR ((error_code IS NULL) AND (provider IS NOT NULL) AND (model_id IS NOT NULL) AND (input_s3_key IS NOT NULL) AND (output_s3_key IS NOT NULL) AND (input_tokens IS NOT NULL) AND (output_tokens IS NOT NULL) AND (attempts >= 1))))
+)
+PARTITION BY RANGE (id);
+
+ALTER TABLE ONLY ai.agent_runs FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE ai.agent_runs OWNER TO app_migrator;
+
+--
+-- Name: TABLE agent_runs; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON TABLE ai.agent_runs IS 'One row per call to the AI gateway: metadata only, payloads in S3 by key and hash; append-only, 13 months hot (data model 2.10, AI-ASSESS-08).';
+
+--
+-- Name: COLUMN agent_runs.tenant_id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.student_id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.person_id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.person_id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.conversation_id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.conversation_id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.agent_config_version_id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.agent_config_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.purpose; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.purpose IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.caller_client_id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.caller_client_id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.outcome; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.outcome IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.error_code; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.error_code IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.provider; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.provider IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.model_id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.model_id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.inference_profile; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.inference_profile IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.inference_geo; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.inference_geo IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.input_s3_key; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.input_s3_key IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.input_sha256; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.input_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.input_bytes; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.input_bytes IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.output_s3_key; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.output_s3_key IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.output_sha256; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.output_sha256 IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.output_bytes; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.output_bytes IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.input_tokens; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.input_tokens IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.output_tokens; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.output_tokens IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.attempts; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.attempts IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.latency_ms; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.latency_ms IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.correlation_id; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.correlation_id IS 'class=internal';
+
+--
+-- Name: COLUMN agent_runs.created_at; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.agent_runs.created_at IS 'class=internal';
+
+--
 -- Name: scope_course_enrollments; Type: VIEW; Schema: app; Owner: app_migrator
 --
 
@@ -59225,6 +59510,13 @@ ALTER TABLE ONLY admissions.status_history
     ADD CONSTRAINT status_history_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: agent_runs agent_runs_pkey; Type: CONSTRAINT; Schema: ai; Owner: app_migrator
+--
+
+ALTER TABLE ONLY ai.agent_runs
+    ADD CONSTRAINT agent_runs_pkey PRIMARY KEY (id);
+
+--
 -- Name: chain_entries chain_entries_pkey; Type: CONSTRAINT; Schema: audit; Owner: app_migrator
 --
 
@@ -62038,6 +62330,18 @@ CREATE INDEX public_catalog_listings_program_idx ON admissions.public_catalog_li
 CREATE INDEX status_history_entity_idx ON admissions.status_history USING btree (tenant_id, entity_type, entity_id, effective_at);
 
 --
+-- Name: agent_runs_student_idx; Type: INDEX; Schema: ai; Owner: app_migrator
+--
+
+CREATE INDEX agent_runs_student_idx ON ONLY ai.agent_runs USING btree (student_id, id);
+
+--
+-- Name: agent_runs_tenant_idx; Type: INDEX; Schema: ai; Owner: app_migrator
+--
+
+CREATE INDEX agent_runs_tenant_idx ON ONLY ai.agent_runs USING btree (tenant_id, id);
+
+--
 -- Name: chain_entries_stream_seq_idx; Type: INDEX; Schema: audit; Owner: app_migrator
 --
 
@@ -63686,6 +63990,18 @@ CREATE TRIGGER sync_public_catalog_listing AFTER INSERT ON admissions.catalog_en
 --
 
 CREATE TRIGGER sync_public_catalog_listing_change AFTER UPDATE ON admissions.catalog_entries FOR EACH ROW WHEN (((old.status = 'published'::text) OR (new.status = 'published'::text))) EXECUTE FUNCTION admissions.sync_public_catalog_listing();
+
+--
+-- Name: agent_runs append_only_row; Type: TRIGGER; Schema: ai; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON ai.agent_runs FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: agent_runs append_only_truncate; Type: TRIGGER; Schema: ai; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON ai.agent_runs FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: chain_entries append_only_row; Type: TRIGGER; Schema: audit; Owner: app_migrator
@@ -69448,6 +69764,18 @@ CREATE POLICY t_select ON admissions.status_history FOR SELECT TO app_api USING 
 CREATE POLICY t_update ON admissions.leads FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: agent_runs; Type: ROW SECURITY; Schema: ai; Owner: app_migrator
+--
+
+ALTER TABLE ai.agent_runs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agent_runs gw_insert; Type: POLICY; Schema: ai; Owner: app_migrator
+--
+
+CREATE POLICY gw_insert ON ai.agent_runs FOR INSERT TO app_ai_gateway WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (NOT (person_id IS DISTINCT FROM ( SELECT app.person_id() AS person_id))) AND ((student_id IS NULL) OR (student_id = ( SELECT app.person_id() AS person_id)))));
+
+--
 -- Name: chain_entries; Type: ROW SECURITY; Schema: audit; Owner: app_migrator
 --
 
@@ -69487,7 +69815,7 @@ CREATE POLICY detail_schemas_insert_owner ON audit.detail_schemas FOR INSERT TO 
 -- Name: detail_schemas detail_schemas_select; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_audit_reader, app_api, app_api_hq, app_worker, app_audit_sealer USING (true);
+CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_worker, app_audit_sealer, app_api, app_api_hq, app_audit_reader USING (true);
 
 --
 -- Name: detail_schemas detail_schemas_select_owner; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -69625,7 +69953,7 @@ CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_servic
 -- Name: events events_insert_scoped; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY events_insert_scoped ON audit.events FOR INSERT TO app_api, app_worker WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY events_insert_scoped ON audit.events FOR INSERT TO app_worker, app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: events events_insert_self; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -70377,7 +70705,7 @@ CREATE POLICY outbox_insert_worker ON core.outbox FOR INSERT TO app_worker WITH 
 -- Name: outbox outbox_no_tree_events; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY outbox_no_tree_events ON core.outbox AS RESTRICTIVE FOR INSERT TO app_api, app_api_hq, app_worker WITH CHECK ((event_type !~ '^core\.tenant\.'::text));
+CREATE POLICY outbox_no_tree_events ON core.outbox AS RESTRICTIVE FOR INSERT TO app_worker, app_api, app_api_hq WITH CHECK ((event_type !~ '^core\.tenant\.'::text));
 
 --
 -- Name: outbox outbox_select_relay; Type: POLICY; Schema: core; Owner: app_migrator
@@ -70599,7 +70927,7 @@ CREATE POLICY status_history_hq_select ON core.status_history FOR SELECT TO app_
 -- Name: status_history status_history_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY status_history_select ON core.status_history FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY status_history_select ON core.status_history FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: invitations t_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -70746,7 +71074,7 @@ CREATE POLICY account_balance_snapshots_owner_insert ON finance.account_balance_
 -- Name: account_balance_snapshots account_balance_snapshots_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY account_balance_snapshots_select ON finance.account_balance_snapshots FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY account_balance_snapshots_select ON finance.account_balance_snapshots FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: account_balances; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -70776,7 +71104,7 @@ CREATE POLICY account_balances_owner_update ON finance.account_balances FOR UPDA
 -- Name: account_balances account_balances_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY account_balances_select ON finance.account_balances FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY account_balances_select ON finance.account_balances FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: accounting_periods; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -70806,7 +71134,7 @@ CREATE POLICY accounting_periods_owner_update ON finance.accounting_periods FOR 
 -- Name: accounting_periods accounting_periods_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY accounting_periods_select ON finance.accounting_periods FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY accounting_periods_select ON finance.accounting_periods FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: book_keys; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -70950,19 +71278,19 @@ ALTER TABLE finance.document_series ENABLE ROW LEVEL SECURITY;
 -- Name: document_series document_series_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_insert ON finance.document_series FOR INSERT TO app_api, app_worker WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_insert ON finance.document_series FOR INSERT TO app_worker, app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: document_series document_series_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_select ON finance.document_series FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_select ON finance.document_series FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: document_series document_series_update; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_update ON finance.document_series FOR UPDATE TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_update ON finance.document_series FOR UPDATE TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: fee_items; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -71274,7 +71602,7 @@ CREATE POLICY journal_entries_owner_select ON finance.journal_entries FOR SELECT
 -- Name: journal_entries journal_entries_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY journal_entries_select ON finance.journal_entries FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY journal_entries_select ON finance.journal_entries FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: journal_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -71298,7 +71626,7 @@ CREATE POLICY journal_lines_owner_select ON finance.journal_lines FOR SELECT TO 
 -- Name: journal_lines journal_lines_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY journal_lines_select ON finance.journal_lines FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY journal_lines_select ON finance.journal_lines FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: ledger_accounts; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -71322,7 +71650,7 @@ CREATE POLICY ledger_accounts_owner_select ON finance.ledger_accounts FOR SELECT
 -- Name: ledger_accounts ledger_accounts_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: refund_notices notices_insert; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -71790,7 +72118,7 @@ CREATE POLICY status_history_owner_insert ON finance.status_history FOR INSERT T
 -- Name: status_history status_history_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY status_history_select ON finance.status_history FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY status_history_select ON finance.status_history FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: student_awards; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -74311,6 +74639,12 @@ GRANT USAGE ON SCHEMA admissions TO fn_admissions_release;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_inquiries;
 
 --
+-- Name: SCHEMA ai; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA ai TO app_ai_gateway;
+
+--
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
 --
 
@@ -75684,6 +76018,18 @@ GRANT ALL ON FUNCTION admissions.withdraw_link_release(p_release_id uuid, p_corr
 
 REVOKE ALL ON FUNCTION admissions.withdraw_offer(p_offer_id uuid, p_reason_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.withdraw_offer(p_offer_id uuid, p_reason_code text) TO app_api;
+
+--
+-- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION ai.add_truncate_guards() FROM PUBLIC;
+
+--
+-- Name: FUNCTION maintain_partitions(); Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION ai.maintain_partitions() FROM PUBLIC;
 
 --
 -- Name: FUNCTION outbox_insert_guard(); Type: ACL; Schema: app; Owner: app_migrator
@@ -85187,6 +85533,156 @@ GRANT UPDATE(published_to) ON TABLE admissions.public_catalog_listings TO fn_adm
 --
 
 GRANT UPDATE(synced_at) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
+
+--
+-- Name: COLUMN agent_runs.tenant_id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(id) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.student_id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(student_id) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.person_id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(person_id) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.conversation_id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(conversation_id) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.agent_config_version_id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(agent_config_version_id) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.purpose; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(purpose) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.caller_client_id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(caller_client_id) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.outcome; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(outcome) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.error_code; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(error_code) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.provider; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(provider) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.model_id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(model_id) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.inference_profile; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(inference_profile) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.inference_geo; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(inference_geo) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.input_s3_key; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(input_s3_key) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.input_sha256; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(input_sha256) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.input_bytes; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(input_bytes) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.output_s3_key; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(output_s3_key) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.output_sha256; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(output_sha256) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.output_bytes; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(output_bytes) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.input_tokens; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(input_tokens) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.output_tokens; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(output_tokens) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.attempts; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(attempts) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.latency_ms; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(latency_ms) ON TABLE ai.agent_runs TO app_ai_gateway;
+
+--
+-- Name: COLUMN agent_runs.correlation_id; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT INSERT(correlation_id) ON TABLE ai.agent_runs TO app_ai_gateway;
 
 --
 -- Name: TABLE scope_course_enrollments; Type: ACL; Schema: app; Owner: app_migrator
