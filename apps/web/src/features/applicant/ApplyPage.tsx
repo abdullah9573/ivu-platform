@@ -749,7 +749,10 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
           <dl className="app-group">
             {(
               [
-                ['Programme', `${programme.title}, ${app.intakeLabel} intake`],
+                [
+                  'Programme',
+                  `${programme.title}${app.intakeLabel ? `, ${app.intakeLabel} intake` : ''}`,
+                ],
                 ['Name', user?.displayName ?? ''],
                 ['Email', 'The email address of your sign-in account'],
                 ['Country you live in', country],

@@ -76,10 +76,15 @@ export type DocumentKind = 'id' | 'transcript' | 'english_test' | 'other';
 export interface ApplicationDocument {
   id: string;
   kind: DocumentKind;
-  /** The name the applicant chose, shown back only to them. */
+  /**
+   * The name the applicant chose, shown back only to them; on the real application read, which
+   * keeps no file name, the label of the document's kind.
+   */
   fileName: string;
-  contentType: DocumentContentType;
-  sizeBytes: number;
+  /** Where the answer carries it (the real application read does not). */
+  contentType?: DocumentContentType;
+  /** Where the answer carries it (the real application read does not). */
+  sizeBytes?: number;
   status: FileStatus;
   scanStatus: FileScanStatus;
   rejectionReason: FileRejectionReason | null;
@@ -145,6 +150,7 @@ export interface Application {
   programmeId: string;
   programmeTitle: string;
   intakeId: string;
+  /** The intake's name; empty once the catalog entry is no longer published. */
   intakeLabel: string;
   status: ApplicationStatus;
   formAnswers: FormAnswers;
@@ -211,6 +217,7 @@ export interface Offer {
   applicationId: string;
   applicationNumber: string;
   programmeTitle: string;
+  /** The intake's name; empty once the catalog entry is no longer published. */
   intakeLabel: string;
   kind: 'conditional' | 'unconditional';
   status: OfferStatus;
