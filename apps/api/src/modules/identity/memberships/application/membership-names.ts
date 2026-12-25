@@ -19,7 +19,7 @@ import type { StaffCaller } from '../../staff-admin/application/staff-access.js'
 
 /**
  * `memberships` with their display names when the caller may read them,
- * otherwise as they are (`displayName: null`). Read in the caller's scope,
+ * otherwise as they are (`displayName: null`). Read in the path tenant's scope,
  * in one transaction.
  */
 export async function withDisplayNames(
