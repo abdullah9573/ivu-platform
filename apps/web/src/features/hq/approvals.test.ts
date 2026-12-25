@@ -1,5 +1,5 @@
 import { configureApiAuth, liveApi } from '@/lib/api';
-import { mayDecide, personLabel } from './approvals';
+import { mayDecide, memberLabel, personLabel } from './approvals';
 
 const approver = { personId: 'p-approver', permissions: ['core.role_grant.manage'] };
 
@@ -132,3 +132,20 @@ const viewer = {
   permissions: [],
   tenantId: 't-hq',
 };
+
+describe('memberLabel (staff lists show the display name the API returns, M2-4)', () => {
+  const member = {
+    personId: '00000000-0000-4000-8000-0000000000aa',
+    displayName: 'Example Person',
+  };
+
+  it('names the viewer "you" and another member by their display name', () => {
+    expect(memberLabel(member, member.personId)).toBe('you');
+    expect(memberLabel(member, 'p-viewer')).toBe('Example Person');
+  });
+
+  it('falls back to the short reference when the API gives no name', () => {
+    expect(memberLabel({ ...member, displayName: null }, 'p-viewer')).toBe('staff member 000000AA');
+    expect(memberLabel({ ...member, displayName: '  ' }, 'p-viewer')).toBe('staff member 000000AA');
+  });
+});

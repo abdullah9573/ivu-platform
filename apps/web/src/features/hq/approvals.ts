@@ -45,7 +45,7 @@ export function mayDecide(request: RequestFacts, viewer: Decider, permission: Pe
 }
 
 /**
- * How a person is named on a request. The API answers IDs only (no names or emails of other staff,
+ * How a person is named on a request. Requests carry IDs only (no names or emails of other staff,
  * data model 2.2 and Decisions 14), so another person shows as a short reference.
  */
 export function personLabel(personId: string, viewerId: string, noun = 'staff member'): string {
@@ -54,4 +54,17 @@ export function personLabel(personId: string, viewerId: string, noun = 'staff me
   if (personId === 'system') return 'the automatic check';
   const short = personId.replace(/-/g, '').slice(-8).toUpperCase();
   return `${noun} ${short}`;
+}
+
+/**
+ * How a staff member is named in a staff list: "you", the display name the membership reads return
+ * (decrypted on the server for the tenant's own staff administrators, Milestone 2 task 4), or the
+ * short reference when the API gives no name.
+ */
+export function memberLabel(
+  member: { readonly personId: string; readonly displayName?: string | null },
+  viewerId: string,
+): string {
+  if (member.personId === viewerId) return 'you';
+  return member.displayName?.trim() || personLabel(member.personId, viewerId);
 }
