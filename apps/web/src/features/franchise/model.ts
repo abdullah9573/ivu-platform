@@ -333,12 +333,10 @@ export const TONE: Record<string, Tone> = {
 
 /**
  * A staff membership with the person's display name, decrypted on the server for same-tenant
- * holders of `core.membership.manage` only (owner decision 2026-12-21; follow-up to task 3).
- * TODO(M1-3): switch to the task 3 contract once its staff list returns the display name.
+ * holders of `core.membership.manage` only (owner decision 2026-12-21; the task 3 contract carries
+ * it since Milestone 2 task 4).
  */
-export interface StaffMember extends Membership {
-  displayName: string | null;
-}
+export type StaffMember = Membership;
 
 /** A keyset page of staff members. */
 export interface StaffMemberPage {
