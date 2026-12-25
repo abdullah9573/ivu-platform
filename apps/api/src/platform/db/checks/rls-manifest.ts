@@ -4258,6 +4258,20 @@ const CLASSROOM_TABLES: readonly ManifestTable[] = [
       ]),
     },
   },
+  // Videos on demand of a section and their caption tracks (Milestone 2
+  // task 26): the section wall; nobody writes through app_api yet.
+  {
+    table: 'classroom.videos',
+    kind: 'C',
+    scopeColumns: ['section_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+  },
+  {
+    table: 'classroom.video_captions',
+    kind: 'C',
+    scopeColumns: ['section_id'],
+    grants: { app_api: ['SELECT'], app_api_hq: ['SELECT'] },
+  },
   {
     table: 'classroom.projection_versions',
     kind: 'G',
@@ -5220,6 +5234,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // Refund follow-ups (Milestone 2 task 6): the unpaid-rest credit lines for
   // app_api, the credit note link guard and the notice trigger (trigger
   // functions), the worker's notice definers.
+  // Video on demand (Milestone 2 task 26): the caption track's section.
+  'classroom.guard_video_caption()': [],
   'finance.withdrawal_credit_lines(uuid, uuid)': ['app_api'],
   'finance.guard_refund_credit_note()': [],
   'finance.queue_refund_notice()': [],

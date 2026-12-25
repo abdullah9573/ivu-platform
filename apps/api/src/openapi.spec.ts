@@ -472,6 +472,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/transfers',
       '/v1/transfers/{transferId}/approval',
       '/v1/transfers/{transferId}/rejection',
+      // Signed playback of a section video (Milestone 2 task 26).
+      '/v1/videos/{videoId}/playback',
     ]);
     await app.close();
   });

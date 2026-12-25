@@ -109,6 +109,9 @@ export const LOCAL_ESIGNATURE_PROVIDERS: readonly string[] = ['local-fake'];
 /** Payment providers that are stand-ins, never allowed in production (task 31). */
 export const LOCAL_PAYMENT_PROVIDERS: readonly string[] = ['fake'];
 
+/** Video providers that are local stand-ins, never allowed in production (Milestone 2 task 26). */
+export const LOCAL_VIDEO_PROVIDERS: readonly string[] = ['local-fake'];
+
 /** Email providers that are local stand-ins, never allowed in production. */
 export const LOCAL_EMAIL_PROVIDERS: readonly string[] = ['local-sink'];
 
@@ -181,6 +184,18 @@ const baseSchema = z.object({
   // PAYMENT_PROVIDER is not `none`. From the secret store in AWS; locally a
   // placeholder in /.env. Never logged.
   PAYMENT_WEBHOOK_SECRET: optionalSetting(z.string().min(32).max(512)),
+  // Video on demand (LMS-CLASS-02; Milestone 2 task 26): `none` until the
+  // Mux adapter comes with the cloud work (wave 7; playback then answers
+  // 503), or `local-fake`, which signs local playback URLs and is refused
+  // unless NODE_ENV is development or test (rule "fakes never reach
+  // production").
+  VIDEO_PROVIDER: z.enum(['none', 'local-fake']).default('none'),
+  // The key that signs playback URLs (HMAC-SHA256); required when
+  // VIDEO_PROVIDER is not `none`. From the secret store in AWS; locally a
+  // placeholder in /.env. Never logged.
+  VIDEO_SIGNING_SECRET: optionalSetting(z.string().min(32).max(512)),
+  // How long a signed playback URL lives (short-lived, LMS-CLASS-02).
+  VIDEO_PLAYBACK_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
   // How old a signed webhook may be (replay window, with the provider event
   // id kept once per account as the second wall; threat model INT-1).
   PAYMENT_WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
@@ -426,6 +441,17 @@ function refineProviders(config: BaseConfig, ctx: z.RefinementCtx): void {
   );
   if (config.PAYMENT_PROVIDER !== 'none' && config.PAYMENT_WEBHOOK_SECRET === undefined) {
     issue(ctx, 'PAYMENT_WEBHOOK_SECRET', 'is required when PAYMENT_PROVIDER is set');
+  }
+  refuseLocal(
+    ctx,
+    env,
+    config.VIDEO_PROVIDER,
+    LOCAL_VIDEO_PROVIDERS,
+    'VIDEO_PROVIDER',
+    'local-fake is the video provider stand-in for development and test only',
+  );
+  if (config.VIDEO_PROVIDER !== 'none' && config.VIDEO_SIGNING_SECRET === undefined) {
+    issue(ctx, 'VIDEO_SIGNING_SECRET', 'is required when VIDEO_PROVIDER is set');
   }
 }
 

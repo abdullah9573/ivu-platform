@@ -1465,3 +1465,11 @@ export {
   type TicketTopic,
   type WithdrawTicketRequest,
 } from './services/helpdesk.js';
+
+// Video on demand (Milestone 2 task 26).
+export {
+  VideoParamsSchema,
+  VideoPlaybackSchema,
+  type VideoParams,
+  type VideoPlayback,
+} from './classroom/videos.js';

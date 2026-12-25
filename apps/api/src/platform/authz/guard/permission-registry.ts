@@ -301,6 +301,10 @@ export const PERMISSION_REGISTRY = {
   // matches the signed-in person, and lets an applicant open one only while
   // the catalog's applicant role holds services.ticket.create.
   'services.self.ticket': { self: true, requiresGlobalScope: false },
+  // Playback of a section video (Milestone 2 task 26): a self rule; the
+  // section wall of classroom.videos lets only the section's members and
+  // staff see the video (everyone else gets 404).
+  'classroom.self.video': { self: true, requiresGlobalScope: false },
 } as const satisfies Readonly<Record<string, PermissionDefinition>>;
 
 /** A permission code a route may declare. */

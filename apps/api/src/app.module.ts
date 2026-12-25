@@ -21,6 +21,7 @@ import { NotificationsModule } from './modules/notifications/index.js';
 import { PrivacyModule } from './modules/privacy/index.js';
 import { SecurityModule } from './modules/security/index.js';
 import { ServicesModule } from './modules/services/index.js';
+import { ClassroomModule, createVideoProvider } from './modules/classroom/index.js';
 import { SisModule, isStudent } from './modules/sis/index.js';
 import { TenancyModule } from './modules/tenancy/index.js';
 import {
@@ -256,6 +257,12 @@ export class AppModule {
         PrivacyModule.forRoot({ keyStore }),
         // The safeguarding report route (Milestone 1 task 45, go-live gate
         // (b)), with the same key store (case envelopes and reporter HMACs).
+        // Video on demand (Milestone 2 task 26): the configured provider,
+        // never the local fake in production; signed URLs live a few minutes.
+        ClassroomModule.forRoot({
+          videoProvider: createVideoProvider(config),
+          playbackTtlSeconds: config.VIDEO_PLAYBACK_TTL_SECONDS,
+        }),
         ServicesModule.forRoot({
           keyStore,
           // Only applicants use the applicant's report routes (Decisions 13).

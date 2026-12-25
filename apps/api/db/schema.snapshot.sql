@@ -7608,6 +7608,28 @@ ALTER FUNCTION classroom.claim_projection_version(p_record_type text, p_record_i
 COMMENT ON FUNCTION classroom.claim_projection_version(p_record_type text, p_record_id uuid, p_version bigint) IS 'True when a state version is newer than the one applied, and records it (task M2-16).';
 
 --
+-- Name: guard_video_caption(); Type: FUNCTION; Schema: classroom; Owner: app_migrator
+--
+
+CREATE FUNCTION classroom.guard_video_caption() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  SELECT v.section_id INTO NEW.section_id FROM classroom.videos v WHERE v.id = NEW.video_id;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION classroom.guard_video_caption() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_video_caption(); Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION classroom.guard_video_caption() IS 'Sets a caption track''s section from its video (task M2-26).';
+
+--
 -- Name: country_launch_refusal(text); Type: FUNCTION; Schema: compliance; Owner: app_migrator
 --
 
@@ -45680,6 +45702,154 @@ COMMENT ON COLUMN classroom.section_rosters.delivering_tenant_id IS 'class=inter
 COMMENT ON COLUMN classroom.section_rosters.synced_at IS 'class=internal';
 
 --
+-- Name: video_captions; Type: TABLE; Schema: classroom; Owner: app_migrator
+--
+
+CREATE TABLE classroom.video_captions (
+    video_id uuid NOT NULL,
+    section_id uuid NOT NULL,
+    language text NOT NULL,
+    label text NOT NULL,
+    provider_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT video_captions_label_length CHECK (((length(label) >= 1) AND (length(label) <= 80))),
+    CONSTRAINT video_captions_language_format CHECK ((language ~ '^[a-z]{2,3}(-[A-Z]{2})?$'::text)),
+    CONSTRAINT video_captions_provider_ref_format CHECK ((provider_ref ~ '^[A-Za-z0-9_-]{1,128}$'::text))
+);
+
+ALTER TABLE ONLY classroom.video_captions FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE classroom.video_captions OWNER TO app_migrator;
+
+--
+-- Name: TABLE video_captions; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON TABLE classroom.video_captions IS 'Caption tracks of a section video, one per language, by provider reference (task M2-26).';
+
+--
+-- Name: COLUMN video_captions.video_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.video_captions.video_id IS 'class=internal';
+
+--
+-- Name: COLUMN video_captions.section_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.video_captions.section_id IS 'class=internal';
+
+--
+-- Name: COLUMN video_captions.language; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.video_captions.language IS 'class=internal';
+
+--
+-- Name: COLUMN video_captions.label; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.video_captions.label IS 'class=internal';
+
+--
+-- Name: COLUMN video_captions.provider_ref; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.video_captions.provider_ref IS 'class=confidential';
+
+--
+-- Name: COLUMN video_captions.created_at; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.video_captions.created_at IS 'class=internal';
+
+--
+-- Name: videos; Type: TABLE; Schema: classroom; Owner: app_migrator
+--
+
+CREATE TABLE classroom.videos (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    section_id uuid NOT NULL,
+    kind text NOT NULL,
+    title text NOT NULL,
+    restricted boolean DEFAULT true NOT NULL,
+    provider text NOT NULL,
+    provider_ref text NOT NULL,
+    status text DEFAULT 'processing'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT videos_kind_known CHECK ((kind = ANY (ARRAY['recording'::text, 'lesson'::text]))),
+    CONSTRAINT videos_provider_known CHECK ((provider = ANY (ARRAY['local-fake'::text, 'mux'::text]))),
+    CONSTRAINT videos_provider_ref_format CHECK ((provider_ref ~ '^[A-Za-z0-9_-]{1,128}$'::text)),
+    CONSTRAINT videos_recording_restricted CHECK (((kind <> 'recording'::text) OR restricted)),
+    CONSTRAINT videos_status_known CHECK ((status = ANY (ARRAY['processing'::text, 'ready'::text, 'failed'::text]))),
+    CONSTRAINT videos_title_length CHECK (((length(title) >= 1) AND (length(title) <= 200)))
+);
+
+ALTER TABLE ONLY classroom.videos FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE classroom.videos OWNER TO app_migrator;
+
+--
+-- Name: TABLE videos; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON TABLE classroom.videos IS 'Videos on demand of a section: recordings and lesson videos, by provider reference (task M2-26).';
+
+--
+-- Name: COLUMN videos.id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.id IS 'class=internal';
+
+--
+-- Name: COLUMN videos.section_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.section_id IS 'class=internal';
+
+--
+-- Name: COLUMN videos.kind; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.kind IS 'class=internal';
+
+--
+-- Name: COLUMN videos.title; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.title IS 'class=internal';
+
+--
+-- Name: COLUMN videos.restricted; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.restricted IS 'class=internal';
+
+--
+-- Name: COLUMN videos.provider; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.provider IS 'class=internal';
+
+--
+-- Name: COLUMN videos.provider_ref; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.provider_ref IS 'class=confidential';
+
+--
+-- Name: COLUMN videos.status; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.status IS 'class=internal';
+
+--
+-- Name: COLUMN videos.created_at; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.videos.created_at IS 'class=internal';
+
+--
 -- Name: country_policies; Type: TABLE; Schema: compliance; Owner: app_migrator
 --
 
@@ -58168,6 +58338,27 @@ ALTER TABLE ONLY classroom.section_rosters
     ADD CONSTRAINT section_rosters_pkey PRIMARY KEY (course_enrollment_id);
 
 --
+-- Name: video_captions video_captions_pkey; Type: CONSTRAINT; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE ONLY classroom.video_captions
+    ADD CONSTRAINT video_captions_pkey PRIMARY KEY (video_id, language);
+
+--
+-- Name: videos videos_pkey; Type: CONSTRAINT; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE ONLY classroom.videos
+    ADD CONSTRAINT videos_pkey PRIMARY KEY (id);
+
+--
+-- Name: videos videos_provider_ref_unique; Type: CONSTRAINT; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE ONLY classroom.videos
+    ADD CONSTRAINT videos_provider_ref_unique UNIQUE (provider, provider_ref);
+
+--
 -- Name: country_policies country_policies_no_unique; Type: CONSTRAINT; Schema: compliance; Owner: app_migrator
 --
 
@@ -60947,6 +61138,18 @@ CREATE INDEX section_rosters_section_idx ON classroom.section_rosters USING btre
 CREATE INDEX section_rosters_student_idx ON classroom.section_rosters USING btree (student_id, section_id);
 
 --
+-- Name: video_captions_section_idx; Type: INDEX; Schema: classroom; Owner: app_migrator
+--
+
+CREATE INDEX video_captions_section_idx ON classroom.video_captions USING btree (section_id, video_id);
+
+--
+-- Name: videos_section_idx; Type: INDEX; Schema: classroom; Owner: app_migrator
+--
+
+CREATE INDEX videos_section_idx ON classroom.videos USING btree (section_id, created_at, id);
+
+--
 -- Name: program_authorizations_lookup_idx; Type: INDEX; Schema: compliance; Owner: app_migrator
 --
 
@@ -62625,6 +62828,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON audit.verifications FOR E
 --
 
 CREATE TRIGGER events_insert_guard BEFORE INSERT ON audit.events FOR EACH ROW EXECUTE FUNCTION audit.events_insert_guard();
+
+--
+-- Name: video_captions guard_section; Type: TRIGGER; Schema: classroom; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_section BEFORE INSERT ON classroom.video_captions FOR EACH ROW EXECUTE FUNCTION classroom.guard_video_caption();
 
 --
 -- Name: program_authorization_locations refdata_child_with_parent; Type: TRIGGER; Schema: compliance; Owner: app_migrator
@@ -65603,6 +65812,13 @@ ALTER TABLE ONLY admissions.offer_conditions
 
 ALTER TABLE ONLY admissions.offers
     ADD CONSTRAINT offers_application_id_fkey FOREIGN KEY (application_id) REFERENCES admissions.applications(id);
+
+--
+-- Name: video_captions video_captions_video_id_fkey; Type: FK CONSTRAINT; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE ONLY classroom.video_captions
+    ADD CONSTRAINT video_captions_video_id_fkey FOREIGN KEY (video_id) REFERENCES classroom.videos(id);
 
 --
 -- Name: program_authorization_locations program_authorization_locations_program_authorization_id_fkey; Type: FK CONSTRAINT; Schema: compliance; Owner: app_migrator
@@ -68608,6 +68824,18 @@ CREATE POLICY verifications_select_sealer ON audit.verifications FOR SELECT TO a
 CREATE POLICY hq_select ON classroom.section_rosters FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
 
 --
+-- Name: video_captions hq_select; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON classroom.video_captions FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: videos hq_select; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON classroom.videos FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
 -- Name: section_rosters roster_delete; Type: POLICY; Schema: classroom; Owner: app_migrator
 --
 
@@ -68644,6 +68872,32 @@ ALTER TABLE classroom.section_rosters ENABLE ROW LEVEL SECURITY;
 CREATE POLICY section_select ON classroom.section_rosters FOR SELECT TO app_api USING (((section_id = ANY (( SELECT array_agg(s.section_id) AS array_agg
    FROM app.scope_sections s)::uuid[])) OR (student_id = ( SELECT app.person_id() AS person_id)) OR ((delivering_tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (course_enrollment_id = ANY (( SELECT array_agg(e.course_enrollment_id) AS array_agg
    FROM app.scope_course_enrollments e)::uuid[])))));
+
+--
+-- Name: video_captions section_select; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY section_select ON classroom.video_captions FOR SELECT TO app_api USING ((section_id = ANY (( SELECT array_agg(s.section_id) AS array_agg
+   FROM app.scope_sections s)::uuid[])));
+
+--
+-- Name: videos section_select; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY section_select ON classroom.videos FOR SELECT TO app_api USING ((section_id = ANY (( SELECT array_agg(s.section_id) AS array_agg
+   FROM app.scope_sections s)::uuid[])));
+
+--
+-- Name: video_captions; Type: ROW SECURITY; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE classroom.video_captions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: videos; Type: ROW SECURITY; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE classroom.videos ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: accounts; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -74694,6 +74948,12 @@ GRANT ALL ON FUNCTION classroom.apply_roster_state(p_course_enrollment_id uuid, 
 --
 
 REVOKE ALL ON FUNCTION classroom.claim_projection_version(p_record_type text, p_record_id uuid, p_version bigint) FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_video_caption(); Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION classroom.guard_video_caption() FROM PUBLIC;
 
 --
 -- Name: FUNCTION country_launch_refusal(p_country_code text); Type: ACL; Schema: compliance; Owner: app_migrator
@@ -84749,6 +85009,20 @@ GRANT SELECT(course_offering_id) ON TABLE classroom.section_rosters TO app_api;
 GRANT SELECT(synced_at) ON TABLE classroom.section_rosters TO app_api;
 
 --
+-- Name: TABLE video_captions; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE classroom.video_captions TO app_api;
+GRANT SELECT ON TABLE classroom.video_captions TO app_api_hq;
+
+--
+-- Name: TABLE videos; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE classroom.videos TO app_api;
+GRANT SELECT ON TABLE classroom.videos TO app_api_hq;
+
+--
 -- Name: TABLE country_policies; Type: ACL; Schema: compliance; Owner: app_migrator
 --
 
@@ -89767,7 +90041,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_exit [admin], fn_admissions_exit [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_franchise_view [admin], fn_finance_franchise_view [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -89777,6 +90051,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_admissions_dedupe NOLOGIN NOINHERIT
 -- fn_admissions_eligibility NOLOGIN NOINHERIT
 -- fn_admissions_equivalence NOLOGIN NOINHERIT
+-- fn_admissions_exit NOLOGIN NOINHERIT
 -- fn_admissions_history NOLOGIN NOINHERIT
 -- fn_admissions_inquiries NOLOGIN NOINHERIT
 -- fn_admissions_lead_cap NOLOGIN NOINHERIT
@@ -89795,6 +90070,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_core_self_profile NOLOGIN NOINHERIT
 -- fn_core_tenancy NOLOGIN NOINHERIT
 -- fn_finance_catalog NOLOGIN NOINHERIT
+-- fn_finance_franchise_view NOLOGIN NOINHERIT
 -- fn_finance_ledger NOLOGIN NOINHERIT
 -- fn_finance_notices NOLOGIN NOINHERIT
 -- fn_finance_payments NOLOGIN NOINHERIT
