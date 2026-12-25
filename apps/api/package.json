@@ -66,7 +66,7 @@
     "@nestjs/testing": "12.6.3",
     "@openfga/syntax-transformer": "0.2.3",
     "@swc/core": "1.16.30",
-    "@types/node": "24.19.5",
+    "@types/node": "26.6.12",
     "@types/pg": "8.23.1",
     "drizzle-kit": "1.0.0-rc.6",
     "eslint": "10.17.0",
