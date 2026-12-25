@@ -278,21 +278,28 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       isPrivileged: false,
     });
     expect(role('hq_finance_officer').permissions.sort()).toEqual([
+      // Milestone 2 task 12: arrears, disputes, payouts, procurement requests,
+      // royalty rule drafts and statements; never an approval.
+      'finance.arrears.manage',
       // Task 18: fees, awards and invoices of the HQ book.
       'finance.award.request',
+      'finance.dispute.manage',
       'finance.fee.manage',
       'finance.fee.read',
       'finance.invoice.issue',
       'finance.invoice.read',
       'finance.ledger.read',
-      // Task 64: later-phase read codes, for sample data only (Decisions 22 and 25).
+      'finance.payout.manage',
       'finance.procurement.read',
+      'finance.procurement.submit',
       // Task 32: imports statements, runs the matching, requests adjustments.
       'finance.reconciliation.manage',
       'finance.refund.request',
       'finance.report.export',
       'finance.report.read',
+      'finance.royalty_rule.manage',
       'finance.settlement.read',
+      'finance.statement.read',
     ]);
     expect(role('hq_finance_officer').permissions.filter((code) => /approve/.test(code))).toEqual(
       [],
@@ -301,7 +308,11 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       'finance_approver',
       'hq_finance_approver',
       'privacy_officer',
+      // Milestone 2 task 12: the officer requests procurement and prepares
+      // finance work, so never approves procurement or settlements.
+      'procurement_approver',
       'security_auditor',
+      'settlement_approver',
     ]);
   });
 
@@ -317,7 +328,11 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
     expect(holders('finance.refund_rules.manage')).toEqual(['hq_finance_approver']);
     expect(holders('finance.refund.approve')).toEqual(['finance_approver', 'hq_finance_approver']);
     expect(conflictsOf('hq_finance_approver')).toEqual([
+      // Milestone 2 task 12: it decides franchise statement disputes and
+      // approves payout accounts, so never sits on the franchise side.
+      'finance_approver',
       'finance_officer',
+      'franchise_admin',
       'franchise_director',
       'hq_finance_officer',
       'hq_network_admin',
@@ -424,9 +439,11 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
  * Each is confirmed again in the role-catalog pull request of the milestone
  * that builds its endpoints, which removes it from this list.
  */
+// Milestone 2 task 12 confirmed ai.agent.read, ai.agent.approve,
+// classroom.discussion.post_own, finance.settlement.read and .approve,
+// quality.report.read, people.staff_record.read and finance.procurement.read,
+// .submit and .approve (role-catalog-m2.spec.ts holds their holders).
 const RESERVED: Readonly<Record<string, readonly string[]>> = {
-  'ai.agent.approve': [],
-  'ai.agent.read': ['academic_board', 'academic_reviewer'],
   'assessment.appeal.decide': [],
   'assessment.appeal.read': ['examiner'],
   'assessment.appeal.submit_own': [],
@@ -436,16 +453,7 @@ const RESERVED: Readonly<Record<string, readonly string[]>> = {
   // Course-scoped examiners only: an HQ-wide reader could see live items of
   // courses they take (security review of task 64; AI-ASSESS-02).
   'assessment.item_bank.read': ['examiner'],
-  'classroom.discussion.post_own': [],
   'compliance.authorization.read': ['franchise_director'],
-  'finance.settlement.approve': [],
-  'finance.settlement.read': [
-    'finance_approver',
-    'finance_officer',
-    'franchise_admin',
-    'hq_finance_approver',
-    'hq_finance_officer',
-  ],
   'franchise.audit.close': [],
   'franchise.audit.read': ['franchise_admin'],
   'franchise.audit.respond': [],
@@ -453,11 +461,6 @@ const RESERVED: Readonly<Record<string, readonly string[]>> = {
   'franchise.centre_request.read': ['franchise_admin'],
   'franchise.centre_request.submit': [],
   'franchise.network.read': ['franchise_director'],
-  'people.staff_record.read': ['hq_staff_admin'],
-  'finance.procurement.approve': [],
-  'finance.procurement.read': ['hq_finance_approver', 'hq_finance_officer'],
-  'finance.procurement.submit': [],
-  'quality.report.read': ['academic_board', 'franchise_director', 'registrar'],
   'services.ticket.read': ['centre_manager', 'franchise_admin'],
 };
 const RESERVED_PREFIX = 'Reserved by task 64 (Phase ';

@@ -208,6 +208,17 @@ describe('reference-data sync (task 1, D2, D23)', () => {
         'hq_support_agent',
         'support_specialist',
         'equivalence_approver',
+        // Milestone 2 task 12.
+        'course_author',
+        'curriculum_reviewer',
+        'ai_agent_author',
+        'ai_governance_lead',
+        'settlement_preparer',
+        'settlement_approver',
+        'financial_aid_officer',
+        'procurement_approver',
+        'quality_reviewer',
+        'instructor',
       ]);
     }
 

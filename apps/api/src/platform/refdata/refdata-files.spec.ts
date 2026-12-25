@@ -171,14 +171,18 @@ describe('reference-data files (task 1, Q-13)', () => {
     });
     // Decision 12 and the owner decisions of 2026-12-20 (a); task 65 adds
     // hq_finance_approver, like finance_approver (director_and_money).
-    expect(conflictsOf('franchise_director')).toEqual([
-      'due_diligence_reviewer',
-      'finance_approver',
-      'franchise_admin',
-      'hq_finance_approver',
-      'hq_network_admin',
-      'security_auditor',
-    ]);
+    expect(conflictsOf('franchise_director')).toEqual(
+      [
+        'due_diligence_reviewer',
+        'finance_approver',
+        'franchise_admin',
+        'hq_finance_approver',
+        'hq_network_admin',
+        'security_auditor',
+        // Milestone 2 task 12: the settlement approver, like the other money approvers.
+        'settlement_approver',
+      ].sort(),
+    );
     expect(conflictsOf('cms_editor')).toEqual(['cms_publisher']);
     expect(conflictsOf('admissions_officer')).toEqual(['counsellor']);
     // Owner decision 2026-12-20 (c).

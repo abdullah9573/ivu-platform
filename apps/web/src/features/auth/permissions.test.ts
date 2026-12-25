@@ -63,17 +63,24 @@ describe('permission codes and the role catalog (task 37, Decisions 17 and 22)',
     const holders = (code: string) =>
       catalog.roles.filter((r) => r.permissions.includes(code)).map((r) => r.code);
     const rules = Object.values(PORTALS).flatMap((p) => [...p.nav, ...(p.pages ?? [])]);
-    const pages: [string, string, string][] = [
-      ['/staff/appeals', 'assessment.appeal.read', 'assessment.appeal.decide'],
-      ['/franchise/quality', 'franchise.audit.read', 'franchise.audit.respond'],
-      ['/hq/settlements', 'finance.settlement.read', 'finance.settlement.approve'],
-      ['/hq/quality', 'quality.report.read', 'franchise.audit.close'],
+    // [page, read code, action code, the roles that may hold the action]
+    const pages: [string, string, string, string[]][] = [
+      ['/staff/appeals', 'assessment.appeal.read', 'assessment.appeal.decide', []],
+      ['/franchise/quality', 'franchise.audit.read', 'franchise.audit.respond', []],
+      // Milestone 2 task 12 gives settlement approval to the HQ settlement approver.
+      [
+        '/hq/settlements',
+        'finance.settlement.read',
+        'finance.settlement.approve',
+        ['settlement_approver'],
+      ],
+      ['/hq/quality', 'quality.report.read', 'franchise.audit.close', []],
     ];
-    for (const [href, read, action] of pages) {
+    for (const [href, read, action, actionHolders] of pages) {
       const rule = rules.find((r) => r.href === href);
       expect(rule && needsOf(rule), href).toEqual([read, action]);
       expect(holders(read).length, `${read} has a holder`).toBeGreaterThan(0);
-      expect(holders(action), `${action} is held by no role`).toEqual([]);
+      expect(holders(action), `${action} is held only by its roles`).toEqual(actionHolders);
     }
   });
 
@@ -132,6 +139,16 @@ describe('permission codes and the role catalog (task 37, Decisions 17 and 22)',
       'safeguarding_lead',
       'support_specialist',
       'equivalence_approver',
+      // Milestone 2 roles (task 12), whose screens come with the Milestone 2 frontend tasks 74 to 78.
+      'course_author',
+      'curriculum_reviewer',
+      'ai_agent_author',
+      'ai_governance_lead',
+      'settlement_preparer',
+      'financial_aid_officer',
+      'procurement_approver',
+      'quality_reviewer',
+      'instructor',
     ]);
     for (const role of catalog.roles) {
       if (withoutScreens.has(role.code)) continue;
