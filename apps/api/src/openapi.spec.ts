@@ -358,6 +358,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/finance-report-exports/{exportId}/links',
       '/v1/tenants/{tenantId}/finance-report-exports/{exportId}/package',
       '/v1/tenants/{tenantId}/finance-reports/{reportCode}',
+      // A franchise's view of the HQ book (Milestone 2 task 8b).
+      '/v1/tenants/{tenantId}/finance-reports/{reportCode}/hq-book',
       // Franchise agreements and territory rights (Milestone 1 task 20).
       '/v1/tenants/{tenantId}/franchise-agreement',
       '/v1/tenants/{tenantId}/franchise-agreement/versions',
