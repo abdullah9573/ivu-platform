@@ -15,7 +15,8 @@ import { financeContext, type FinanceWriteRequest } from './finance-access.js';
 // (`isBillableStudent()`, its own transaction, the caller's scope) whether
 // the person is a student of the book: a franchise book's delivering,
 // successor or teach-out student, or, on the HQ book, a student with an
-// active program enrollment. Anything else is refused with one fixed code,
+// active program enrollment, made through the franchise whose local
+// tuition the HQ book bills (Milestone 2 task 7). Anything else is refused with one fixed code,
 // whatever the reason, so the answer never says whether the person is a
 // student elsewhere; nothing of the write happens, and the refusal is
 // audited on the book's stream in a transaction of its own (SEC-07: ids and
@@ -27,13 +28,15 @@ export type BilledStudentAction =
 
 /**
  * Refuses (422 `finance.billed_person_not_student`, audited) unless the
- * request's book may bill `personId`. Call it before the write's own
- * transaction.
+ * request's book may bill `personId` from the fees of `feeTenantId` (the
+ * book's own, or on the HQ book a franchise's local tuition). Call it
+ * before the write's own transaction.
  */
 export async function requireBillableStudent(
   db: Database,
   request: FinanceWriteRequest,
   personId: string,
+  feeTenantId: string,
   action: BilledStudentAction,
 ): Promise<void> {
   const context = financeContext(request.caller);
@@ -54,7 +57,7 @@ export async function requireBillableStudent(
     ),
   );
   if (stored.rows.length > 0) return;
-  if (await isBillableStudent(db, context, personId, request.tenantId)) return;
+  if (await isBillableStudent(db, context, personId, request.tenantId, feeTenantId)) return;
   const correlationId = getCorrelationId();
   await withTransactionContext(db, context, (tx) =>
     writeAuditEvent(tx, {
