@@ -19516,6 +19516,29 @@ ALTER FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_acc
 COMMENT ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) IS 'The provider clearing account through a statement''s last day, each posting dated by what it belongs to (FINF-05).';
 
 --
+-- Name: copy_invoice_line_intake(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.copy_invoice_line_intake() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  NEW.intake_id := (SELECT fi.intake_id FROM finance.fee_items fi
+                     WHERE fi.tenant_id = NEW.fee_tenant_id AND fi.id = NEW.fee_item_id);
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.copy_invoice_line_intake() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION copy_invoice_line_intake(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.copy_invoice_line_intake() IS 'BEFORE INSERT trigger: an invoice line keeps its fee item''s intake (CMS-FIN-06, Milestone 2 task 8).';
+
+--
 -- Name: disable_offboarded_accounts(uuid); Type: FUNCTION; Schema: finance; Owner: fn_tenant_offboarding
 --
 
@@ -22225,6 +22248,7 @@ CREATE TABLE finance.invoice_lines (
     student_award_id uuid,
     amount_minor bigint NOT NULL,
     tax_code_id uuid,
+    intake_id uuid,
     CONSTRAINT invoice_lines_amount_rule CHECK (((amount_minor >= 0) AND (amount_minor < '1000000000000000'::bigint) AND ((amount_minor)::numeric = (((quantity)::numeric * (unit_amount_minor)::numeric) - (discount_minor)::numeric)))),
     CONSTRAINT invoice_lines_discount_needs_award CHECK (((discount_minor = 0) OR (student_award_id IS NOT NULL))),
     CONSTRAINT invoice_lines_discount_range CHECK ((discount_minor >= 0)),
@@ -22326,6 +22350,12 @@ COMMENT ON COLUMN finance.invoice_lines.amount_minor IS 'class=confidential';
 --
 
 COMMENT ON COLUMN finance.invoice_lines.tax_code_id IS 'class=internal';
+
+--
+-- Name: COLUMN invoice_lines.intake_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.invoice_lines.intake_id IS 'class=internal';
 
 --
 -- Name: invoice_total_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -63760,6 +63790,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.status_history
 CREATE TRIGGER check_insert BEFORE INSERT ON finance.journal_entries FOR EACH ROW EXECUTE FUNCTION finance.check_journal_entry_insert();
 
 --
+-- Name: invoice_lines copy_intake; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER copy_intake BEFORE INSERT ON finance.invoice_lines FOR EACH ROW EXECUTE FUNCTION finance.copy_invoice_line_intake();
+
+--
 -- Name: journal_lines entry_balanced; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -77900,6 +77936,12 @@ REVOKE ALL ON FUNCTION finance.check_journal_entry_insert() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) TO app_api;
+
+--
+-- Name: FUNCTION copy_invoice_line_intake(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.copy_invoice_line_intake() FROM PUBLIC;
 
 --
 -- Name: FUNCTION disable_offboarded_accounts(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_tenant_offboarding
