@@ -17,6 +17,15 @@ import {
 import type { AppConfig } from '../config/config.js';
 import { CORRELATION_ID_HEADER, parseClientRequestId } from '../http/correlation-id.js';
 
+/**
+ * The tracing settings: the same three in the API's and the worker's
+ * configuration, so each process's preload passes its own parsed settings.
+ */
+export type TracingConfig = Pick<
+  AppConfig,
+  'OTEL_SERVICE_NAME' | 'OTEL_TRACES_EXPORTER' | 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'
+>;
+
 /** Span attribute that holds the request's correlation ID (NFR-10). */
 export const CORRELATION_ID_ATTRIBUTE = 'app.correlation_id';
 /** Span attribute with the caller's validated x-request-id, if any. */
@@ -73,7 +82,7 @@ class DropAttributesProcessor implements SpanProcessor {
 
 let running: { shutdown: () => Promise<void> } | undefined;
 
-function exportProcessorsFor(config: AppConfig): SpanProcessor[] {
+function exportProcessorsFor(config: TracingConfig): SpanProcessor[] {
   switch (config.OTEL_TRACES_EXPORTER) {
     case 'otlp':
       return [
@@ -89,8 +98,9 @@ function exportProcessorsFor(config: AppConfig): SpanProcessor[] {
 }
 
 /**
- * Starts tracing. Must run before Fastify is loaded: the preload file
- * `register.ts` calls it through `node --import`. Returns false (and starts
+ * Starts tracing. Must run before Fastify is loaded: the preload files
+ * `register.ts` (API) and `register-worker.ts` (worker) call it through
+ * `node --import`. Returns false (and starts
  * nothing) when tracing is off.
  *
  * No propagator is registered, on purpose (decision 2026-12-17): incoming
@@ -103,7 +113,7 @@ function exportProcessorsFor(config: AppConfig): SpanProcessor[] {
  * @param exportProcessors overrides the exporter chosen by config (tests pass
  *   an in-memory exporter here). Attribute dropping always applies first.
  */
-export function startTracing(config: AppConfig, exportProcessors?: SpanProcessor[]): boolean {
+export function startTracing(config: TracingConfig, exportProcessors?: SpanProcessor[]): boolean {
   if (running !== undefined) return true;
   const processors = exportProcessors ?? exportProcessorsFor(config);
   if (processors.length === 0) return false;
