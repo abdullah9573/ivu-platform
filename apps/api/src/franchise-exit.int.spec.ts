@@ -238,6 +238,10 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
     entryOther: randomUUID(),
     submitted: randomUUID(),
     offered: randomUUID(),
+    accepted: randomUUID(),
+    held: randomUUID(),
+    heldPerson: randomUUID(),
+    hold: randomUUID(),
     rejected: randomUUID(),
     centreReview: randomUUID(),
     otherSubmitted: randomUUID(),
@@ -253,11 +257,17 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
         : `('${tenant}', '${id}', '${FIXTURE_PROGRAM_VERSION}', '${intakeId}', 'XA', 'online',
             now() - interval '1 day', 'published', '${randomUUID()}', '${registrar.personId}',
             '${registrar.personId}', now())`;
-    const application = (id: string, entryId: string, tenant: string | null, status: string) =>
+    const application = (
+      id: string,
+      entryId: string,
+      tenant: string | null,
+      status: string,
+      person: string = randomUUID(),
+    ) =>
       tenant === null
         ? `('${id}', '${randomUUID()}', '${entryId}', '${intakeId}', '${FIXTURE_PROGRAM_VERSION}',
             NULL, NULL, '${randomUUID()}', now(), '${randomUUID()}', ${ENVELOPE}, 'draft', NULL)`
-        : `('${id}', '${randomUUID()}', '${entryId}', '${intakeId}', '${FIXTURE_PROGRAM_VERSION}',
+        : `('${id}', '${person}', '${entryId}', '${intakeId}', '${FIXTURE_PROGRAM_VERSION}',
             '${tenant}', 'A2099-${String(Math.floor(Math.random() * 9e6) + 1e6)}',
             '${randomUUID()}', now(), '${randomUUID()}', ${ENVELOPE}, '${status}', now())`;
     await asTableOwner(
@@ -282,6 +292,8 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
             policy_accepted_at, answers_dek_id, form_answers_enc, status, submitted_at) VALUES
             ${application(rows.submitted, rows.entryPublished, franchise, 'submitted')},
             ${application(rows.offered, rows.entryPublished, franchise, 'offer_made')},
+            ${application(rows.accepted, rows.entryPublished, franchise, 'accepted')},
+            ${application(rows.held, rows.entryPublished, franchise, 'submitted', rows.heldPerson)},
             ${application(rows.rejected, rows.entryPublished, franchise, 'rejected')},
             ${application(rows.centreReview, rows.entryCentre, centre, 'under_review')},
             ${application(rows.otherSubmitted, rows.entryOther, otherFranchise, 'submitted')},
@@ -299,6 +311,24 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
         await client.query('ALTER TABLE admissions.leads ENABLE TRIGGER guard_change_v2');
       },
     );
+    // A legal hold on one applicant (SEC-08), placed as the table owner.
+    await holdRow(
+      `INSERT INTO privacy.legal_holds (tenant_id, id, scope_type, scope_id, reason_code,
+         case_reference, placed_by)
+       VALUES ('${HQ_TENANT_ID}', '${rows.hold}', 'person', '${rows.heldPerson}', 'litigation',
+               'CASE-EXAMPLE-1', '${registrar.personId}')`,
+    );
+  }
+
+  /** One statement on privacy.legal_holds as the table owner (a fixture). */
+  async function holdRow(statement: string): Promise<void> {
+    await asTableOwner(['privacy.legal_holds'], async (client) => {
+      await client.query('ALTER TABLE privacy.legal_holds DISABLE TRIGGER guard_change');
+      await client.query('ALTER TABLE privacy.legal_holds DISABLE TRIGGER record_status');
+      await client.query(statement);
+      await client.query('ALTER TABLE privacy.legal_holds ENABLE TRIGGER guard_change');
+      await client.query('ALTER TABLE privacy.legal_holds ENABLE TRIGGER record_status');
+    });
   }
 
   /** What the student reads of their own record (self scope, D4). */
@@ -486,9 +516,28 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
     // The student reads their record throughout.
     expect(await ownEnrollments(student)).toBe(1);
 
-    // Move students: their links close; the record stays with HQ.
+    // Move students: their links close; the record stays with HQ. The
+    // franchise's live applications move to HQ too, but one is under a legal
+    // hold (SEC-08): it stays, and the step is not stamped (Milestone 2
+    // task 10).
+    expect(await problemOf(moveExitStudents(api.writer, await writeOf(directorA)))).toEqual({
+      status: 409,
+      code: 'franchise.exit_applications_left',
+    });
+    const waiting = await readExitCase(api.writer, await callerOf(directorA), franchise);
+    expect(waiting.studentsMovedAt).toBeNull();
+    expect(waiting.blockers).toEqual(['franchise.exit_students_not_moved']);
+    // Once the hold is released, the step runs again and is stamped.
+    await holdRow(
+      `UPDATE privacy.legal_holds
+          SET release_requested_by = '${registrar.personId}', release_requested_at = now(),
+              release_reason_code = 'matter_closed', released_by = '${directorB.personId}',
+              released_at = now()
+        WHERE id = '${rows.hold}'`,
+    );
     const moved = await moveExitStudents(api.writer, await writeOf(directorA));
-    expect(moved.body.changed).toBe(2);
+    // The links were already ended by the first run (safe to repeat).
+    expect(moved.body.changed).toBe(0);
     expect(moved.body.exitCase.blockers).toEqual([]);
     expect(await ownEnrollments(student)).toBe(1);
     // HQ, the successor, serves the student: a registrar (HQ scope, not
@@ -528,6 +577,7 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
     expect(after.studentsMovedBy).toBe(directorA.personId);
   });
 
+  // Reads what the main exit test's "move students" step did (runs after it).
   it("withdrew the ended franchise's entries and moved its live applications to HQ (M2-10)", async () => {
     const client = await connect(MIGRATOR_ROLE, DB);
     try {
@@ -555,6 +605,8 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
       // Live applications continue with HQ, in the same status.
       expect(appOf(rows.submitted)).toMatchObject({ tenant: HQ_TENANT_ID, status: 'submitted' });
       expect(appOf(rows.offered)).toMatchObject({ tenant: HQ_TENANT_ID, status: 'offer_made' });
+      // The once-held application moved on the second run.
+      expect(appOf(rows.held)).toMatchObject({ tenant: HQ_TENANT_ID, status: 'submitted' });
       expect(appOf(rows.centreReview)).toMatchObject({
         tenant: HQ_TENANT_ID,
         status: 'under_review',
@@ -562,6 +614,8 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
       // Decided ones keep their history; another franchise's stay; a draft
       // has no handling tenant.
       expect(appOf(rows.rejected)?.tenant).toBe(franchise);
+      // An accepted application keeps its handler (final; enrolled or not).
+      expect(appOf(rows.accepted)?.tenant).toBe(franchise);
       expect(appOf(rows.otherSubmitted)?.tenant).toBe(otherFranchise);
       expect(appOf(rows.draft)?.tenant).toBeNull();
       const history = await client.query<{ n: number }>(
@@ -570,7 +624,7 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
             AND actor_id = $1`,
         [directorA.personId],
       );
-      expect(history.rows[0]!.n).toBe(3);
+      expect(history.rows[0]!.n).toBe(4);
     } finally {
       await client.query('ROLLBACK');
       await client.end();

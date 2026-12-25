@@ -1194,10 +1194,10 @@ ALTER FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uui
 COMMENT ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) IS 'The data key of an unconverted, unshredded lead of an exited franchise while no legal hold covers it, holding the holds lock; for the offboarding caller only (task 52).';
 
 --
--- Name: close_ended_franchise_admissions(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: close_ended_franchise_admissions(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_exit
 --
 
-CREATE FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) RETURNS TABLE(entries_withdrawn integer, applications_moved integer, applications_held integer)
+CREATE FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) RETURNS TABLE(entries_withdrawn integer, applications_moved integer, applications_left integer)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -1206,7 +1206,8 @@ DECLARE
   v_tenants uuid[];
   v_entries integer;
   v_moved integer;
-  v_held integer;
+  v_left integer;
+  v_row record;
 BEGIN
   v_tenants := core.caller_exit_tenants(p_tenant_id);
   IF v_me IS NULL OR v_tenants IS NULL THEN
@@ -1219,32 +1220,41 @@ BEGIN
    WHERE e.tenant_id = ANY (v_tenants) AND e.status IN ('draft', 'published');
   GET DIAGNOSTICS v_entries = ROW_COUNT;
 
-  WITH moved AS (
-    UPDATE admissions.applications a
-       SET handling_tenant_id = app.hq_tenant_id()
+  -- Rows first, then the hold check per row: the order of the task 25
+  -- reassignment (row lock, then the holds lock 24), so the two never wait
+  -- in a cycle. At most 500 per call, so one call never holds lock 24 long;
+  -- the step runs again for the rest.
+  v_moved := 0;
+  FOR v_row IN
+    SELECT a.id, a.status, a.person_id FROM admissions.applications a
      WHERE a.handling_tenant_id = ANY (v_tenants)
-       AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
-       AND NOT privacy.person_on_hold(a.person_id)
-    RETURNING a.id, a.status
-  )
-  INSERT INTO admissions.status_history (tenant_id, entity_type, entity_id, from_status,
-                                         to_status, reason_code, actor_type, actor_id,
-                                         correlation_id)
-  SELECT app.hq_tenant_id(), 'admissions.application_handler', m.id, m.status, m.status,
-         'franchise_closed', 'person', v_me, p_correlation_id
-    FROM moved m;
-  GET DIAGNOSTICS v_moved = ROW_COUNT;
-  SELECT pg_catalog.count(*)::integer INTO v_held FROM admissions.applications a
+       AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+     ORDER BY a.id
+     LIMIT 500
+       FOR UPDATE
+  LOOP
+    CONTINUE WHEN core.person_held_for_admissions(v_row.person_id);
+    UPDATE admissions.applications a SET handling_tenant_id = app.hq_tenant_id()
+     WHERE a.id = v_row.id;
+    INSERT INTO admissions.status_history (tenant_id, entity_type, entity_id, from_status,
+                                           to_status, reason_code, actor_type, actor_id,
+                                           correlation_id)
+    VALUES (app.hq_tenant_id(), 'admissions.application_handler', v_row.id, v_row.status,
+            v_row.status, 'franchise_closed', 'person', v_me, p_correlation_id);
+    v_moved := v_moved + 1;
+  END LOOP;
+  -- What is still with the franchise: held persons and any batch left.
+  SELECT pg_catalog.count(*)::integer INTO v_left FROM admissions.applications a
    WHERE a.handling_tenant_id = ANY (v_tenants)
-     AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted');
-  RETURN QUERY SELECT v_entries, v_moved, v_held;
+     AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made');
+  RETURN QUERY SELECT v_entries, v_moved, v_left;
 END
 $$;
 
-ALTER FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) OWNER TO fn_admissions_dedupe;
+ALTER FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) OWNER TO fn_admissions_exit;
 
 --
--- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_exit
 --
 
 COMMENT ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) IS 'At exit: withdraws the ended franchise''s catalog entries and moves its live applications to HQ (task M2-10; FMS-10).';
@@ -3093,20 +3103,28 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END IF;
   ELSIF CURRENT_USER = 'fn_admissions_dedupe' THEN
-    -- reassign_application(): only the handling tenant, of an open
-    -- application; close_ended_franchise_admissions() (Milestone 2 task 10)
-    -- also moves one with an offer, or accepted, to HQ from an ended
-    -- franchise, so the applicant's offer and enrollment continue (FMS-10,
-    -- REG-06).
+    -- reassign_application(): only the handling tenant, of an open application.
     IF NEW.status IS DISTINCT FROM OLD.status
-       OR (OLD.status NOT IN ('submitted', 'under_review', 'waitlisted')
-           AND NOT (OLD.status IN ('offer_made', 'accepted')
-                    AND NEW.handling_tenant_id = app.hq_tenant_id()
-                    AND core.franchise_ended_for(OLD.handling_tenant_id)))
+       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted')
        OR (pg_catalog.to_jsonb(NEW) - ARRAY['handling_tenant_id', 'row_version', 'updated_at'])
           IS DISTINCT FROM
           (pg_catalog.to_jsonb(OLD) - ARRAY['handling_tenant_id', 'row_version', 'updated_at']) THEN
       RAISE EXCEPTION 'admissions.application_status_invalid: a reassignment changes only the handling tenant'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF CURRENT_USER = 'fn_admissions_exit' THEN
+    -- close_ended_franchise_admissions() (Milestone 2 task 10): only the
+    -- handling tenant, from an ended franchise (or its centre) to HQ, of a
+    -- live application, offers included, so the applicant's review and
+    -- offer continue with HQ (FMS-10, REG-06).
+    IF NEW.status IS DISTINCT FROM OLD.status
+       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
+       OR NEW.handling_tenant_id IS DISTINCT FROM app.hq_tenant_id()
+       OR core.franchise_ended_for(OLD.handling_tenant_id) IS NOT TRUE
+       OR (pg_catalog.to_jsonb(NEW) - ARRAY['handling_tenant_id', 'row_version', 'updated_at'])
+          IS DISTINCT FROM
+          (pg_catalog.to_jsonb(OLD) - ARRAY['handling_tenant_id', 'row_version', 'updated_at']) THEN
+      RAISE EXCEPTION 'admissions.application_status_invalid: an exit move changes only the handling tenant, to HQ'
         USING ERRCODE = 'check_violation';
     END IF;
   ELSIF CURRENT_USER = 'fn_admissions_offers' THEN
@@ -3208,7 +3226,7 @@ ALTER FUNCTION admissions.guard_application_change() OWNER TO app_migrator;
 -- Name: FUNCTION guard_application_change(); Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION admissions.guard_application_change() IS 'Application guard: bare self drafts from a published entry (never for an intake the person declined), applicant edits of a draft, submission, reassignment (and the exit move to HQ) and the offer steps by their definers only (tasks 24, 27, M2-10).';
+COMMENT ON FUNCTION admissions.guard_application_change() IS 'Application guard: bare self drafts from a published entry (never for an intake the person declined), applicant edits of a draft, submission, reassignment, the exit move to HQ and the offer steps by their definers only (tasks 24, 27, M2-10).';
 
 --
 -- Name: guard_application_document_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -3269,8 +3287,17 @@ CREATE FUNCTION admissions.guard_application_reassignment_hold() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
+DECLARE
+  v_held boolean;
 BEGIN
-  IF privacy.person_on_hold(NEW.person_id) THEN
+  -- Separate statements: an expression checks EXECUTE on every function it
+  -- names, so each writer runs only the check it may run.
+  IF CURRENT_USER = 'fn_admissions_exit' THEN
+    v_held := core.person_held_for_admissions(NEW.person_id);
+  ELSE
+    v_held := privacy.person_on_hold(NEW.person_id);
+  END IF;
+  IF v_held THEN
     RAISE EXCEPTION 'admissions.reassignment_blocked: the application cannot be reassigned now'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -3284,7 +3311,7 @@ ALTER FUNCTION admissions.guard_application_reassignment_hold() OWNER TO app_mig
 -- Name: FUNCTION guard_application_reassignment_hold(); Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS 'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08).';
+COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS 'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08; the exit owner through its core wrapper, task M2-10).';
 
 --
 -- Name: guard_condition_waiver_decision(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -6160,7 +6187,7 @@ ALTER FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_ent
 COMMENT ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) IS 'Public catalog read model: makes one entry''s listing match the published entry, under advisory key 32 (task 22c).';
 
 --
--- Name: refuse_recruitment_under_ended_franchise(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: refuse_recruitment_under_ended_franchise(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_exit
 --
 
 CREATE FUNCTION admissions.refuse_recruitment_under_ended_franchise() RETURNS trigger
@@ -6184,10 +6211,10 @@ BEGIN
 END
 $$;
 
-ALTER FUNCTION admissions.refuse_recruitment_under_ended_franchise() OWNER TO fn_admissions_dedupe;
+ALTER FUNCTION admissions.refuse_recruitment_under_ended_franchise() OWNER TO fn_admissions_exit;
 
 --
--- Name: FUNCTION refuse_recruitment_under_ended_franchise(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: FUNCTION refuse_recruitment_under_ended_franchise(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_exit
 --
 
 COMMENT ON FUNCTION admissions.refuse_recruitment_under_ended_franchise() IS 'Row trigger: no submission or lead conversion under an ended franchise (task M2-10; FMS-10).';
@@ -14266,6 +14293,59 @@ ALTER FUNCTION core.person_has_live_application(p_person_id uuid) OWNER TO fn_co
 --
 
 COMMENT ON FUNCTION core.person_has_live_application(p_person_id uuid) IS 'Whether the person has a submitted, not withdrawn application (task 25 duplicate match).';
+
+--
+-- Name: person_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.person_on_hold(p_person_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_person_id IS NULL THEN
+    RETURN false;
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  -- A hold of the person, or of a tenant handling one of their submitted
+  -- applications, withdrawn ones included (the tenant rule of
+  -- privacy.lead_on_hold(), task 24: a tenant hold keeps its applicants'
+  -- records as they are).
+  RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
+                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
+                    AND ((h.scope_type = 'person' AND h.scope_id = p_person_id)
+                         OR (h.scope_type = 'tenant'
+                             AND h.scope_id IN (SELECT a.handling_tenant_id
+                                                  FROM admissions.applications a
+                                                 WHERE a.person_id = p_person_id
+                                                   AND a.status <> 'draft'))));
+END
+$$;
+
+ALTER FUNCTION privacy.person_on_hold(p_person_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION person_on_hold(p_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.person_on_hold(p_person_id uuid) IS 'Whether a person is under an active legal hold (task 25: held persons never match as duplicates; SEC-08).';
+
+--
+-- Name: person_held_for_admissions(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.person_held_for_admissions(p_person_id uuid) RETURNS boolean
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN privacy.person_on_hold(p_person_id);
+
+ALTER FUNCTION core.person_held_for_admissions(p_person_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION person_held_for_admissions(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.person_held_for_admissions(p_person_id uuid) IS 'Whether a legal hold covers a person (privacy.person_on_hold()), for the exit''s admissions step (task M2-10; SEC-08).';
 
 --
 -- Name: person_holds_safeguarding_handle(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -29382,42 +29462,6 @@ ALTER FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) OWNER TO f
 --
 
 COMMENT ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) IS 'Whether a converted lead is under an active legal hold of its person or its tenant (task 24, SEC-08).';
-
---
--- Name: person_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
---
-
-CREATE FUNCTION privacy.person_on_hold(p_person_id uuid) RETURNS boolean
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  IF p_person_id IS NULL THEN
-    RETURN false;
-  END IF;
-  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
-  -- A hold of the person, or of a tenant handling one of their submitted
-  -- applications, withdrawn ones included (the tenant rule of
-  -- privacy.lead_on_hold(), task 24: a tenant hold keeps its applicants'
-  -- records as they are).
-  RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
-                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
-                    AND ((h.scope_type = 'person' AND h.scope_id = p_person_id)
-                         OR (h.scope_type = 'tenant'
-                             AND h.scope_id IN (SELECT a.handling_tenant_id
-                                                  FROM admissions.applications a
-                                                 WHERE a.person_id = p_person_id
-                                                   AND a.status <> 'draft'))));
-END
-$$;
-
-ALTER FUNCTION privacy.person_on_hold(p_person_id uuid) OWNER TO fn_privacy_requests;
-
---
--- Name: FUNCTION person_on_hold(p_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
---
-
-COMMENT ON FUNCTION privacy.person_on_hold(p_person_id uuid) IS 'Whether a person is under an active legal hold (task 25: held persons never match as duplicates; SEC-08).';
 
 --
 -- Name: purge_expired_export_packages(integer); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_retention
@@ -66485,28 +66529,34 @@ CREATE POLICY equivalence_select ON admissions.eligibility_decisions FOR SELECT 
 CREATE POLICY equivalence_settled ON admissions.eligibility_checks AS RESTRICTIVE FOR SELECT TO fn_admissions_eligibility, fn_admissions_offers USING (((finding <> 'foreign_credential'::text) OR (NOT admissions.foreign_credential_settled(id))));
 
 --
+-- Name: status_history exit_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY exit_insert ON admissions.status_history FOR INSERT TO fn_admissions_exit WITH CHECK (((entity_type = 'admissions.application_handler'::text) AND (tenant_id = app.hq_tenant_id()) AND (reason_code = 'franchise_closed'::text) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
+
+--
 -- Name: applications exit_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY exit_select ON admissions.applications FOR SELECT TO fn_admissions_dedupe USING ((status = ANY (ARRAY['offer_made'::text, 'accepted'::text])));
+CREATE POLICY exit_select ON admissions.applications FOR SELECT TO fn_admissions_exit USING (((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text])) AND (core.franchise_ended_for(handling_tenant_id) OR (handling_tenant_id = app.hq_tenant_id()))));
 
 --
 -- Name: catalog_entries exit_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY exit_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_dedupe USING (true);
+CREATE POLICY exit_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_exit USING (core.franchise_ended_for(tenant_id));
 
 --
 -- Name: applications exit_update; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY exit_update ON admissions.applications FOR UPDATE TO fn_admissions_dedupe USING ((status = ANY (ARRAY['offer_made'::text, 'accepted'::text]))) WITH CHECK (((status = ANY (ARRAY['offer_made'::text, 'accepted'::text])) AND (handling_tenant_id = app.hq_tenant_id())));
+CREATE POLICY exit_update ON admissions.applications FOR UPDATE TO fn_admissions_exit USING (((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text])) AND core.franchise_ended_for(handling_tenant_id))) WITH CHECK ((handling_tenant_id = app.hq_tenant_id()));
 
 --
 -- Name: catalog_entries exit_update; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
-CREATE POLICY exit_update ON admissions.catalog_entries FOR UPDATE TO fn_admissions_dedupe USING ((status = ANY (ARRAY['draft'::text, 'published'::text]))) WITH CHECK ((status = 'withdrawn'::text));
+CREATE POLICY exit_update ON admissions.catalog_entries FOR UPDATE TO fn_admissions_exit USING (((status = ANY (ARRAY['draft'::text, 'published'::text])) AND core.franchise_ended_for(tenant_id))) WITH CHECK ((status = 'withdrawn'::text));
 
 --
 -- Name: applications handling_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -71962,6 +72012,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_sis_record;
 GRANT USAGE ON SCHEMA admissions TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_release;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_inquiries;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_exit;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -72018,6 +72069,7 @@ GRANT USAGE ON SCHEMA app TO fn_admissions_release;
 GRANT USAGE ON SCHEMA app TO fn_sis_transfers;
 GRANT USAGE ON SCHEMA app TO fn_finance_notices;
 GRANT USAGE ON SCHEMA app TO fn_admissions_inquiries;
+GRANT USAGE ON SCHEMA app TO fn_admissions_exit;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -72099,6 +72151,7 @@ GRANT USAGE ON SCHEMA core TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA core TO fn_privacy_requests;
 GRANT USAGE ON SCHEMA core TO fn_admissions_release;
 GRANT USAGE ON SCHEMA core TO fn_sis_transfers;
+GRANT USAGE ON SCHEMA core TO fn_admissions_exit;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -72308,6 +72361,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_transfers;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_notices;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_inquiries;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_exit;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72331,6 +72385,7 @@ GRANT SELECT(id) ON TABLE admissions.applications TO fn_core_identity;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_tenant_offboarding;
+GRANT SELECT(id) ON TABLE admissions.applications TO fn_admissions_exit;
 
 --
 -- Name: COLUMN applications.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72342,6 +72397,7 @@ GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_core_identity;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_tenant_offboarding;
+GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_admissions_exit;
 
 --
 -- Name: COLUMN applications.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72359,6 +72415,7 @@ GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_privacy_
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_tenant_offboarding;
+GRANT SELECT(handling_tenant_id),UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_exit;
 
 --
 -- Name: COLUMN applications.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72408,6 +72465,7 @@ GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_offers;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_tenant_offboarding;
+GRANT SELECT(status) ON TABLE admissions.applications TO fn_admissions_exit;
 
 --
 -- Name: COLUMN applications.submitted_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72489,7 +72547,7 @@ REVOKE ALL ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lea
 GRANT ALL ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) TO app_api;
 
 --
--- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_exit
 --
 
 REVOKE ALL ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid) FROM PUBLIC;
@@ -72811,7 +72869,7 @@ GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_listing;
 
 GRANT INSERT(tenant_id) ON TABLE admissions.catalog_entries TO app_api;
 GRANT SELECT(tenant_id) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
-GRANT SELECT(tenant_id) ON TABLE admissions.catalog_entries TO fn_admissions_dedupe;
+GRANT SELECT(tenant_id) ON TABLE admissions.catalog_entries TO fn_admissions_exit;
 
 --
 -- Name: COLUMN catalog_entries.id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72820,7 +72878,7 @@ GRANT SELECT(tenant_id) ON TABLE admissions.catalog_entries TO fn_admissions_ded
 GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_eligibility;
 GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_offers;
 GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
-GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_dedupe;
+GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_exit;
 
 --
 -- Name: COLUMN catalog_entries.program_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72870,7 +72928,7 @@ GRANT SELECT(published_to) ON TABLE admissions.catalog_entries TO fn_admissions_
 
 GRANT UPDATE(status) ON TABLE admissions.catalog_entries TO app_api;
 GRANT SELECT(status) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
-GRANT SELECT(status),UPDATE(status) ON TABLE admissions.catalog_entries TO fn_admissions_dedupe;
+GRANT SELECT(status),UPDATE(status) ON TABLE admissions.catalog_entries TO fn_admissions_exit;
 
 --
 -- Name: COLUMN catalog_entries.program_authorization_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72883,7 +72941,7 @@ GRANT UPDATE(program_authorization_id) ON TABLE admissions.catalog_entries TO ap
 --
 
 GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO app_api;
-GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO fn_admissions_dedupe;
+GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION inquiry_entry_tenant(p_catalog_entry_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_inquiries
@@ -72965,6 +73023,7 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_accommodations;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_transfers;
+GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_exit;
 
 --
 -- Name: TABLE duplicate_link_releases; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -73212,7 +73271,7 @@ REVOKE ALL ON FUNCTION admissions.record_offer_status() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) FROM PUBLIC;
 
 --
--- Name: FUNCTION refuse_recruitment_under_ended_franchise(); Type: ACL; Schema: admissions; Owner: fn_admissions_dedupe
+-- Name: FUNCTION refuse_recruitment_under_ended_franchise(); Type: ACL; Schema: admissions; Owner: fn_admissions_exit
 --
 
 REVOKE ALL ON FUNCTION admissions.refuse_recruitment_under_ended_franchise() FROM PUBLIC;
@@ -73403,6 +73462,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_transfers;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_inquiries;
+GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -74154,7 +74214,7 @@ GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_sis_links;
 --
 
 REVOKE ALL ON FUNCTION core.caller_exit_tenants(p_tenant_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.caller_exit_tenants(p_tenant_id uuid) TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION core.caller_exit_tenants(p_tenant_id uuid) TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
@@ -74604,7 +74664,7 @@ REVOKE ALL ON FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) FROM 
 --
 
 REVOKE ALL ON FUNCTION core.franchise_ended_for(p_tenant_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.franchise_ended_for(p_tenant_id uuid) TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION core.franchise_ended_for(p_tenant_id uuid) TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION franchise_exit_members(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
@@ -75288,6 +75348,21 @@ GRANT ALL ON FUNCTION core.overdue_suspension_reviews(p_after interval) TO app_w
 
 REVOKE ALL ON FUNCTION core.person_has_live_application(p_person_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.person_has_live_application(p_person_id uuid) TO fn_admissions_dedupe;
+
+--
+-- Name: FUNCTION person_on_hold(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION person_held_for_admissions(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.person_held_for_admissions(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.person_held_for_admissions(p_person_id uuid) TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION person_holds_safeguarding_handle(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -78427,14 +78502,6 @@ GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO 
 GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO fn_admissions_submit;
 
 --
--- Name: FUNCTION person_on_hold(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
---
-
-REVOKE ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_admissions_dedupe;
-GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_core_identity;
-
---
 -- Name: FUNCTION purge_expired_export_packages(p_limit integer); Type: ACL; Schema: privacy; Owner: fn_privacy_retention
 --
 
@@ -78574,6 +78641,7 @@ GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_dedu
 GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_offers;
 GRANT SELECT(tenant_id) ON TABLE admissions.status_history TO fn_services_safeguarding;
+GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.entity_type; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78583,6 +78651,7 @@ GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_de
 GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_offers;
 GRANT SELECT(entity_type) ON TABLE admissions.status_history TO fn_services_safeguarding;
+GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.entity_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78592,6 +78661,7 @@ GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_dedu
 GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_offers;
 GRANT SELECT(entity_id) ON TABLE admissions.status_history TO fn_services_safeguarding;
+GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.from_status; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78600,6 +78670,7 @@ GRANT SELECT(entity_id) ON TABLE admissions.status_history TO fn_services_safegu
 GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_offers;
+GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.to_status; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78609,6 +78680,7 @@ GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_dedu
 GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_offers;
 GRANT SELECT(to_status) ON TABLE admissions.status_history TO fn_services_safeguarding;
+GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.effective_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78623,6 +78695,7 @@ GRANT SELECT(effective_at) ON TABLE admissions.status_history TO fn_services_saf
 GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_offers;
+GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.actor_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78631,6 +78704,7 @@ GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_off
 GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_offers;
+GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.reason_code; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78639,6 +78713,7 @@ GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_offer
 GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_offers;
+GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.correlation_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78646,6 +78721,7 @@ GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_of
 
 GRANT INSERT(correlation_id) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(correlation_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
+GRANT INSERT(correlation_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION applicant_report_tenant_v2(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -88458,7 +88534,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_exit [admin], fn_admissions_exit [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_franchise_view [admin], fn_finance_franchise_view [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -88468,6 +88544,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_admissions_dedupe NOLOGIN NOINHERIT
 -- fn_admissions_eligibility NOLOGIN NOINHERIT
 -- fn_admissions_equivalence NOLOGIN NOINHERIT
+-- fn_admissions_exit NOLOGIN NOINHERIT
 -- fn_admissions_history NOLOGIN NOINHERIT
 -- fn_admissions_inquiries NOLOGIN NOINHERIT
 -- fn_admissions_lead_cap NOLOGIN NOINHERIT
@@ -88486,6 +88563,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_core_self_profile NOLOGIN NOINHERIT
 -- fn_core_tenancy NOLOGIN NOINHERIT
 -- fn_finance_catalog NOLOGIN NOINHERIT
+-- fn_finance_franchise_view NOLOGIN NOINHERIT
 -- fn_finance_ledger NOLOGIN NOINHERIT
 -- fn_finance_notices NOLOGIN NOINHERIT
 -- fn_finance_payments NOLOGIN NOINHERIT

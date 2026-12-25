@@ -156,10 +156,10 @@ async function mapped<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
-    // The sis definer's refusal has its own prefix (sis.permission_denied).
+    // The sis and admissions definers' refusals have their own prefixes.
     if (error instanceof Error) {
       const text = errorText(error);
-      if (/sis\.permission_denied:/.test(text)) {
+      if (/(?:sis|admissions)\.permission_denied:/.test(text)) {
         throw new ForbiddenException({ code: 'franchise.permission_denied' });
       }
       if (/sis\.(successor_invalid|teach_out_plan_required):/.test(text)) {
@@ -322,19 +322,27 @@ export function removeExitAccess(
  * entries are withdrawn and its live applications move to HQ (task M2-10);
  * its student links close (their record, enrollments and own access stay;
  * HQ, the successor, keeps the record). Stamps the case once no link is
- * open (FMS-10, REG-06). `changed` counts the student links ended.
+ * open and no live application is left (FMS-10, REG-06); else 409
+ * `franchise.exit_applications_left`, and the step is run again (after a
+ * hold's release). `changed` counts the student links ended.
  */
 export function moveExitStudents(
   db: Database,
   write: OnboardingWrite,
 ): Promise<ExitOutcome<ExitStepResult>> {
   return stampStep(db, write, 'students', async (context, row) => {
-    await closeEndedFranchiseAdmissions(db, context, write.tenantId);
-    return endFranchiseStudentLinks(db, context, {
+    const admissions = await closeEndedFranchiseAdmissions(db, context, write.tenantId);
+    const moved = await endFranchiseStudentLinks(db, context, {
       tenantId: write.tenantId,
       successorTenantId: row.successor_tenant_id,
       teachOutPlanId: row.teach_out_plan_id,
       correlationId: getCorrelationId(),
     });
+    // Not stamped while an application is still with the franchise (a
+    // legal hold, SEC-08, or a later batch): HQ runs the step again.
+    if (admissions.applicationsLeft > 0) {
+      throw new ConflictException({ code: 'franchise.exit_applications_left' });
+    }
+    return moved;
   });
 }
