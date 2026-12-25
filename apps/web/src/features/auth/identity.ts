@@ -44,6 +44,12 @@ export interface MeResponse {
   }[];
   access: {
     tenantId: string;
+    /**
+     * The tenant's name and type (task 37b (a)), so a person without `core.tenant.read` still sees
+     * which organisation a menu belongs to. Optional here only so older answers still parse.
+     */
+    tenantName?: string;
+    tenantType?: TenantType;
     appliesTo: 'tenant' | 'subtree' | 'object';
     object: { type: ObjectType; id: string } | null;
     permissions: string[];
@@ -88,6 +94,14 @@ const isStringOrNull = (value: unknown): value is string | null =>
 
 function isAccess(value: unknown): value is MeResponse['access'][number] {
   if (!isRecord(value) || !isString(value.tenantId)) return false;
+  // The contract's limits: a name of 1 to 200 characters (MeAccessSchema).
+  if (
+    value.tenantName !== undefined &&
+    (!isString(value.tenantName) || value.tenantName.length === 0 || value.tenantName.length > 200)
+  )
+    return false;
+  if (value.tenantType !== undefined && !TENANT_TYPES.includes(value.tenantType as string))
+    return false;
   if (!['tenant', 'subtree', 'object'].includes(value.appliesTo as string)) return false;
   if (!Array.isArray(value.permissions) || !value.permissions.every(isString)) return false;
   if (value.appliesTo === 'object') {
@@ -135,7 +149,8 @@ export const isTenantType = (value: unknown): value is TenantType =>
  * screen can show the objects, and the API checks each one. The person's own codes (`selfPermissions`,
  * a student's or applicant's) are kept apart, with no tenant. Codes the web app does not know are
  * dropped, so they never open a page (deny by default, SEC-02). The menus are a display aid: the
- * API decides every request (CONTRIBUTING.md section 4).
+ * API decides every request (CONTRIBUTING.md section 4). A tenant's name and type come from the
+ * answer's own access entries; `tenants` fills in only those an older answer leaves out.
  */
 export function meFromResponse(
   response: MeResponse,
@@ -148,6 +163,10 @@ export function meFromResponse(
     if (place.object) entry.scopes.push({ type: place.object.type, id: place.object.id });
     byTenant.set(place.tenantId, entry);
   }
+  const labels = new Map(tenants);
+  for (const place of response.access)
+    if (place.tenantName && place.tenantType)
+      labels.set(place.tenantId, { name: place.tenantName, type: place.tenantType });
   return {
     personId: response.personId,
     displayName: response.displayName?.trim() || 'Your account',
@@ -155,8 +174,8 @@ export function meFromResponse(
       .filter(([, entry]) => entry.codes.size > 0)
       .map(([tenantId, entry]) => ({
         tenantId,
-        tenantType: tenants.get(tenantId)?.type ?? null,
-        tenantName: tenants.get(tenantId)?.name ?? 'Your organisation',
+        tenantType: labels.get(tenantId)?.type ?? null,
+        tenantName: labels.get(tenantId)?.name ?? 'Your organisation',
         permissions: [...entry.codes].sort(),
         objectScopes: entry.scopes,
       })),
