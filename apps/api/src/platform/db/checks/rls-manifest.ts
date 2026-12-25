@@ -3304,6 +3304,7 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
         'bill_to_kind',
         'status',
         'deposit_condition_id',
+        'due_on',
       ]),
       ...apiInserts(
         [
@@ -3416,13 +3417,11 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the installments (task 31).
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'invoice_id',
-      'installment_no',
-      'due_on',
-      'amount_minor',
-    ]),
+    columnGrants: {
+      ...apiInserts(['tenant_id', 'invoice_id', 'installment_no', 'due_on', 'amount_minor']),
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', ['tenant_id', 'invoice_id', 'due_on']),
+    },
   },
   {
     table: 'finance.credit_notes',

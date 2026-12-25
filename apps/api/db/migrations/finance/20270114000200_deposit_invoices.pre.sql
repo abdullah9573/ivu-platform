@@ -135,7 +135,9 @@ END
 $fn$;
 COMMENT ON FUNCTION finance.guard_deposit_invoice() IS
   'Invoice guard: an applicant is billed only by a deposit invoice of the HQ book, whose condition never changes (Milestone 2 task 5).';
-CREATE TRIGGER guard_deposit BEFORE INSERT OR UPDATE ON finance.invoices
+-- Named to fire before guard_change (triggers fire in name order), so an
+-- applicant invoice outside HQ's book is refused for that reason first.
+CREATE TRIGGER deposit_guard BEFORE INSERT OR UPDATE ON finance.invoices
   FOR EACH ROW EXECUTE FUNCTION finance.guard_deposit_invoice();
 
 -- A deposit invoice holds one deposit line and nothing else; a student

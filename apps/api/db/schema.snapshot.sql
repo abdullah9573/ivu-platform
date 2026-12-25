@@ -2461,7 +2461,7 @@ CREATE FUNCTION admissions.ended_deposit_conditions(p_limit integer) RETURNS TAB
     JOIN admissions.offers o ON o.id = c.offer_id
    WHERE c.code = 'deposit' AND c.method IS DISTINCT FROM 'payment'
      AND o.status IN ('declined', 'expired', 'withdrawn')
-     AND o.decided_at > pg_catalog.now() - interval '30 days'
+     AND o.decided_at > pg_catalog.now() - interval '180 days'
    ORDER BY o.decided_at DESC, c.id
    LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
 $$;
@@ -2472,7 +2472,7 @@ ALTER FUNCTION admissions.ended_deposit_conditions(p_limit integer) OWNER TO fn_
 -- Name: FUNCTION ended_deposit_conditions(p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
 --
 
-COMMENT ON FUNCTION admissions.ended_deposit_conditions(p_limit integer) IS 'Deposit conditions of offers ended in the last 30 days and never met by payment, for the refund alert (Milestone 2 task 5).';
+COMMENT ON FUNCTION admissions.ended_deposit_conditions(p_limit integer) IS 'Deposit conditions of offers ended in the last 180 days and never met by payment, for the refund alert (Milestone 2 task 5).';
 
 --
 -- Name: enrollment_candidates(uuid, integer, timestamp with time zone); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
@@ -19417,6 +19417,64 @@ ALTER FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_acc
 COMMENT ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) IS 'The provider clearing account through a statement''s last day, each posting dated by what it belongs to (FINF-05).';
 
 --
+-- Name: deposit_invoice_states(uuid[]); Type: FUNCTION; Schema: finance; Owner: fn_finance_deposits
+--
+
+CREATE FUNCTION finance.deposit_invoice_states(p_condition_ids uuid[]) RETURNS TABLE(condition_id uuid, paid boolean, received boolean, due boolean)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_condition_ids IS NULL OR pg_catalog.cardinality(p_condition_ids) > 500 THEN
+    RAISE EXCEPTION 'finance.request_invalid: at most 500 conditions'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN QUERY
+    WITH owed AS (
+      SELECT i.tenant_id AS t_id, i.id AS i_id, i.deposit_condition_id AS c_id,
+             COALESCE(i.due_on,
+                      (SELECT max(n.due_on) FROM finance.invoice_installments n
+                        WHERE n.tenant_id = i.tenant_id AND n.invoice_id = i.id)) AS due_on,
+             (SELECT coalesce(sum(l.amount_minor), 0) FROM finance.invoice_lines l
+               WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id)
+           + (SELECT coalesce(sum(t.tax_minor), 0) FROM finance.invoice_line_taxes t
+               WHERE t.tenant_id = i.tenant_id AND t.invoice_id = i.id)
+           - (SELECT coalesce(sum(cl.amount_minor), 0)
+                FROM finance.credit_note_lines cl
+                JOIN finance.credit_notes cn
+                  ON cn.tenant_id = cl.tenant_id AND cn.id = cl.credit_note_id
+               WHERE cl.tenant_id = i.tenant_id AND cl.invoice_id = i.id)
+           - (SELECT coalesce(sum(ct.tax_minor), 0)
+                FROM finance.credit_note_line_taxes ct
+                JOIN finance.credit_notes cn
+                  ON cn.tenant_id = ct.tenant_id AND cn.id = ct.credit_note_id
+               WHERE ct.tenant_id = i.tenant_id AND cn.invoice_id = i.id) AS owed_minor,
+             (SELECT coalesce(sum(a.amount_minor), 0)
+                FROM finance.payment_allocations a
+                JOIN finance.payments p ON p.tenant_id = a.tenant_id AND p.id = a.payment_id
+               WHERE a.tenant_id = i.tenant_id AND a.invoice_id = i.id) AS checkout_minor
+        FROM finance.invoices i
+       WHERE i.deposit_condition_id = ANY (p_condition_ids)
+         AND i.bill_to_kind = 'applicant' AND i.status = 'issued'
+    )
+    SELECT o.c_id,
+           pg_catalog.bool_or(o.owed_minor > 0 AND o.checkout_minor >= o.owed_minor),
+           pg_catalog.bool_or(o.checkout_minor > 0),
+           pg_catalog.bool_or(o.due_on <= (pg_catalog.now() AT TIME ZONE 'UTC')::date)
+      FROM owed o
+     GROUP BY o.c_id;
+END
+$$;
+
+ALTER FUNCTION finance.deposit_invoice_states(p_condition_ids uuid[]) OWNER TO fn_finance_deposits;
+
+--
+-- Name: FUNCTION deposit_invoice_states(p_condition_ids uuid[]); Type: COMMENT; Schema: finance; Owner: fn_finance_deposits
+--
+
+COMMENT ON FUNCTION finance.deposit_invoice_states(p_condition_ids uuid[]) IS 'Whether each deposit condition''s issued invoice is paid through hosted checkout, has received a payment, and is due (Milestone 2 task 5).';
+
+--
 -- Name: disable_offboarded_accounts(uuid); Type: FUNCTION; Schema: finance; Owner: fn_tenant_offboarding
 --
 
@@ -23120,58 +23178,6 @@ ALTER FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, 
 --
 
 COMMENT ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) IS 'Opens a book''s payment provider account and registers its reference globally (FMS-07, 02 D6).';
-
---
--- Name: paid_deposit_conditions(uuid[]); Type: FUNCTION; Schema: finance; Owner: fn_finance_deposits
---
-
-CREATE FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) RETURNS TABLE(condition_id uuid)
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  IF p_condition_ids IS NULL OR pg_catalog.cardinality(p_condition_ids) > 500 THEN
-    RAISE EXCEPTION 'finance.request_invalid: at most 500 conditions'
-      USING ERRCODE = 'invalid_parameter_value';
-  END IF;
-  RETURN QUERY
-    WITH owed AS (
-      SELECT i.tenant_id AS t_id, i.id AS i_id, i.deposit_condition_id AS c_id,
-             (SELECT coalesce(sum(l.amount_minor), 0) FROM finance.invoice_lines l
-               WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id)
-           + (SELECT coalesce(sum(t.tax_minor), 0) FROM finance.invoice_line_taxes t
-               WHERE t.tenant_id = i.tenant_id AND t.invoice_id = i.id)
-           - (SELECT coalesce(sum(cl.amount_minor), 0)
-                FROM finance.credit_note_lines cl
-                JOIN finance.credit_notes cn
-                  ON cn.tenant_id = cl.tenant_id AND cn.id = cl.credit_note_id
-               WHERE cl.tenant_id = i.tenant_id AND cl.invoice_id = i.id)
-           - (SELECT coalesce(sum(ct.tax_minor), 0)
-                FROM finance.credit_note_line_taxes ct
-                JOIN finance.credit_notes cn
-                  ON cn.tenant_id = ct.tenant_id AND cn.id = ct.credit_note_id
-               WHERE ct.tenant_id = i.tenant_id AND cn.invoice_id = i.id) AS owed_minor
-        FROM finance.invoices i
-       WHERE i.deposit_condition_id = ANY (p_condition_ids)
-         AND i.bill_to_kind = 'applicant' AND i.status = 'issued'
-    )
-    SELECT DISTINCT o.c_id
-      FROM owed o
-     WHERE o.owed_minor > 0
-       AND (SELECT coalesce(sum(a.amount_minor), 0)
-              FROM finance.payment_allocations a
-              JOIN finance.payments p ON p.tenant_id = a.tenant_id AND p.id = a.payment_id
-             WHERE a.tenant_id = o.t_id AND a.invoice_id = o.i_id) >= o.owed_minor;
-END
-$$;
-
-ALTER FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) OWNER TO fn_finance_deposits;
-
---
--- Name: FUNCTION paid_deposit_conditions(p_condition_ids uuid[]); Type: COMMENT; Schema: finance; Owner: fn_finance_deposits
---
-
-COMMENT ON FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) IS 'The deposit conditions whose deposit invoice is paid in full through hosted checkout (Milestone 2 task 5).';
 
 --
 -- Name: payer_checkout_session(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
@@ -69206,6 +69212,12 @@ CREATE POLICY invoice_bill_to_insert ON finance.invoice_bill_to FOR INSERT TO ap
 ALTER TABLE finance.invoice_installments ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: invoice_installments invoice_installments_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY invoice_installments_deposit_select ON finance.invoice_installments FOR SELECT TO fn_finance_deposits USING ((tenant_id = ( SELECT app.hq_tenant_id() AS hq_tenant_id)));
+
+--
 -- Name: invoice_installments invoice_installments_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -76698,6 +76710,7 @@ GRANT INSERT(installment_plan_id) ON TABLE finance.invoices TO app_api;
 
 GRANT INSERT(due_on),UPDATE(due_on) ON TABLE finance.invoices TO app_api;
 GRANT SELECT(due_on) ON TABLE finance.invoices TO fn_tenant_offboarding;
+GRANT SELECT(due_on) ON TABLE finance.invoices TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoices.status; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76758,6 +76771,13 @@ REVOKE ALL ON FUNCTION finance.check_journal_entry_insert() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) TO app_api;
+
+--
+-- Name: FUNCTION deposit_invoice_states(p_condition_ids uuid[]); Type: ACL; Schema: finance; Owner: fn_finance_deposits
+--
+
+REVOKE ALL ON FUNCTION finance.deposit_invoice_states(p_condition_ids uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.deposit_invoice_states(p_condition_ids uuid[]) TO app_worker;
 
 --
 -- Name: FUNCTION disable_offboarded_accounts(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_tenant_offboarding
@@ -77482,13 +77502,6 @@ GRANT ALL ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text,
 
 REVOKE ALL ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) TO app_api;
-
---
--- Name: FUNCTION paid_deposit_conditions(p_condition_ids uuid[]); Type: ACL; Schema: finance; Owner: fn_finance_deposits
---
-
-REVOKE ALL ON FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) TO app_worker;
 
 --
 -- Name: FUNCTION payer_checkout_session(p_session_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
@@ -85382,12 +85395,14 @@ GRANT SELECT ON TABLE finance.invoice_installments TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.invoice_installments TO app_api;
+GRANT SELECT(tenant_id) ON TABLE finance.invoice_installments TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_installments.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(invoice_id) ON TABLE finance.invoice_installments TO app_api;
+GRANT SELECT(invoice_id) ON TABLE finance.invoice_installments TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_installments.installment_no; Type: ACL; Schema: finance; Owner: app_migrator
@@ -85400,6 +85415,7 @@ GRANT INSERT(installment_no) ON TABLE finance.invoice_installments TO app_api;
 --
 
 GRANT INSERT(due_on) ON TABLE finance.invoice_installments TO app_api;
+GRANT SELECT(due_on) ON TABLE finance.invoice_installments TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_installments.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
@@ -88886,7 +88902,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_deposits [admin], fn_finance_deposits [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_exit [admin], fn_admissions_exit [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_deposits [admin], fn_finance_deposits [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -88896,6 +88912,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_admissions_dedupe NOLOGIN NOINHERIT
 -- fn_admissions_eligibility NOLOGIN NOINHERIT
 -- fn_admissions_equivalence NOLOGIN NOINHERIT
+-- fn_admissions_exit NOLOGIN NOINHERIT
 -- fn_admissions_history NOLOGIN NOINHERIT
 -- fn_admissions_inquiries NOLOGIN NOINHERIT
 -- fn_admissions_lead_cap NOLOGIN NOINHERIT
@@ -88904,7 +88921,6 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_admissions_release NOLOGIN NOINHERIT
 -- fn_admissions_retention NOLOGIN NOINHERIT
 -- fn_admissions_submit NOLOGIN NOINHERIT
--- fn_classroom_roster NOLOGIN NOINHERIT
 -- fn_core_grants NOLOGIN NOINHERIT
 -- fn_core_idempotency NOLOGIN NOINHERIT
 -- fn_core_identity NOLOGIN NOINHERIT
