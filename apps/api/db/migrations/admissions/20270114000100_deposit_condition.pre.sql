@@ -15,7 +15,7 @@
 -- task 27b. Met once: a met condition is never decided again, so a
 -- replayed webhook or a second job run changes nothing. Unpaid 30 days
 -- after the offer was accepted, the worker marks it failed (method
--- `unpaid`, admissions.fail_overdue_deposits()), and the counsellor may
+-- `unpaid`, admissions.fail_unpaid_deposit()), and the counsellor may
 -- then withdraw the offer with `conditions_cannot_be_met` (decision log
 -- 2026-12-26, for owner review).
 --
@@ -56,6 +56,43 @@ ALTER TABLE admissions.offer_conditions
     AND ((method IS NOT DISTINCT FROM 'unpaid') <= (code = 'deposit' AND status = 'failed')))
     NOT VALID;
 
+-- The condition guard of task 27, word for word, but for one more step: a
+-- deposit failed unpaid by its deadline becomes met when its payment lands
+-- late while the offer is still accepted (guard_deposit_condition() below
+-- keeps that step to the worker's definer).
+CREATE OR REPLACE FUNCTION admissions.guard_offer_condition_change() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.status <> 'pending' THEN
+      RAISE EXCEPTION 'admissions.condition_step_invalid: a condition starts pending'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.created_at := pg_catalog.now();
+    RETURN NEW;
+  END IF;
+  IF NEW.id IS DISTINCT FROM OLD.id OR NEW.offer_id IS DISTINCT FROM OLD.offer_id
+     OR NEW.code IS DISTINCT FROM OLD.code OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'admissions.offer_field_locked: a condition''s terms never change'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT ((OLD.status = 'pending' AND NEW.status IN ('met', 'failed'))
+          OR (OLD.code = 'deposit' AND OLD.status = 'failed' AND OLD.method = 'unpaid'
+              AND NEW.status = 'met' AND NEW.method = 'payment')) THEN
+    RAISE EXCEPTION 'admissions.condition_decided: a condition is decided once'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.decided_at := pg_catalog.now();
+  RETURN NEW;
+END
+$fn$;
+
 -- A deposit is met only by its payment (the worker's definer) or by an
 -- approved HQ waiver (task 27b's guard checks the waiver), and fails only
 -- unpaid by its deadline (the worker's definer), never by a counsellor's
@@ -70,6 +107,11 @@ BEGIN
   IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
                          FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
     RETURN NEW;
+  END IF;
+  IF OLD.status = 'failed' AND OLD.method = 'unpaid' AND NOT (
+       NEW.status = 'met' AND NEW.method = 'payment' AND CURRENT_USER = 'fn_admissions_offers') THEN
+    RAISE EXCEPTION 'admissions.deposit_condition_locked: a deposit failed unpaid is met only by its late payment'
+      USING ERRCODE = '42501';
   END IF;
   IF NEW.status IS DISTINCT FROM OLD.status AND NEW.code = 'deposit'
      AND NOT ((NEW.status = 'met' AND NEW.method IN ('payment', 'waiver'))
@@ -95,7 +137,7 @@ CREATE TRIGGER guard_deposit BEFORE UPDATE ON admissions.offer_conditions
 -- own, as narrow as the trigger.
 CREATE POLICY offers_update_deposit ON admissions.offer_conditions FOR UPDATE
   TO fn_admissions_offers
-  USING (status = 'pending' AND code = 'deposit')
+  USING (code = 'deposit' AND (status = 'pending' OR (status = 'failed' AND method = 'unpaid')))
   WITH CHECK (code = 'deposit' AND decided_by IS NULL
               AND ((status = 'met' AND method = 'payment')
                    OR (status = 'failed' AND method = 'unpaid')));
@@ -209,7 +251,8 @@ COMMENT ON FUNCTION admissions.deposit_billing_facts(uuid) IS
 -- The worker: pending deposits, and meeting one once it is paid (app_worker)
 -- ---------------------------------------------------------------------------
 
--- Pending deposit conditions of accepted offers in id order after p_after
+-- Deposit conditions of accepted offers still awaiting their payment
+-- (pending, or failed unpaid by the deadline) in id order after p_after
 -- (NULL: from the start), at most p_limit (1 to 500): condition ids only.
 -- The worker keeps its place between runs, so unpaid ones never hide the
 -- rest.
@@ -223,7 +266,8 @@ AS $fn$
   SELECT c.id
     FROM admissions.offer_conditions c
     JOIN admissions.offers o ON o.id = c.offer_id
-   WHERE c.code = 'deposit' AND c.status = 'pending' AND o.status = 'accepted'
+   WHERE c.code = 'deposit' AND o.status = 'accepted'
+     AND (c.status = 'pending' OR (c.status = 'failed' AND c.method = 'unpaid'))
      AND (p_after IS NULL OR c.id > p_after)
    ORDER BY c.id
    LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
@@ -231,11 +275,13 @@ $fn$;
 COMMENT ON FUNCTION admissions.pending_deposit_conditions(uuid, integer) IS
   'Pending deposit conditions of accepted offers, for the deposit job (Milestone 2 task 5).';
 
--- Marks a pending deposit condition of an accepted offer met by payment, after
--- the worker found its deposit invoice paid in finance. Returns the
--- application's id when this call met it (for the audit event); NULL when it
--- was not pending any more (met before, by payment or waiver, or its offer
--- ended): a second run is a no-op. The applicant is told.
+-- Marks a deposit condition of an accepted offer met by payment, after the
+-- worker found its deposit invoice paid in finance: a pending one, or one
+-- failed unpaid by the deadline whose payment landed late while the offer
+-- is still accepted (the payment is honoured, never kept while the offer
+-- stands lost). Returns the application's id when this call met it (for the
+-- audit event); NULL otherwise (met before, by payment or waiver, or its
+-- offer ended): a second run is a no-op. The applicant is told.
 CREATE FUNCTION admissions.meet_deposit_condition(p_condition_id uuid)
   RETURNS uuid
   LANGUAGE plpgsql
@@ -250,7 +296,8 @@ BEGIN
     FROM admissions.offer_conditions c
     JOIN admissions.offers o ON o.id = c.offer_id
     JOIN admissions.applications a ON a.id = o.application_id
-   WHERE c.id = p_condition_id AND c.code = 'deposit' AND c.status = 'pending'
+   WHERE c.id = p_condition_id AND c.code = 'deposit'
+     AND (c.status = 'pending' OR (c.status = 'failed' AND c.method = 'unpaid'))
      AND o.status = 'accepted'
      FOR UPDATE OF c;
   IF NOT FOUND THEN
@@ -258,7 +305,7 @@ BEGIN
   END IF;
   UPDATE admissions.offer_conditions c
      SET status = 'met', method = 'payment', decided_at = pg_catalog.now()
-   WHERE c.id = p_condition_id AND c.status = 'pending';
+   WHERE c.id = p_condition_id;
   PERFORM admissions.queue_applicant_notice(v_app, 'condition_decided', p_condition_id);
   RETURN v_app.id;
 END
@@ -266,47 +313,65 @@ $fn$;
 COMMENT ON FUNCTION admissions.meet_deposit_condition(uuid) IS
   'The worker marks a pending deposit condition met once its invoice is paid through hosted checkout (Milestone 2 task 5).';
 
--- Fails, unpaid, every pending deposit condition of an offer accepted more
--- than 30 days ago (at most p_limit, 1 to 500), so the offer can end: the
--- counsellor may then withdraw it with `conditions_cannot_be_met`. Each is
--- told to the applicant. Returns the conditions and their applications
--- (for the audit events); a second run finds nothing. The 30 days are a
--- decision taken under standing authority, for owner review (decision log
--- 2026-12-26).
-CREATE FUNCTION admissions.fail_overdue_deposits(p_limit integer)
-  RETURNS TABLE (condition_id uuid, application_id uuid)
+-- Pending deposit conditions of offers accepted more than 30 days ago, at
+-- most p_limit (1 to 500): the worker asks finance whether exactly these
+-- are paid, meets the paid ones and fails only the rest
+-- (admissions.fail_unpaid_deposit()), so a payment posted between two steps
+-- is never failed. The 30 days are a decision taken under standing
+-- authority, for owner review (decision log 2026-12-26).
+CREATE FUNCTION admissions.overdue_deposit_conditions(p_limit integer)
+  RETURNS TABLE (condition_id uuid)
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $fn$
+  SELECT c.id
+    FROM admissions.offer_conditions c
+    JOIN admissions.offers o ON o.id = c.offer_id
+   WHERE c.code = 'deposit' AND c.status = 'pending' AND o.status = 'accepted'
+     AND o.decided_at <= pg_catalog.now() - interval '30 days'
+   ORDER BY o.decided_at, c.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
+$fn$;
+COMMENT ON FUNCTION admissions.overdue_deposit_conditions(integer) IS
+  'Deposits still pending 30 days after the offer was accepted (Milestone 2 task 5, for owner review).';
+
+-- Fails one deposit the worker found unpaid in finance just before (method
+-- `unpaid`), when it is still pending and overdue, so the counsellor may
+-- withdraw the offer with `conditions_cannot_be_met`. Returns the
+-- application's id when this call failed it, NULL otherwise. A payment that
+-- still lands while the offer stays accepted is honoured:
+-- admissions.meet_deposit_condition() also meets a deposit failed unpaid.
+CREATE FUNCTION admissions.fail_unpaid_deposit(p_condition_id uuid)
+  RETURNS uuid
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
-  v_row record;
   v_app admissions.applications%ROWTYPE;
 BEGIN
-  FOR v_row IN
-    SELECT c.id AS c_id, o.application_id AS a_id
-      FROM admissions.offer_conditions c
-      JOIN admissions.offers o ON o.id = c.offer_id
-     WHERE c.code = 'deposit' AND c.status = 'pending' AND o.status = 'accepted'
-       AND o.decided_at <= pg_catalog.now() - interval '30 days'
-     ORDER BY o.decided_at, c.id
-     LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
-     FOR UPDATE OF c SKIP LOCKED
-  LOOP
-    UPDATE admissions.offer_conditions c
-       SET status = 'failed', method = 'unpaid', decided_at = pg_catalog.now()
-     WHERE c.id = v_row.c_id AND c.status = 'pending';
-    SELECT a.* INTO v_app FROM admissions.applications a WHERE a.id = v_row.a_id;
-    PERFORM admissions.queue_applicant_notice(v_app, 'condition_decided', v_row.c_id);
-    condition_id := v_row.c_id;
-    application_id := v_row.a_id;
-    RETURN NEXT;
-  END LOOP;
+  SELECT a.* INTO v_app
+    FROM admissions.offer_conditions c
+    JOIN admissions.offers o ON o.id = c.offer_id
+    JOIN admissions.applications a ON a.id = o.application_id
+   WHERE c.id = p_condition_id AND c.code = 'deposit' AND c.status = 'pending'
+     AND o.status = 'accepted' AND o.decided_at <= pg_catalog.now() - interval '30 days'
+     FOR UPDATE OF c;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  UPDATE admissions.offer_conditions c
+     SET status = 'failed', method = 'unpaid', decided_at = pg_catalog.now()
+   WHERE c.id = p_condition_id AND c.status = 'pending';
+  PERFORM admissions.queue_applicant_notice(v_app, 'condition_decided', p_condition_id);
+  RETURN v_app.id;
 END
 $fn$;
-COMMENT ON FUNCTION admissions.fail_overdue_deposits(integer) IS
-  'The worker fails deposits still unpaid 30 days after the offer was accepted (Milestone 2 task 5, for owner review).';
+COMMENT ON FUNCTION admissions.fail_unpaid_deposit(uuid) IS
+  'The worker fails an overdue deposit it found unpaid (Milestone 2 task 5, for owner review).';
 
 -- ---------------------------------------------------------------------------
 -- Grants (they must match apps/api/src/platform/db/checks/rls-manifest.ts)
@@ -318,14 +383,16 @@ REVOKE ALL ON FUNCTION
   admissions.deposit_billing_facts(uuid),
   admissions.pending_deposit_conditions(uuid, integer),
   admissions.meet_deposit_condition(uuid),
-  admissions.fail_overdue_deposits(integer)
+  admissions.overdue_deposit_conditions(integer),
+  admissions.fail_unpaid_deposit(uuid)
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)
   TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.deposit_billing_facts(uuid) TO app_api;
 GRANT EXECUTE ON FUNCTION admissions.pending_deposit_conditions(uuid, integer),
   admissions.meet_deposit_condition(uuid),
-  admissions.fail_overdue_deposits(integer)
+  admissions.overdue_deposit_conditions(integer),
+  admissions.fail_unpaid_deposit(uuid)
   TO app_worker;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
@@ -336,5 +403,6 @@ ALTER FUNCTION admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)
 ALTER FUNCTION admissions.deposit_billing_facts(uuid) OWNER TO fn_admissions_offers;
 ALTER FUNCTION admissions.pending_deposit_conditions(uuid, integer) OWNER TO fn_admissions_offers;
 ALTER FUNCTION admissions.meet_deposit_condition(uuid) OWNER TO fn_admissions_offers;
-ALTER FUNCTION admissions.fail_overdue_deposits(integer) OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.overdue_deposit_conditions(integer) OWNER TO fn_admissions_offers;
+ALTER FUNCTION admissions.fail_unpaid_deposit(uuid) OWNER TO fn_admissions_offers;
 REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_offers;

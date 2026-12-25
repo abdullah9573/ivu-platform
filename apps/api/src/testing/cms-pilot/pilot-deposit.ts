@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import type { SQL } from 'drizzle-orm';
 import { openAccountingPeriod, openProviderAccount } from '../../modules/finance/index.js';
-import { HQ_TENANT_ID, withTransactionContext } from '../../platform/index.js';
+import {
+  HQ_TENANT_ID,
+  withTransactionContext,
+  type TransactionContext,
+} from '../../platform/index.js';
+import { MIGRATOR_ROLE } from '../../platform/db/roles.js';
+import { connect } from '../../platform/db/testing/test-database.js';
 import type { PilotApp } from './pilot-app.js';
 import type { PilotApplication } from './pilot-admissions.js';
 import { bookDate, type PilotBook, type PilotInvoice } from './pilot-finance.js';
@@ -169,4 +176,53 @@ export async function counsellorOffer(
     await staffToken(pilot, world.counsellor),
   );
   return view.offers[view.offers.length - 1]!;
+}
+
+/**
+ * Moves an offer's acceptance back by `days` (test-only, as the table owner
+ * in one committed transaction, its guards off), so the unpaid deadline has
+ * passed.
+ */
+export async function backdateAcceptance(
+  pilot: PilotApp,
+  offerId: string,
+  days: number,
+): Promise<void> {
+  const client = await connect(MIGRATOR_ROLE, pilot.db);
+  try {
+    await client.query('BEGIN');
+    await client.query('ALTER TABLE admissions.offers NO FORCE ROW LEVEL SECURITY');
+    await client.query('ALTER TABLE admissions.offers DISABLE TRIGGER USER');
+    await client.query(
+      `UPDATE admissions.offers SET decided_at = decided_at - make_interval(days => $2)
+        WHERE id = $1::uuid`,
+      [offerId, days],
+    );
+    await client.query('ALTER TABLE admissions.offers ENABLE TRIGGER USER');
+    await client.query('ALTER TABLE admissions.offers FORCE ROW LEVEL SECURITY');
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
+/** The database's refusal of `statement` run as `role` in `context`, or `undefined` when it passed. */
+export async function refusalOf(
+  pilot: PilotApp,
+  role: 'api' | 'worker',
+  context: TransactionContext,
+  statement: SQL,
+): Promise<string | undefined> {
+  const clients = role === 'api' ? pilot.api : pilot.worker;
+  try {
+    await withTransactionContext(clients.writer, context, (tx) => tx.execute(statement));
+    return undefined;
+  } catch (error) {
+    let current: unknown = error;
+    while (current instanceof Error && current.cause instanceof Error) current = current.cause;
+    return current instanceof Error ? current.message : String(current);
+  }
 }

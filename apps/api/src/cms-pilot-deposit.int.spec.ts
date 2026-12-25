@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { meetPaidDeposits } from './modules/admissions/index.js';
+import { sql } from 'drizzle-orm';
+import { failOverdueDeposits, meetPaidDeposits } from './modules/admissions/index.js';
+import { HQ_TENANT_ID } from './platform/index.js';
+import { staffContext } from './platform/db/testing/identity-fixtures.js';
 import {
   acceptOffer,
   confirmIdentity,
@@ -14,10 +17,12 @@ import { startPilotApp, type PilotApp } from './testing/cms-pilot/pilot-app.js';
 import {
   DEPOSIT_MINOR,
   approvedDeposit,
+  backdateAcceptance,
   counsellorOffer,
   draftDepositInvoice,
   issueDraft,
   openHqBook,
+  refusalOf,
 } from './testing/cms-pilot/pilot-deposit.js';
 import {
   deliverWebhook,
@@ -144,5 +149,82 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
     expect(await meetPaidDeposits(pilot.worker.writer)).toBe(1);
     expect(await meetPaidDeposits(pilot.worker.writer)).toBe(0);
     expect(await depositCondition()).toEqual({ status: 'met', method: 'payment' });
+  });
+
+  it('refuses a deposit invoice outside the rules, and any other writer of the method', async () => {
+    const offered = await offeredApplicant('deposit-rules');
+    const offer = await counsellorOffer(pilot, world, offered.application);
+    await acceptOffer(pilot, offered.applicant, offered.application, offer.id, `t-${randomUUID()}`);
+    const pending = offer.conditions[0]!.id;
+    // Another fee item than the intake's deposit in force on the offer's day.
+    const wrongItem = await draftDepositInvoice(pilot, book, offered.applicant.personId, pending, {
+      versionId: fees.versionId,
+      depositItemId: randomUUID(),
+    });
+    expect(wrongItem).toMatchObject({ status: 422, body: { code: 'finance.deposit_not_billable' } });
+
+    // The database's own rules, below the API: no applicant invoice outside
+    // HQ's book, no deposit line on a student invoice.
+    const officer = staffContext(book.people.hqOfficer.personId, [HQ_TENANT_ID]);
+    const franchiseInvoice = await refusalOf(
+      pilot,
+      'api',
+      staffContext(world.franchiseAdmin.personId, [world.franchise]),
+      sql`INSERT INTO finance.invoices (tenant_id, bill_to_person_id, fee_tenant_id,
+            fee_schedule_version_id, currency, due_on, bill_to_kind, deposit_condition_id)
+          VALUES (${world.franchise}::uuid, ${offered.applicant.personId}::uuid,
+                  ${HQ_TENANT_ID}::uuid, ${fees.versionId}::uuid, 'XTS', current_date,
+                  'applicant', ${pending}::uuid)`,
+    );
+    expect(franchiseInvoice).toBeDefined();
+    const studentLine = await refusalOf(
+      pilot,
+      'api',
+      officer,
+      sql`WITH draft AS (
+            INSERT INTO finance.invoices (tenant_id, bill_to_person_id, fee_tenant_id,
+              fee_schedule_version_id, currency, due_on)
+            VALUES (${HQ_TENANT_ID}::uuid, ${offered.applicant.personId}::uuid,
+                    ${HQ_TENANT_ID}::uuid, ${fees.versionId}::uuid, 'XTS', current_date)
+            RETURNING id)
+          INSERT INTO finance.invoice_lines (tenant_id, invoice_id, line_no, fee_tenant_id,
+            fee_schedule_version_id, fee_item_id, fee_kind, description, quantity,
+            unit_amount_minor, amount_minor)
+          SELECT ${HQ_TENANT_ID}::uuid, d.id, 1, ${HQ_TENANT_ID}::uuid, ${fees.versionId}::uuid,
+                 ${fees.depositItemId}::uuid, 'deposit', 'Example enrolment deposit', 1,
+                 ${DEPOSIT_MINOR}::bigint, ${DEPOSIT_MINOR}::bigint
+            FROM draft d`,
+    );
+    expect(studentLine).toContain('finance.deposit_invoice_invalid');
+    // Only the worker's definer writes the `payment` method.
+    const direct = await refusalOf(
+      pilot,
+      'worker',
+      { tenantIds: [HQ_TENANT_ID], personId: null, scopeAll: false },
+      sql`UPDATE admissions.offer_conditions SET status = 'met', method = 'payment',
+                 decided_at = now() WHERE id = ${pending}::uuid`,
+    );
+    expect(direct).toContain('permission denied');
+  });
+
+  it('fails a deposit still unpaid 30 days after acceptance, so the offer can end', async () => {
+    const offered = await offeredApplicant('deposit-late');
+    const offer = await counsellorOffer(pilot, world, offered.application);
+    await acceptOffer(pilot, offered.applicant, offered.application, offer.id, `t-${randomUUID()}`);
+    expect(await failOverdueDeposits(pilot.worker.writer)).toBe(0);
+    await backdateAcceptance(pilot, offer.id, 31);
+
+    expect(await failOverdueDeposits(pilot.worker.writer)).toBe(1);
+    expect(await failOverdueDeposits(pilot.worker.writer)).toBe(0);
+    const late = await counsellorOffer(pilot, world, offered.application);
+    expect(late.conditions[0]).toMatchObject({ status: 'failed', method: 'unpaid' });
+    const withdrawn = await call(
+      pilot,
+      'POST',
+      `/v1/tenants/${world.franchise}/applications/${offered.application.id}/offers/${offer.id}/withdrawal`,
+      await staffToken(pilot, world.counsellor),
+      { body: { reasonCode: 'conditions_cannot_be_met' } },
+    );
+    expect(withdrawn.status).toBe(200);
   });
 });
