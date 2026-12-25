@@ -33,6 +33,16 @@ export const FinanceReportParamsSchema = z.strictObject({
   reportCode: FinanceReportCodeSchema,
 });
 
+/**
+ * Path of GET /v1/tenants/{tenantId}/finance-reports/{reportCode}/hq-book
+ * (Milestone 2 task 8b): a franchise's view of the HQ book, limited to its
+ * own linked students, for the two reports that read invoices.
+ */
+export const FranchiseHqViewParamsSchema = z.strictObject({
+  tenantId: UUID,
+  reportCode: z.enum(['receivables_ageing', 'invoices_collected']),
+});
+
 /** The period of a report: both days included, at most 366 days. */
 export const FinanceReportQuerySchema = z
   .strictObject({ periodFrom: DateSchema, periodTo: DateSchema })
@@ -128,3 +138,5 @@ export type ReportExportLink = z.infer<typeof ReportExportLinkSchema>;
 export type ReportExportFileQuery = z.infer<typeof ReportExportFileQuerySchema>;
 /** The downloaded package. */
 export type ReportExportFile = z.infer<typeof ReportExportFileSchema>;
+/** Path of a franchise's view of the HQ book. */
+export type FranchiseHqViewParams = z.infer<typeof FranchiseHqViewParamsSchema>;

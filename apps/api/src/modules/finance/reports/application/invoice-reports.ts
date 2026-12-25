@@ -2,8 +2,8 @@ import type { FinanceReportQuery } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import type { ContextTransaction } from '../../../../platform/index.js';
 import { MAX_REPORT_ROWS } from '../domain/report-csv.js';
-import { AGEING_BUCKETS, ageInvoice } from '../domain/ageing.js';
 import { reportRefusal, type ComputedReport } from './report-common.js';
+import { COLLECTED_COLUMNS, ageingReport, installmentsOf } from './report-shapes.js';
 
 // The invoice and refund reports of one book (Milestone 1 task 66;
 // CMS-FIN-06): receivables ageing (by installment due dates since Milestone
@@ -85,35 +85,16 @@ export async function receivablesAgeing(
 ): Promise<ComputedReport> {
   const found = await receivablesAgeingRows(tx, tenantId, query, cap);
   if (found.length > cap * 10) throw reportRefusal('finance.report_too_large');
-  const byStudent = new Map<string, bigint[]>();
-  for (const row of found) {
-    const key = `${row.person}|${row.currency}`;
-    const buckets = byStudent.get(key) ?? AGEING_BUCKETS.map(() => 0n);
-    const aged = ageInvoice(
-      row.installments.map((item) => ({ dueOn: item.due, amountMinor: BigInt(item.amount) })),
-      { creditedMinor: BigInt(row.credited_minor), paidMinor: BigInt(row.paid_minor) },
-      query.periodTo,
-    );
-    aged.forEach((value, index) => {
-      buckets[index]! += value;
-    });
-    byStudent.set(key, buckets);
-  }
-  const rows = [...byStudent].map(([key, buckets]) => {
-    const [person, currency] = key.split('|') as [string, string];
-    const total = buckets.reduce((sum, value) => sum + value, 0n);
-    return [person, currency, ...buckets.map((value) => value.toString()), total.toString()];
-  });
-  return {
-    columns: [
-      'student_person_id',
-      'currency',
-      ...AGEING_BUCKETS.map((bucket) => `${bucket}_minor`),
-      'total_minor',
-    ],
-    rows,
-    subjectCount: new Set(rows.map((row) => row[0])).size,
-  };
+  return ageingReport(
+    found.map((row) => ({
+      person: row.person,
+      currency: row.currency,
+      creditedMinor: BigInt(row.credited_minor),
+      paidMinor: BigInt(row.paid_minor),
+      installments: installmentsOf(row.installments),
+    })),
+    query.periodTo,
+  );
 }
 
 /** Issued and collected totals of one franchise, intake and currency. */
@@ -184,14 +165,7 @@ export async function invoicesCollected(
 ): Promise<ComputedReport> {
   const found = await invoicesCollectedRows(tx, tenantId, query, cap);
   return {
-    columns: [
-      'franchise_tenant_id',
-      'intake_id',
-      'currency',
-      'invoice_count',
-      'issued_minor',
-      'collected_minor',
-    ],
+    columns: COLLECTED_COLUMNS,
     rows: found.map((row) => [
       row.franchise,
       row.intake ?? '',
