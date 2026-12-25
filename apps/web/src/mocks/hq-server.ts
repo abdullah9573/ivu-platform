@@ -114,8 +114,8 @@ function duplicateStep(d: DuplicatePersonFlag, step: DuplicateStep, personId: st
       : { status: 'kept_separate' as const, decidedBy: personId, decidedAt: at };
   }
   if (d.status !== 'link_proposed') throw conflict();
-  // The proposer never approves or rejects their own proposal.
-  if (d.proposedBy === personId) throw notOwn();
+  // The proposer never approves their own proposal, but may withdraw it (link-rejection).
+  if (step === 'link-approval' && d.proposedBy === personId) throw notOwn();
   return step === 'link-approval'
     ? { status: 'linked' as const, decidedBy: personId, decidedAt: at }
     : { status: 'open' as const, proposedBy: null, proposedAt: null };
@@ -314,7 +314,12 @@ export const hqMockApi: Pick<
   duplicatePersons: async (viewer, status) => {
     inHq(viewer);
     allow(viewer, 'admissions.duplicate_person.review');
-    const items = store.duplicates.filter((d) => status === undefined || d.status === status);
+    // A flag about the caller is never listed to them (the API answers 404 for it).
+    const items = store.duplicates.filter(
+      (d) =>
+        (status === undefined || d.status === status) &&
+        ![d.personId, d.otherPersonId].includes(viewer.personId),
+    );
     return copy({ items, nextCursor: null });
   },
   decideDuplicatePerson: (viewer, flag, step, key) =>
@@ -322,9 +327,9 @@ export const hqMockApi: Pick<
       inHq(viewer);
       allow(viewer, 'admissions.duplicate_person.review');
       const d = find(store.duplicates, flag.id);
+      // A flag about the caller does not exist for them (404), before any other check.
+      if ([d.personId, d.otherPersonId].includes(viewer.personId)) throw notFound();
       if (d.rowVersion !== flag.rowVersion) throw conflict();
-      // Neither matched person decides their own link.
-      if ([d.personId, d.otherPersonId].includes(viewer.personId)) throw notOwn();
       const next = duplicateStep(d, step, viewer.personId);
       Object.assign(d, next, { rowVersion: d.rowVersion + 1, updatedAt: now() });
       return d;

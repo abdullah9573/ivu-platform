@@ -18,7 +18,7 @@ type Row = EligibilityExceptionSummary & { id: string } & Record<string, unknown
 type Decision = DecideEligibilityExceptionRequest;
 
 const APPROVE_TEXT =
-  'A second officer must also approve. The rule result stays in the record next to the decisions.';
+  'Two officers approve an exception. If nobody has approved yet, a second officer must also approve; if one has, your approval completes it and the applicant may receive an offer.';
 const REFUSE_TEXT =
   'The rule result stands and the request closes. The counsellor sees your reason.';
 

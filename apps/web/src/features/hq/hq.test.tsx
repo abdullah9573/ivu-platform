@@ -195,6 +195,32 @@ describe('eligibility exceptions (HQ-24; task 26; CMS-ADM-03, Q-16)', () => {
   });
 });
 
+describe('eligibility exceptions: refusals and the first approver (HQ-24)', () => {
+  const codes = ['admissions.eligibility_exception.decide'];
+
+  it('lets another officer refuse, which ends the request', async () => {
+    show('/hq/admissions/exceptions', <ExceptionsPage />, 'p-hq-2', codes);
+    const panel = await open('APP-SAMPLE-0002');
+    await userEvent.click(
+      within(panel).getByRole('button', { name: 'Refuse: not enough evidence' }),
+    );
+    expect(await screen.findByRole('status')).toHaveTextContent('Exception refused.');
+    await waitFor(() => expect(screen.queryByText('APP-SAMPLE-0002')).toBeNull());
+  });
+
+  it('offers the first approver neither the second approval nor a refusal', async () => {
+    show('/hq/admissions/exceptions', <ExceptionsPage />, 'p-hq-2', codes);
+    const panel = await open('APP-SAMPLE-0001');
+    await userEvent.click(
+      within(panel).getByRole('button', { name: 'Approve: equivalent experience' }),
+    );
+    await within(rowOf('APP-SAMPLE-0001')).findByText('Waiting for a second approval');
+    const again = await open('APP-SAMPLE-0001');
+    expect(within(again).queryByRole('button', { name: /^(Approve|Refuse):/ })).toBeNull();
+    expect(within(again).getByText('You gave the first approval')).toBeInTheDocument();
+  });
+});
+
 describe('duplicate persons (HQ-25; task 25)', () => {
   const codes = ['admissions.duplicate_person.review'];
 
@@ -206,6 +232,30 @@ describe('duplicate persons (HQ-25; task 25)', () => {
     await userEvent.click(within(panel).getByRole('button', { name: 'Keep separate' }));
     // The decided flag leaves the open queue; the saved message stays.
     expect(await screen.findByRole('status')).toHaveTextContent('Kept separate.');
+  });
+
+  it('lets the proposer withdraw their own proposal', async () => {
+    show('/hq/admissions/duplicates', <DuplicatesPage />, 'p-hq', codes);
+    const own = await open('Application 00005302');
+    await userEvent.click(within(own).getByRole('button', { name: 'Withdraw the proposal' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Proposal withdrawn.');
+    // The flag is back in the open queue for a new decision.
+    expect(
+      await within(screen.getByRole('table', { name: 'Possible duplicate persons' })).findByText(
+        'Application 00005302',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('never lists a flag to a matched person', async () => {
+    show(
+      '/hq/admissions/duplicates',
+      <DuplicatesPage />,
+      '00000000-0000-4000-8000-000000005101',
+      codes,
+    );
+    await screen.findByRole('button', { name: 'Application 00005302' });
+    expect(screen.queryByText('Application 00005301')).toBeNull();
   });
 
   it('never lets the proposer approve their own link; another officer may', async () => {

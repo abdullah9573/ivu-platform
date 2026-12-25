@@ -13,20 +13,21 @@ import { HqQueryState, useHqQuery } from './shared';
 type Row = DuplicatePersonFlag & Record<string, unknown>;
 
 /** A step offered in one of the two queues. */
-type StepAction = QueueAction & { id: DuplicateStep };
+type StepAction = QueueAction & { step: DuplicateStep };
 
 const OPEN_ACTIONS: StepAction[] = [
   {
     id: 'keep-separate',
+    step: 'keep-separate',
     label: 'Keep separate',
     text: 'Both records stay as they are. The flag closes.',
     done: 'Kept separate.',
   },
   {
     id: 'link',
+    step: 'link',
     label: 'Propose a link',
     text: 'A second officer must approve the link before the application moves to the existing person.',
-    stepUp: true,
     done: 'Link proposed. A second officer must approve it.',
   },
 ];
@@ -34,6 +35,7 @@ const OPEN_ACTIONS: StepAction[] = [
 const PROPOSED_ACTIONS: StepAction[] = [
   {
     id: 'link-approval',
+    step: 'link-approval',
     label: 'Approve the link',
     text: "The application moves to the existing person's record. This is recorded and checked in the next access review.",
     stepUp: true,
@@ -41,11 +43,23 @@ const PROPOSED_ACTIONS: StepAction[] = [
   },
   {
     id: 'link-rejection',
+    step: 'link-rejection',
     label: 'Reject the link',
     text: 'The flag goes back to the open queue for a new decision.',
     done: 'Link rejected.',
   },
+  {
+    // The proposer may withdraw their own proposal (the contract's link-rejection).
+    id: 'withdraw',
+    step: 'link-rejection',
+    label: 'Withdraw the proposal',
+    text: 'The flag goes back to the open queue for a new decision.',
+    ownOnly: true,
+    done: 'Proposal withdrawn.',
+  },
 ];
+
+const ALL_ACTIONS = [...OPEN_ACTIONS, ...PROPOSED_ACTIONS];
 
 /** The two people a flag is about, by reference only (never names, data model 2.2). */
 function people(d: DuplicatePersonFlag, viewerId: string): [string, string][] {
@@ -83,7 +97,8 @@ function FlagQueue({ status }: { status: 'open' | 'link_proposed' }) {
           caption={proposed ? 'Links waiting for a second officer' : 'Possible duplicate persons'}
           more={page.nextCursor !== null}
           rows={page.items as Row[]}
-          queryKey={['hq', `duplicate-persons-${status}`]}
+          // Both queues refresh after a step: a proposal moves a flag from one to the other.
+          queryKey={['hq']}
           permission="admissions.duplicate_person.review"
           facts={(d) => ({
             // A proposal is decided by another officer than the one who proposed it.
@@ -114,9 +129,11 @@ function FlagQueue({ status }: { status: 'open' | 'link_proposed' }) {
           rule="Flagged, never refused. A link needs two different officers, and neither matched person decides it. Franchises never see this list."
           columns={columnsFor(viewer.personId)}
           actions={proposed ? PROPOSED_ACTIONS : OPEN_ACTIONS}
-          run={(d, chosen, _reason, key) =>
-            api.decideDuplicatePerson(viewer, d, chosen.id as DuplicateStep, key)
-          }
+          run={(d, chosen, _reason, key) => {
+            const step = ALL_ACTIONS.find((a) => a.id === chosen.id)?.step;
+            if (step === undefined) throw new Error('unknown step');
+            return api.decideDuplicatePerson(viewer, d, step, key);
+          }}
           emptyTitle={proposed ? 'No links waiting' : 'No possible duplicates'}
           emptyText={
             proposed
@@ -134,7 +151,7 @@ function FlagQueue({ status }: { status: 'open' | 'link_proposed' }) {
  * refused, shown to HQ only, by reference only. An officer keeps two persons apart or proposes a
  * link; a second officer approves or rejects it. Real routes: `GET /v1/duplicate-persons` and
  * `POST /v1/duplicate-persons/{id}/{keep-separate|link|link-approval|link-rejection}`, each at the
- * row version read. Releasing a link (task 28c) stays on its own page.
+ * row version read. Releasing a link and reopening a decision (task 28c) come in FE-6b.
  */
 export function DuplicatesPage() {
   return (

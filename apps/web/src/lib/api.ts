@@ -140,13 +140,13 @@ export function parseStepUpChallenge(header: string | null): StepUpRequest | und
   return maxAge === undefined ? { acrValues: acr } : { acrValues: acr, maxAge: Number(maxAge) };
 }
 
+/** The steps on a duplicate-person flag (`POST /v1/duplicate-persons/{id}/{step}`). */
+export type DuplicateStep = 'keep-separate' | 'link' | 'link-approval' | 'link-rejection';
+
 /**
  * A path under the chosen tenant: `/tenants/{tenantId}/...` (Decisions 17). The API checks the
  * tenant against the caller's membership; the tenant never travels in a header (TEN-01).
  */
-/** The steps on a duplicate-person flag (`POST /v1/duplicate-persons/{id}/{step}`). */
-export type DuplicateStep = 'keep-separate' | 'link' | 'link-approval' | 'link-rejection';
-
 export function tenantPath(tenantId: string, path: string): string {
   if (!/^[A-Za-z0-9-]+$/.test(tenantId))
     throw new ApiError(400, 'Choose the organisation you are working for, then try again.');
