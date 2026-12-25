@@ -110,7 +110,7 @@ Short names used for evidence:
 - **LMS-COURSE-03 (frontend Partial):** no real players or viewers; download button inert.
 - **LMS-COURSE-05 (design incomplete, frontend Partial):** alt text, equations and language variants not modelled; no captions control on lesson video.
 - **LMS-LAB-01 (frontend Partial):** list only (backend is Phase 5, so this is expected).
-- **§19:** CoursePublished event not named; SD exam paths differ from the SRS example.
+- **§19:** EnrollmentCreated built in M2-16 (`sis.course_enrollment.created`, roster consumer); CoursePublished named in M2-24 (curriculum release); SD exam paths differ from the SRS example.
 
 ### Later, with no screen designed yet (not gaps today, but nothing is drafted)
 HQ curriculum map and authoring (LMS-COURSE-01/02); agent registry and approval (AI-TEACH-01); adaptive preferences (AI-TEACH-04); item bank and blueprint (AI-ASSESS-01/02); calibration (AI-ASSESS-06); recordings (LMS-CLASS-02); AI governance page with kill switch, incidents and model cards (§18); labs (LMS-LAB-02..04).

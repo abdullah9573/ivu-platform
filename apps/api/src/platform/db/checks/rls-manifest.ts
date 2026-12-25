@@ -155,6 +155,11 @@ const SIS_COURSES_OWNER = 'fn_sis_courses';
  * timeline and notices (Milestone 1 task 30).
  */
 const SIS_TRANSFERS_OWNER = 'fn_sis_transfers';
+/**
+ * Owner of the classroom roster definers, the only writer of the classroom
+ * projections of offerings and rosters (Milestone 2 task 16).
+ */
+const CLASSROOM_ROSTER_OWNER = 'fn_classroom_roster';
 /** Owner of the academic history read (Milestone 1 task 67). */
 const SIS_RECORD_OWNER = 'fn_sis_record';
 /**
@@ -1692,6 +1697,7 @@ const FRANCHISE_TABLES: readonly ManifestTable[] = [
           'owner_person_id',
           'due_on',
           'created_by',
+          'assigned_to',
         ]),
         ...columns('UPDATE', [
           'status',
@@ -2129,6 +2135,16 @@ const SIS_STUDENT_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     grants: { [SIS_TRANSFERS_OWNER]: ['SELECT', 'INSERT'] },
     columnGrants: { [SIS_TRANSFERS_OWNER]: { published_at: ['UPDATE'] } },
+  },
+  // Queued campus-to-learning events (Milestone 2 task 16, SRS §19): only
+  // the course definers' owner reads and writes them, through the triggers
+  // and the worker definers.
+  {
+    table: 'sis.lms_events',
+    kind: 'T',
+    scopeColumns: ['tenant_id'],
+    grants: { [SIS_COURSES_OWNER]: ['SELECT', 'INSERT'] },
+    columnGrants: { [SIS_COURSES_OWNER]: { published_at: ['UPDATE'] } },
   },
   // Staff told that an accepted applicant is not enrolled yet (owner
   // decision 2026-12-24): only the definers' owner reads and writes it.
@@ -4231,6 +4247,51 @@ const REPORT_EXPORT_TABLES: readonly ManifestTable[] = [
   },
 ];
 
+/**
+ * The classroom projections of the campus record (Milestone 2 task 16; SRS
+ * §19, D9): app roles read; only fn_classroom_roster writes, through the
+ * definers the worker calls. The roster is behind the section wall (kind C,
+ * task 13).
+ */
+const CLASSROOM_TABLES: readonly ManifestTable[] = [
+  {
+    table: 'classroom.course_offerings',
+    kind: 'G',
+    scopeColumns: [],
+    grants: {
+      app_api: ['SELECT'],
+      app_api_hq: ['SELECT'],
+      [CLASSROOM_ROSTER_OWNER]: ['SELECT', 'INSERT', 'UPDATE'],
+    },
+  },
+  {
+    table: 'classroom.section_rosters',
+    kind: 'C',
+    scopeColumns: ['section_id', 'student_id', 'delivering_tenant_id'],
+    grants: {
+      app_api_hq: ['SELECT'],
+      [CLASSROOM_ROSTER_OWNER]: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+    },
+    // Classmates never learn a student's franchise: app_api reads every
+    // column but the delivering tenant (cross-tenant review, task M2-16).
+    columnGrants: {
+      app_api: columns('SELECT', [
+        'course_enrollment_id',
+        'section_id',
+        'student_id',
+        'course_offering_id',
+        'synced_at',
+      ]),
+    },
+  },
+  {
+    table: 'classroom.projection_versions',
+    kind: 'G',
+    scopeColumns: [],
+    grants: { [CLASSROOM_ROSTER_OWNER]: ['SELECT', 'INSERT', 'UPDATE'] },
+  },
+];
+
 export const RLS_MANIFEST: readonly ManifestTable[] = [
   // Global reference data (D2 kind R): app roles read, app_refdata_sync writes.
   {
@@ -4568,6 +4629,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
   ...PRIVACY_TABLES,
   ...PRIVACY_CORE_TABLES,
   ...SERVICES_TABLES,
+  ...CLASSROOM_TABLES,
 ];
 
 /**
@@ -5103,6 +5165,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'franchise.renewal_notice(uuid)': ['app_worker'],
   'franchise.agreement_lapsed(uuid)': ['app_api', TENANCY_OWNER],
   'core.caller_holds_renewal_permission(uuid)': ['app_api'],
+  // The franchise's side of remediation (owner decision 2026-12-24): core's
+  // check of the two franchise codes and the invoker helper of the
+  // triggers, for app_api (policies and triggers run as the caller).
+  'core.caller_holds_remediation_permission(uuid, text)': ['app_api'],
+  'franchise.remediation_franchise_writer(oid, uuid)': ['app_api'],
   'core.renewal_notice_recipients(uuid, text, uuid)': [FRANCHISE_RENEWAL_OWNER],
   'core.franchise_lifecycle_status(uuid)': [FRANCHISE_RENEWAL_OWNER],
   'core.check_expiry_preconditions()': [],
@@ -5653,6 +5720,17 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.transferred_away_from_caller(uuid)': ['app_api'],
   'sis.set_transfer_delivering_tenant()': [],
   'sis.pending_transfer_notices(integer)': ['app_worker'],
+  // Campus-to-learning events (Milestone 2 task 16): the queue trigger runs
+  // without an EXECUTE check; the worker publishes and reads the state; the
+  // classroom definers apply it (the version claim only as their owner).
+  'sis.queue_lms_event()': [],
+  'sis.pending_lms_events(integer)': ['app_worker'],
+  'sis.mark_lms_event_published(uuid, uuid)': ['app_worker'],
+  'sis.course_enrollment_roster_state(uuid)': ['app_worker'],
+  'sis.course_offering_lms_state(uuid)': ['app_worker'],
+  'classroom.claim_projection_version(text, uuid, bigint)': [],
+  'classroom.apply_roster_state(uuid, bigint, uuid, uuid, uuid, text, uuid)': ['app_worker'],
+  'classroom.apply_offering_state(uuid, bigint, uuid, uuid, text)': ['app_worker'],
   'sis.mark_transfer_notice_published(uuid)': ['app_worker'],
   'sis.transfer_notice(uuid)': ['app_worker'],
   'sis.franchise_open_links(uuid)': [FRANCHISE_EXIT_OWNER],
@@ -5744,6 +5822,16 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'sis.student_registration(uuid)': ['app_api'],
   'sis.continuing_study_facts(uuid)': ['app_api'],
   'sis.current_enrollment_count(uuid)': ['app_worker'],
+  // A student's own course changes (task 29b, owner decision 2026-12-24):
+  // core's catalog check for the course owner, the owner's self check, and
+  // the self steps for app_api.
+  'core.student_may_change_own_enrolment()': [SIS_COURSES_OWNER],
+  'sis.require_own_change()': [],
+  'sis.refuse_self_change_flood()': [],
+  'sis.add_own_course_enrollment(uuid, uuid, uuid, uuid, uuid)': ['app_api'],
+  'sis.end_own_course_enrollment(uuid, text, uuid)': ['app_api'],
+  'sis.join_own_course_waitlist(uuid, uuid, uuid, uuid)': ['app_api'],
+  'sis.withdraw_own_waitlist_entry(uuid, uuid)': ['app_api'],
   // Approved transfer credit on the record (task 56's hand-over).
   'admissions.approved_transfer_credits(uuid, uuid, integer)': [SIS_COURSES_OWNER],
   'sis.copy_external_credits(uuid, uuid, integer, uuid)': [],

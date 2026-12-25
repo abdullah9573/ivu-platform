@@ -27,6 +27,28 @@ export async function findActiveMembershipId(
 }
 
 /**
+ * Whether the person is a current member of the tenant: an active
+ * membership of any kind (staff, contractor or owner) that has started and
+ * not ended. Reads
+ * core.memberships under RLS in the transaction's tenant context; it reads
+ * only `core` (D9). For the franchise's own renewal view (owner decision
+ * 2026-12-25 on PR #140), which names only the franchise's own people.
+ */
+export async function isCurrentMember(
+  tx: ContextTransaction,
+  tenantId: string,
+  personId: string,
+): Promise<boolean> {
+  const result = await tx.execute<{ found: boolean }>(
+    sql`SELECT EXISTS (SELECT 1 FROM core.memberships m
+                        WHERE m.tenant_id = ${tenantId}::uuid AND m.person_id = ${personId}::uuid
+                          AND m.status = 'active' AND m.valid_from <= pg_catalog.now()
+                          AND (m.valid_to IS NULL OR m.valid_to > pg_catalog.now())) AS found`,
+  );
+  return result.rows[0]?.found === true;
+}
+
+/**
  * The ids of the tenant's current staff memberships (active, started and
  * not ended), for the onboarding checklist and staff checks (Milestone 1
  * task 21; FMS-07, OPS-05). Reads core.memberships under RLS in the
