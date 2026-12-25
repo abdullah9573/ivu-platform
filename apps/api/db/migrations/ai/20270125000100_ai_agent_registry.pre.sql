@@ -7,8 +7,13 @@
 -- database whoever writes, the table owner included:
 -- - a version starts as a draft; its content (provider, model, prompt
 --   template, tools, sources) changes only while it is a draft;
--- - draft -> evaluated needs a passed evaluation; evaluated -> approved needs
---   two approvals, one academic reviewer and one AI governance lead, two
+-- - every content change of a draft bumps its content_revision; an
+--   evaluation records the revision it ran on (refused when the content
+--   changed since its run started) and gets a sequence number under the
+--   version's lock;
+-- - draft -> evaluated needs the latest evaluation of the current revision
+--   to have passed, and evaluated -> approved needs it again plus two
+--   approvals, one academic reviewer and one AI governance lead, two
 --   different people, neither of them the version's preparer (Q-14);
 -- - an approved version never changes again; it can only be retired, and a
 --   retired version never comes back;
@@ -17,7 +22,7 @@
 -- definers come in task 18b, after the Milestone 2 role catalog (task 12).
 --
 -- The gateway reads the registry only through ai.callable_agent_version()
--- (owner fn_ai_registry, 20270117000000): for one version, purpose and
+-- (owner fn_ai_registry, 20270125000000): for one version, purpose and
 -- tenant it answers with the pinned provider and model, or with nothing.
 -- An approved version may be called for its agent's purpose; a draft or
 -- evaluated version only for an evaluation run on the HQ tenant (synthetic
@@ -149,14 +154,18 @@ CREATE TABLE ai.evaluations (
     CHECK (pg_catalog.jsonb_typeof(metrics) = 'object' AND pg_catalog.length(metrics::text) <= 20000),
   report_file_id uuid,
   passed boolean NOT NULL,
-  -- The content revision the evaluation ran on, set by the trigger from the
-  -- version, never by the writer.
+  -- The content revision the evaluation ran on, as the evaluator read it
+  -- when the run started (ai.callable_agent_version() returns it); the
+  -- trigger refuses it when the content changed since (commit review).
   -- squawk-ignore prefer-bigint-over-int
   content_revision integer NOT NULL,
+  -- The evaluation's place among its version's evaluations, assigned by the
+  -- trigger under the version row's lock; the gates take the latest by it.
+  sequence_no bigint NOT NULL,
   recorded_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now()
 );
-CREATE INDEX evaluations_version_idx ON ai.evaluations (agent_config_version_id, created_at);
+CREATE UNIQUE INDEX evaluations_version_seq_idx ON ai.evaluations (agent_config_version_id, sequence_no);
 COMMENT ON TABLE ai.evaluations IS
   'Offline evaluation results of a version (SRS 18, task 43); append-only.';
 COMMENT ON COLUMN ai.evaluations.id IS 'class=internal';
@@ -166,6 +175,7 @@ COMMENT ON COLUMN ai.evaluations.metrics IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.report_file_id IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.passed IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.content_revision IS 'class=internal';
+COMMENT ON COLUMN ai.evaluations.sequence_no IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.recorded_by IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.created_at IS 'class=internal';
 
@@ -293,7 +303,7 @@ BEGIN
     IF NOT COALESCE((SELECT e.passed FROM ai.evaluations e
                       WHERE e.agent_config_version_id = NEW.id
                         AND e.content_revision = NEW.content_revision
-                      ORDER BY e.created_at DESC, e.id DESC
+                      ORDER BY e.sequence_no DESC
                       LIMIT 1), false) THEN
       RAISE EXCEPTION 'ai.evaluation_missing: the latest evaluation of the current content must have passed'
         USING ERRCODE = 'insufficient_privilege';
@@ -309,7 +319,7 @@ BEGIN
     IF NOT COALESCE((SELECT e.passed FROM ai.evaluations e
                       WHERE e.agent_config_version_id = NEW.id
                         AND e.content_revision = NEW.content_revision
-                      ORDER BY e.created_at DESC, e.id DESC
+                      ORDER BY e.sequence_no DESC
                       LIMIT 1), false) THEN
       RAISE EXCEPTION 'ai.evaluation_missing: the latest evaluation of the current content must have passed'
         USING ERRCODE = 'insufficient_privilege';
@@ -373,15 +383,29 @@ DECLARE
   v_preparer uuid;
   v_revision integer;
 BEGIN
-  -- Locked against a concurrent status change (commit review of task 18a).
-  SELECT v.status, v.prepared_by, v.content_revision INTO v_status, v_preparer, v_revision
-    FROM ai.agent_config_versions v WHERE v.id = NEW.agent_config_version_id FOR SHARE;
+  -- The version row is locked against a concurrent status or content
+  -- change (commit review of task 18a): for an evaluation exclusively, so
+  -- its sequence number is assigned in order.
+  IF TG_TABLE_NAME = 'evaluations' THEN
+    SELECT v.status, v.prepared_by, v.content_revision INTO v_status, v_preparer, v_revision
+      FROM ai.agent_config_versions v WHERE v.id = NEW.agent_config_version_id FOR UPDATE;
+  ELSE
+    SELECT v.status, v.prepared_by, v.content_revision INTO v_status, v_preparer, v_revision
+      FROM ai.agent_config_versions v WHERE v.id = NEW.agent_config_version_id FOR SHARE;
+  END IF;
   IF TG_TABLE_NAME = 'evaluations' THEN
     IF v_status IS NULL OR v_status = 'retired' THEN
       RAISE EXCEPTION 'ai.version_state: a retired version is not evaluated'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
-    NEW.content_revision := v_revision;
+    IF NEW.content_revision IS DISTINCT FROM v_revision THEN
+      RAISE EXCEPTION 'ai.evaluation_stale: the content changed since the evaluation started'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.sequence_no := COALESCE((SELECT pg_catalog.max(e.sequence_no) FROM ai.evaluations e
+                                  WHERE e.agent_config_version_id = NEW.agent_config_version_id), 0) + 1;
+    -- The record time is the database's, never the writer's.
+    NEW.created_at := pg_catalog.clock_timestamp();
   ELSE
     IF v_status IS DISTINCT FROM 'evaluated' THEN
       RAISE EXCEPTION 'ai.version_state: only an evaluated version is approved'
@@ -424,8 +448,9 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON ai.agent_config_sources
 -- The gateway's one read (owner fn_ai_registry)
 -- ---------------------------------------------------------------------------
 
--- For one version, purpose and tenant: the pinned provider and model and
--- whether the purpose is allowed, or no row when the version may not be
+-- For one version, purpose and tenant: the pinned provider and model,
+-- whether the purpose is allowed and the content revision (an evaluation
+-- run records it, ai.evaluations), or no row when the version may not be
 -- called at all (unknown, retired, or not approved outside an HQ
 -- evaluation). The purposes of each kind: tutor -> tutoring, adviser ->
 -- advising, admissions_summary -> admissions_summary, lesson_author ->
@@ -436,7 +461,7 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON ai.agent_config_sources
 -- the tenant of the verified scope token, the function only reads, and the
 -- answer reveals nothing about any tenant's data.
 CREATE FUNCTION ai.callable_agent_version(p_version_id uuid, p_purpose text, p_tenant_id uuid)
-  RETURNS TABLE (provider text, model_id text, purpose_allowed boolean)
+  RETURNS TABLE (provider text, model_id text, purpose_allowed boolean, content_revision integer)
   LANGUAGE sql
   STABLE
   SECURITY DEFINER
@@ -450,7 +475,8 @@ AS $fn$
            WHEN 'admissions_summary' THEN c.kind = 'admissions_summary'
            WHEN 'lesson_draft' THEN c.kind = 'lesson_author'
            ELSE false
-         END
+         END,
+         v.content_revision
     FROM ai.agent_config_versions v
     JOIN ai.agent_configs c ON c.id = v.agent_config_id
    WHERE v.id = p_version_id
@@ -469,7 +495,7 @@ GRANT USAGE ON SCHEMA ai TO fn_ai_registry;
 GRANT USAGE ON SCHEMA app TO fn_ai_registry;
 GRANT EXECUTE ON FUNCTION app.hq_tenant_id() TO fn_ai_registry;
 GRANT SELECT (id, kind) ON ai.agent_configs TO fn_ai_registry;
-GRANT SELECT (id, agent_config_id, provider, model_id, status)
+GRANT SELECT (id, agent_config_id, provider, model_id, status, content_revision)
   ON ai.agent_config_versions TO fn_ai_registry;
 
 -- Privileges first: the ACL moves with the ownership.

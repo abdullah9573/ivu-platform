@@ -4604,6 +4604,7 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
         'provider',
         'model_id',
         'status',
+        'content_revision',
       ]),
     },
   },

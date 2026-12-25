@@ -11,7 +11,7 @@ import type {
 // approved version for its agent's purpose, or a draft or evaluated one for
 // an HQ evaluation run; the gateway never reads registry tables.
 
-const CALLABLE = `SELECT provider, model_id, purpose_allowed
+const CALLABLE = `SELECT provider, model_id, purpose_allowed, content_revision
   FROM ai.callable_agent_version($1::uuid, $2::text, $3::uuid)`;
 
 /** The registry read through the database. */
@@ -27,6 +27,7 @@ export class PostgresAgentRegistry implements AgentConfigRegistry {
       provider: string;
       model_id: string;
       purpose_allowed: boolean;
+      content_revision: number;
     }>(CALLABLE, [versionId, purpose, tenantId]);
     const row = rows[0];
     if (row === undefined) return null;
@@ -35,6 +36,7 @@ export class PostgresAgentRegistry implements AgentConfigRegistry {
       provider: row.provider,
       modelId: row.model_id,
       purposeAllowed: row.purpose_allowed,
+      contentRevision: row.content_revision,
     };
   }
 }

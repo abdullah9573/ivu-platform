@@ -106,14 +106,15 @@ export class ModelCallsController {
     return verified.scope;
   }
 
-  /** Accepts a token id once, for its lifetime and the clock skew. */
+  /**
+   * Accepts a token id once, remembered for the whole window in which the
+   * verifier would accept the token: its lifetime with the clock skew on
+   * both sides, and a margin (commit review of task 18a).
+   */
   private async claimToken(tokenId: string): Promise<void> {
     let first: boolean;
     try {
-      first = await this.replays.claimOnce(
-        tokenId,
-        (MAX_AGE_SECONDS + MAX_SCOPE_CLOCK_TOLERANCE_SECONDS) * 1000,
-      );
+      first = await this.replays.claimOnce(tokenId, REPLAY_WINDOW_MS);
     } catch {
       throw new ProblemException(503, 'call_scope_unavailable');
     }
@@ -123,6 +124,10 @@ export class ModelCallsController {
     }
   }
 }
+
+/** How long a claimed token id is kept: lifetime, twice the skew, and 5 seconds of margin. */
+export const REPLAY_WINDOW_MS =
+  (MAX_AGE_SECONDS + 2 * MAX_SCOPE_CLOCK_TOLERANCE_SECONDS + 5) * 1000;
 
 /** The SHA-256 (base64url) of the canonical JSON of the request body, as the API signed it. */
 function bodyDigest(body: unknown): string {

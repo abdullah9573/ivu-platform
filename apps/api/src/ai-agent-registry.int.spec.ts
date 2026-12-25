@@ -4,6 +4,7 @@ import { HQ_TENANT_ID } from './platform/db/hq-tenant.js';
 import {
   approve,
   approvedVersion,
+  contentRevision,
   createAgentConfig,
   createDraftVersion,
   recordEvaluation,
@@ -173,6 +174,16 @@ describe('agent version lifecycle (task 18a, SRS 18)', () => {
     expect(await sqlState(setStatus(owner, version, 'evaluated'))).toBe('accepted');
   });
 
+  it('refuses an evaluation of content that changed since its run started', async () => {
+    const version = await createDraftVersion(owner, await createAgentConfig(owner, 'tutor'));
+    const started = await contentRevision(owner, version);
+    await owner.query(`UPDATE ai.agent_config_versions SET model_id = 'changed' WHERE id = $1`, [
+      version,
+    ]);
+    expect(await sqlState(recordEvaluation(owner, version, true, started))).toBe('42501');
+    expect(await sqlState(recordEvaluation(owner, version, true, started + 1))).toBe('accepted');
+  });
+
   it('refuses an approval after a later failed evaluation', async () => {
     const version = await createDraftVersion(owner, await createAgentConfig(owner, 'tutor'));
     await recordEvaluation(owner, version, true);
@@ -249,6 +260,7 @@ describe('the gateway read of the registry (task 18a)', () => {
       provider: 'fake',
       modelId: 'fake-tutor-1',
       purposeAllowed: true,
+      contentRevision: 1,
     });
     expect(await registry.findCallable(version, 'advising', FRANCHISE)).toMatchObject({
       purposeAllowed: false,

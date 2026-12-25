@@ -7096,7 +7096,7 @@ ALTER FUNCTION ai.add_truncate_guards() OWNER TO app_migrator;
 -- Name: callable_agent_version(uuid, text, uuid); Type: FUNCTION; Schema: ai; Owner: fn_ai_registry
 --
 
-CREATE FUNCTION ai.callable_agent_version(p_version_id uuid, p_purpose text, p_tenant_id uuid) RETURNS TABLE(provider text, model_id text, purpose_allowed boolean)
+CREATE FUNCTION ai.callable_agent_version(p_version_id uuid, p_purpose text, p_tenant_id uuid) RETURNS TABLE(provider text, model_id text, purpose_allowed boolean, content_revision integer)
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
@@ -7108,7 +7108,8 @@ CREATE FUNCTION ai.callable_agent_version(p_version_id uuid, p_purpose text, p_t
            WHEN 'admissions_summary' THEN c.kind = 'admissions_summary'
            WHEN 'lesson_draft' THEN c.kind = 'lesson_author'
            ELSE false
-         END
+         END,
+         v.content_revision
     FROM ai.agent_config_versions v
     JOIN ai.agent_configs c ON c.id = v.agent_config_id
    WHERE v.id = p_version_id
@@ -7165,15 +7166,29 @@ DECLARE
   v_preparer uuid;
   v_revision integer;
 BEGIN
-  -- Locked against a concurrent status change (commit review of task 18a).
-  SELECT v.status, v.prepared_by, v.content_revision INTO v_status, v_preparer, v_revision
-    FROM ai.agent_config_versions v WHERE v.id = NEW.agent_config_version_id FOR SHARE;
+  -- The version row is locked against a concurrent status or content
+  -- change (commit review of task 18a): for an evaluation exclusively, so
+  -- its sequence number is assigned in order.
+  IF TG_TABLE_NAME = 'evaluations' THEN
+    SELECT v.status, v.prepared_by, v.content_revision INTO v_status, v_preparer, v_revision
+      FROM ai.agent_config_versions v WHERE v.id = NEW.agent_config_version_id FOR UPDATE;
+  ELSE
+    SELECT v.status, v.prepared_by, v.content_revision INTO v_status, v_preparer, v_revision
+      FROM ai.agent_config_versions v WHERE v.id = NEW.agent_config_version_id FOR SHARE;
+  END IF;
   IF TG_TABLE_NAME = 'evaluations' THEN
     IF v_status IS NULL OR v_status = 'retired' THEN
       RAISE EXCEPTION 'ai.version_state: a retired version is not evaluated'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
-    NEW.content_revision := v_revision;
+    IF NEW.content_revision IS DISTINCT FROM v_revision THEN
+      RAISE EXCEPTION 'ai.evaluation_stale: the content changed since the evaluation started'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    NEW.sequence_no := COALESCE((SELECT pg_catalog.max(e.sequence_no) FROM ai.evaluations e
+                                  WHERE e.agent_config_version_id = NEW.agent_config_version_id), 0) + 1;
+    -- The record time is the database's, never the writer's.
+    NEW.created_at := pg_catalog.clock_timestamp();
   ELSE
     IF v_status IS DISTINCT FROM 'evaluated' THEN
       RAISE EXCEPTION 'ai.version_state: only an evaluated version is approved'
@@ -7302,7 +7317,7 @@ BEGIN
     IF NOT COALESCE((SELECT e.passed FROM ai.evaluations e
                       WHERE e.agent_config_version_id = NEW.id
                         AND e.content_revision = NEW.content_revision
-                      ORDER BY e.created_at DESC, e.id DESC
+                      ORDER BY e.sequence_no DESC
                       LIMIT 1), false) THEN
       RAISE EXCEPTION 'ai.evaluation_missing: the latest evaluation of the current content must have passed'
         USING ERRCODE = 'insufficient_privilege';
@@ -7318,7 +7333,7 @@ BEGIN
     IF NOT COALESCE((SELECT e.passed FROM ai.evaluations e
                       WHERE e.agent_config_version_id = NEW.id
                         AND e.content_revision = NEW.content_revision
-                      ORDER BY e.created_at DESC, e.id DESC
+                      ORDER BY e.sequence_no DESC
                       LIMIT 1), false) THEN
       RAISE EXCEPTION 'ai.evaluation_missing: the latest evaluation of the current content must have passed'
         USING ERRCODE = 'insufficient_privilege';
@@ -45140,6 +45155,7 @@ CREATE TABLE ai.evaluations (
     report_file_id uuid,
     passed boolean NOT NULL,
     content_revision integer NOT NULL,
+    sequence_no bigint NOT NULL,
     recorded_by uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT evaluations_dataset_format CHECK ((dataset_version ~ '^[A-Za-z0-9._:-]{1,100}$'::text)),
@@ -45195,6 +45211,12 @@ COMMENT ON COLUMN ai.evaluations.passed IS 'class=internal';
 --
 
 COMMENT ON COLUMN ai.evaluations.content_revision IS 'class=internal';
+
+--
+-- Name: COLUMN evaluations.sequence_no; Type: COMMENT; Schema: ai; Owner: app_migrator
+--
+
+COMMENT ON COLUMN ai.evaluations.sequence_no IS 'class=internal';
 
 --
 -- Name: COLUMN evaluations.recorded_by; Type: COMMENT; Schema: ai; Owner: app_migrator
@@ -61385,10 +61407,10 @@ CREATE INDEX agent_runs_student_idx ON ONLY ai.agent_runs USING btree (student_i
 CREATE INDEX agent_runs_tenant_idx ON ONLY ai.agent_runs USING btree (tenant_id, id);
 
 --
--- Name: evaluations_version_idx; Type: INDEX; Schema: ai; Owner: app_migrator
+-- Name: evaluations_version_seq_idx; Type: INDEX; Schema: ai; Owner: app_migrator
 --
 
-CREATE INDEX evaluations_version_idx ON ai.evaluations USING btree (agent_config_version_id, created_at);
+CREATE UNIQUE INDEX evaluations_version_seq_idx ON ai.evaluations USING btree (agent_config_version_id, sequence_no);
 
 --
 -- Name: chain_entries_stream_seq_idx; Type: INDEX; Schema: audit; Owner: app_migrator
@@ -84322,6 +84344,12 @@ GRANT SELECT(model_id) ON TABLE ai.agent_config_versions TO fn_ai_registry;
 --
 
 GRANT SELECT(status) ON TABLE ai.agent_config_versions TO fn_ai_registry;
+
+--
+-- Name: COLUMN agent_config_versions.content_revision; Type: ACL; Schema: ai; Owner: app_migrator
+--
+
+GRANT SELECT(content_revision) ON TABLE ai.agent_config_versions TO fn_ai_registry;
 
 --
 -- Name: COLUMN agent_configs.id; Type: ACL; Schema: ai; Owner: app_migrator

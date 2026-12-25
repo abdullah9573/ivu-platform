@@ -232,6 +232,8 @@ describe('AI gateway HTTP (Milestone 2 task 17)', () => {
     });
     expect(replay.statusCode).toBe(401);
     expect(replay.json()).toMatchObject({ code: 'call_scope_invalid' });
+    // Kept for the whole acceptance window: 60 s, twice the 5 s skew, 5 s margin.
+    expect(replays.lastTtlMs).toBe(75_000);
   });
 
   it('refuses the call when the replay guard cannot answer (fail closed)', async () => {

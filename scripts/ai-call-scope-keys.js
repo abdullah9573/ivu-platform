@@ -1,6 +1,6 @@
 // Makes a local key pair for the signed scope of AI gateway calls (Milestone
-// 2 task 18a): the private JWK for the API and worker (setting
-// AI_CALL_SCOPE_SIGNING_JWK in /.env) and the public key set for the gateway
+// 2 task 18a): the private JWK for the API process only (setting
+// AI_CALL_SCOPE_SIGNING_JWK in /.env; the worker refuses it) and the public key set for the gateway
 // (AI_CALL_SCOPE_JWKS in /.env.ai-gateway or the Compose service). Local
 // development only: in AWS the key lives in Secrets Manager (task M2-66).
 //

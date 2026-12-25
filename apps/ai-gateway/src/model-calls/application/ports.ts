@@ -14,6 +14,8 @@ export interface CallableAgentVersion {
   readonly modelId: string;
   /** True when the requested purpose fits the version's agent. */
   readonly purposeAllowed: boolean;
+  /** The content revision, which an evaluation run records (task 18a); absent in fakes. */
+  readonly contentRevision?: number;
 }
 
 /**

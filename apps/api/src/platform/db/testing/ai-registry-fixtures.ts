@@ -43,12 +43,32 @@ export async function createDraftVersion(
   return rows[0]!.id;
 }
 
-/** Records an evaluation result of a version. */
-export async function recordEvaluation(owner: pg.Client, versionId: string, passed: boolean) {
+/** The current content revision of a version, as an evaluation run reads it at its start. */
+export async function contentRevision(owner: pg.Client, versionId: string): Promise<number> {
+  const { rows } = await owner.query<{ content_revision: number }>(
+    `SELECT content_revision FROM ai.agent_config_versions WHERE id = $1`,
+    [versionId],
+  );
+  return rows[0]!.content_revision;
+}
+
+/** Records an evaluation result of a version, for the revision it ran on (the current one by default). */
+export async function recordEvaluation(
+  owner: pg.Client,
+  versionId: string,
+  passed: boolean,
+  revision?: number,
+) {
   await owner.query(
-    `INSERT INTO ai.evaluations (agent_config_version_id, dataset_version, metrics, passed, recorded_by)
-     VALUES ($1, 'synthetic-1', '{"factuality": 0.97}', $2, $3)`,
-    [versionId, passed, REGISTRY_PEOPLE.preparer],
+    `INSERT INTO ai.evaluations (agent_config_version_id, dataset_version, metrics, passed,
+       content_revision, recorded_by)
+     VALUES ($1, 'synthetic-1', '{"factuality": 0.97}', $2, $3, $4)`,
+    [
+      versionId,
+      passed,
+      revision ?? (await contentRevision(owner, versionId)),
+      REGISTRY_PEOPLE.preparer,
+    ],
   );
 }
 
