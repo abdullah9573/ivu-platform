@@ -88057,7 +88057,7 @@
     "/v1/tenants/{tenantId}/invitations": {
       "post": {
         "operationId": "StaffMemberships.invite",
-        "summary": "Invite a person to the tenant (the one-time token is in the first answer only)",
+        "summary": "Invite a person to the tenant (the invitation is emailed with its one-time code)",
         "security": [
           {
             "bearerAuth": []

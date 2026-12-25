@@ -30,7 +30,7 @@ import { endMembership, inviteMember, revokeInvitation } from './memberships.js'
 
 // Invitations and memberships behind the staff routes (Milestone 1 task 3;
 // data model 2.19.3; threat model IDN-12, TEN-04, API-2). Writes go through
-// the definer functions (core.invite_member, core.revoke_invitation,
+// the definer functions (core.invite_member_v2, core.revoke_invitation,
 // core.end_membership), which check `core.membership.manage` and target
 // protection in the database; reads run under row-level security in the
 // caller's scope, and the route's tenant must be in that scope (404
@@ -141,9 +141,9 @@ export interface InvitationOutcome {
 }
 
 /**
- * Invites someone to the tenant (core.invite_member). The one-time token is
- * returned only by the first run; a replay answers `token: null`, since
- * only the token's hash is stored (IDN-12).
+ * Invites someone to the tenant (core.invite_member_v2): the invitation is
+ * emailed to the invitee with its one-time code (Milestone 2 task 3), so the
+ * answer never holds a token (`token: null`, kept for the contract; IDN-12).
  */
 export async function createInvitation(
   db: Database,
@@ -162,7 +162,7 @@ export async function createInvitation(
         email: body.email,
         ...(body.title === undefined ? {} : { title: body.title }),
       });
-      return { id: created.invitationId, value: created.token };
+      return { id: created.invitationId, value: null };
     },
   );
   const invitation = await reread(db, request.caller, (tx) =>
@@ -170,7 +170,7 @@ export async function createInvitation(
   );
   return {
     outcome,
-    invitation: { ...invitation, token: outcome.replayed ? null : outcome.value },
+    invitation: { ...invitation, token: null },
   };
 }
 

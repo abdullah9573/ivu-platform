@@ -1,7 +1,8 @@
-import { createHash, randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import {
   normalizeEmail,
+  personKeyId,
+  writeOutboxEvent,
   type ContextTransaction,
   type PersonalDataKeyStore,
 } from '../../../../platform/index.js';
@@ -13,8 +14,6 @@ import {
 // administrator creates a brand-new person (persons.ts). Nothing here
 // writes core.memberships directly; app roles have no INSERT on it.
 
-/** Token layout: `<tenant id>.<32 random bytes, base64url>` (43 characters). */
-const TOKEN_RANDOM_BYTES = 32;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
@@ -26,15 +25,13 @@ export class InvitationError extends Error {
   override readonly name = 'InvitationError';
 }
 
-/** A new invitation and its one-time token. */
+/**
+ * A new invitation. Its one-time token is never answered: the invitation
+ * email makes it at send time and sends it only to the invitee (Milestone 2
+ * task 3, IDN-12).
+ */
 export interface CreatedInvitation {
   readonly invitationId: string;
-  /**
-   * Sent once to the invitee (email or a POST-only acceptance page with
-   * `Referrer-Policy: no-referrer`, IDN-12); never stored or logged. Only its
-   * SHA-256 is in the database.
-   */
-  readonly token: string;
 }
 
 /** An invitation for a tenant in the caller's scope. */
@@ -45,7 +42,14 @@ export interface InviteMemberInput {
   readonly email: string;
 }
 
-/** Creates an invitation (core.invite_member); returns the token once. */
+/**
+ * Creates an invitation (core.invite_member_v2) with the invitee's address
+ * encrypted under the invitation's own data key, and the event that emails
+ * it (`core.invitation.created`, in the same transaction, D13). The
+ * database stores a token hash nobody knows; the email job replaces it with
+ * the hash of the token it sends (Milestone 2 task 3). Limited per day
+ * (`core.invitation_rate_limited`).
+ */
 export async function inviteMember(
   tx: ContextTransaction,
   keyStore: PersonalDataKeyStore,
@@ -55,15 +59,29 @@ export async function inviteMember(
   // lower-case form (review N8).
   const tenantId = input.tenantId.toLowerCase();
   if (!UUID.test(tenantId)) throw new InvitationError('identity.tenant_id_invalid');
-  const emailIndex = await keyStore.blindIndex('email', normalizeEmail(input.email));
-  const token = `${tenantId}.${randomBytes(TOKEN_RANDOM_BYTES).toString('base64url')}`;
-  const tokenHash = createHash('sha256').update(token, 'utf8').digest();
-  const result = await tx.execute<{ id: string }>(
-    sql`SELECT core.invite_member(${tenantId}::uuid, ${input.kind}, ${input.title ?? null},
-                                  ${emailIndex.hmac}, ${emailIndex.keyVersion},
-                                  ${tokenHash})::text AS id`,
+  const email = normalizeEmail(input.email);
+  const emailIndex = await keyStore.blindIndex('email', email);
+  const dekId = await keyStore.createDataKey();
+  const emailEnc = Buffer.from(
+    (await keyStore.encrypt(personKeyId(dekId), Buffer.from(email, 'utf8'))).bytes,
   );
-  return { invitationId: result.rows[0]!.id, token };
+  const result = await tx.execute<{ id: string; inviter: string }>(
+    sql`SELECT core.invite_member_v2(${tenantId}::uuid, ${input.kind}, ${input.title ?? null},
+                                     ${emailIndex.hmac}, ${emailIndex.keyVersion},
+                                     ${emailEnc}, ${dekId}::uuid)::text AS id,
+               app.person_id()::text AS inviter`,
+  );
+  // The definer refused a caller who is not signed in, so the inviter is set.
+  const { id: invitationId, inviter } = result.rows[0]!;
+  await writeOutboxEvent(tx, {
+    tenantId,
+    actor: { type: 'person', id: inviter },
+    eventType: 'core.invitation.created',
+    aggregateType: 'core.invitation',
+    aggregateId: invitationId,
+    payload: { invitation_id: invitationId },
+  });
+  return { invitationId };
 }
 
 /**
