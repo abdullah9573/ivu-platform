@@ -222,6 +222,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/privacy-requests/{requestId}/approve-export',
       '/v1/privacy-requests/{requestId}/complete-rectification',
       '/v1/privacy-requests/{requestId}/erasure-plan',
+      '/v1/privacy-requests/{requestId}/erasure/close-held',
       '/v1/privacy-requests/{requestId}/erasure/resume',
       '/v1/privacy-requests/{requestId}/export',
       '/v1/privacy-requests/{requestId}/export-review',

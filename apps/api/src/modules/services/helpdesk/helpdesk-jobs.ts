@@ -20,7 +20,9 @@ import {
 // `services-ticket-key-retention` (daily, task 67c; only with a key store)
 // destroys the key of each closed helpdesk ticket past the retention rule
 // `helpdesk_ticket` that no legal hold or open appeal keeps (migration
-// 20261231900400; runRowKeySweep()); its messages then read as null.
+// 20261231900400; runRowKeySweep()); its messages then read as null. An
+// accessibility case keeps its key while an accommodation recorded from it
+// still applies (the v2 pair, 20270133000200; task 67c follow-ups).
 
 /** The tenant job queue of the helpdesk jobs (no event jobs). */
 export const HELPDESK_QUEUE = 'services-helpdesk';
@@ -54,8 +56,9 @@ export async function routeWaitingSensitiveCases(
 export const TICKET_KEY_SWEEP: RowKeySweep = {
   source: 'services',
   failureCode: 'ticket-key-destruction-failed',
-  list: 'SELECT tenant_id, ticket_id FROM services.retention_ticket_keys($1::uuid, $2::uuid, $3::int)',
-  destroy: 'SELECT services.destroy_ticket_key_for_retention($1::uuid, $2::uuid)::text AS dek_id',
+  list: 'SELECT tenant_id, ticket_id FROM services.retention_ticket_keys_v2($1::uuid, $2::uuid, $3::int)',
+  destroy:
+    'SELECT services.destroy_ticket_key_for_retention_v2($1::uuid, $2::uuid)::text AS dek_id',
   keyWidth: 2,
 };
 
