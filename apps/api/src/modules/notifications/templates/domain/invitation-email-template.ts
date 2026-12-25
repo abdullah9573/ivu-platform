@@ -1,7 +1,7 @@
 import { templateKey, type EmailTemplateContent } from './template-content.js';
 
 // The staff invitation email (Milestone 2 task 3; SRS OPS-05; migration
-// 20270121000100). The invitee is not a person yet, so the message is email
+// 20270123500100). The invitee is not a person yet, so the message is email
 // only (no in-app notice). It carries the one-time invitation code to type
 // in, made at send time and never stored or logged; no link, so the code
 // never sits in a URL or a browser history (threat model IDN-12). It names

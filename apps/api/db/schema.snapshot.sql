@@ -46695,7 +46695,7 @@ CREATE TABLE core.invitations (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     email_enc bytea,
     email_dek_id uuid,
-    token_attempt integer DEFAULT 0 NOT NULL,
+    token_attempt bigint DEFAULT 0 NOT NULL,
     CONSTRAINT invitations_accepted_fields CHECK ((((status = 'accepted'::text) = (accepted_at IS NOT NULL)) AND ((accepted_at IS NULL) = (accepted_person_id IS NULL)))),
     CONSTRAINT invitations_email_enc_key CHECK (((email_enc IS NULL) OR (email_dek_id IS NOT NULL))),
     CONSTRAINT invitations_email_hmac_size CHECK ((length(email_hmac) = 32)),

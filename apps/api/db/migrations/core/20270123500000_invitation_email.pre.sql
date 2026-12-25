@@ -30,13 +30,13 @@
 -- A ciphertext always has its key; a key without a ciphertext is one whose
 -- ciphertext an erasure cleared and the sweep has yet to destroy. Both
 -- checks are added NOT VALID and validated after the deploy
--- (20270121000010, D20); existing rows have neither column set.
+-- (20270123500010, D20); existing rows have neither column set.
 -- token_attempt: the delivery attempt that issued the current token hash
 -- (0: none yet); a lower attempt never replaces it (review finding 1).
 ALTER TABLE core.invitations
   ADD COLUMN email_enc bytea,
   ADD COLUMN email_dek_id uuid,
-  ADD COLUMN token_attempt integer NOT NULL DEFAULT 0,
+  ADD COLUMN token_attempt bigint NOT NULL DEFAULT 0,
   ADD CONSTRAINT invitations_token_attempt_nonnegative CHECK (token_attempt >= 0) NOT VALID,
   ADD CONSTRAINT invitations_email_enc_key
     CHECK (email_enc IS NULL OR email_dek_id IS NOT NULL) NOT VALID;
