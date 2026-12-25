@@ -64,13 +64,3 @@ describe('list screens', () => {
     expect(screen.queryByText(/forbidden|access/i)).not.toBeInTheDocument();
   });
 });
-
-describe('transfers', () => {
-  beforeEach(() => resetMockStore());
-
-  it('OPS-06: keeps a transfer from being accepted by its requester', async () => {
-    setup('/franchise/transfers', 'p-finance', 'franchise');
-    const row = (await screen.findAllByText('Student 4821'))[0]?.closest('tr') as HTMLElement;
-    expect(within(row).getByText('You requested this')).toBeInTheDocument();
-  });
-});

@@ -286,41 +286,6 @@ export const resources: Record<string, Row[]> = {
       note: 'Waiting for local advice',
     },
   ],
-  // Franchise: students moving between franchises. Records are never copied, only access moves.
-  transfers: [
-    {
-      id: 'tr1',
-      student: 'Student 4821',
-      from: 'IVU Lahore Centre',
-      to: 'IVU Dubai Centre',
-      toTenantId: 't-franchise',
-      requested: '2026-12-12T09:00:00Z',
-      requestedBy: 'Example Finance',
-      requestedById: 'p-finance',
-      status: 'Waiting for receiving centre',
-    },
-    {
-      id: 'tr3',
-      student: 'Student 1175',
-      from: 'IVU Dubai Centre',
-      to: 'IVU Lahore Centre',
-      toTenantId: 't-lahore',
-      requested: '2026-12-14T09:00:00Z',
-      requestedBy: 'Example Registrar',
-      requestedById: 'p-staff',
-      status: 'Waiting for receiving centre',
-    },
-    {
-      id: 'tr2',
-      student: 'Student 2290',
-      from: 'IVU Sharjah Annex',
-      to: 'IVU Dubai Centre',
-      requested: '2026-11-30T09:00:00Z',
-      requestedBy: 'Example Registrar',
-      requestedById: 'p-staff',
-      status: 'Approved',
-    },
-  ],
   // HQ: monthly statements from each franchise
   'hq-settlements': [
     {

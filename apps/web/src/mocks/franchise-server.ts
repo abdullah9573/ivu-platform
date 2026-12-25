@@ -4,7 +4,7 @@
  * and decides the next status and the allowed commands, so screens never decide them.
  * Never part of a production build.
  */
-import type { Membership as StaffMembership } from '@ivu/contracts';
+import type { CreatedInvitation, Membership as StaffMembership } from '@ivu/contracts';
 import type {
   ApplicationCommand,
   ApplicationDetail,
@@ -48,6 +48,26 @@ let leads = structuredClone(data.leads);
 let applications = structuredClone(data.applications);
 let memberships = structuredClone(data.memberships);
 const invitationKeys = new Map<string, string>();
+/** Invitations created in this preview session, by id (task 3 contract shape). */
+const invitations = new Map<string, Omit<CreatedInvitation, 'token'>>();
+
+/** The invitation of a tenant, or undefined: the revoke route reads it (screen plan CEN-05). */
+export const invitationOf = (tenantId: string, id: string) => {
+  const found = invitations.get(id);
+  return found && found.tenantId === tenantId ? found : undefined;
+};
+
+/** The current membership of a tenant, or undefined (staff checks need an active one). */
+export const currentMembershipOf = (tenantId: string, id: string) => {
+  const m = memberships.find((x) => x.id === id && x.tenantId === tenantId);
+  const now = Date.now();
+  const live =
+    m &&
+    m.status === 'active' &&
+    Date.parse(m.validFrom) <= now &&
+    (m.validTo === null || Date.parse(m.validTo) > now);
+  return live ? m : undefined;
+};
 
 /** Tests call this so one test's changes do not leak into the next. */
 export const resetFranchiseStore = () => {
@@ -55,6 +75,7 @@ export const resetFranchiseStore = () => {
   applications = structuredClone(data.applications);
   memberships = structuredClone(data.memberships);
   invitationKeys.clear();
+  invitations.clear();
   done.clear();
 };
 
@@ -409,17 +430,18 @@ export const franchiseMockApi: FranchiseCalls = {
     const id =
       replay ?? `00000000-0000-4000-9000-${String(invitationKeys.size + 1).padStart(12, '0')}`;
     invitationKeys.set(scoped, id);
-    return {
+    const invitation = invitations.get(id) ?? {
       id,
       tenantId: viewer.tenantId ?? '',
       kind: body.kind,
       title: body.title ?? null,
-      status: 'pending',
+      status: 'pending' as const,
       expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
       createdAt: now(),
-      // The one-time token is in the first answer only; a replay answers null (task 3 contract).
-      token: replay ? null : `${id}.${'x'.repeat(43)}`,
     };
+    invitations.set(id, invitation);
+    // Since Milestone 2 task 3 the invitation is emailed with its code: the token is always null.
+    return { ...structuredClone(invitation), token: null };
   },
   endMembership: async (viewer, membershipId, reasonCode, key) => {
     await delay(null, 150);
