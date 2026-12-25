@@ -10556,6 +10556,23 @@ ALTER FUNCTION core.caller_holds_renewal_permission(p_tenant_id uuid) OWNER TO f
 COMMENT ON FUNCTION core.caller_holds_renewal_permission(p_tenant_id uuid) IS 'The signed-in caller holds franchise.renewal.manage on the tenant (renewal and remediation, task 50).';
 
 --
+-- Name: caller_holds_royalty_rule_permission(text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_royalty_rule_permission(p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_permission_code = ANY (ARRAY['finance.fee.manage'::text, 'finance.fee.approve'::text])) AND (app.person_id() IS NOT NULL) AND core.has_permission(app.person_id(), app.hq_tenant_id(), p_permission_code) AND core.holds_standard_permission(app.person_id(), app.hq_tenant_id(), p_permission_code));
+
+ALTER FUNCTION core.caller_holds_royalty_rule_permission(p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_royalty_rule_permission(p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_royalty_rule_permission(p_permission_code text) IS 'The signed-in caller holds one of the two royalty-rule codes on the HQ tenant by a standard grant (Milestone 2 task 20).';
+
+--
 -- Name: caller_holds_safeguarding_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -22711,6 +22728,94 @@ ALTER FUNCTION finance.guard_report_export_link_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_report_export_link_change() IS 'BEFORE trigger: download links of a ready export, for its requester, five minutes, single use (CMS-FIN-06).';
 
 --
+-- Name: guard_royalty_rule_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_royalty_rule_change() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_actor uuid;
+  v_today date := pg_catalog.timezone('UTC', pg_catalog.now())::date;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'finance.immutable: royalty rules are never deleted'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_actor := finance.document_actor();
+  IF TG_OP = 'INSERT' THEN
+    IF NOT core.caller_holds_royalty_rule_permission('finance.fee.manage') THEN
+      RAISE EXCEPTION 'finance.royalty_rules_permission: only an HQ finance officer proposes royalty rules'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.tenant_id IS DISTINCT FROM app.hq_tenant_id()
+       OR NEW.franchise_tenant_id = app.hq_tenant_id() THEN
+      RAISE EXCEPTION 'finance.royalty_rules_hq_only: royalty rules are kept on the HQ tenant for a franchise'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.status <> 'proposed' THEN
+      RAISE EXCEPTION 'finance.status_step_invalid: a royalty rule starts as proposed'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.effective_from <= v_today THEN
+      RAISE EXCEPTION 'finance.royalty_rule_backdated: a royalty rule starts tomorrow or later'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.version_no := coalesce((SELECT max(r.version_no) FROM finance.royalty_rules r
+                                 WHERE r.tenant_id = NEW.tenant_id
+                                   AND r.franchise_tenant_id = NEW.franchise_tenant_id), 0) + 1;
+    NEW.proposed_by := v_actor;
+    NEW.proposed_at := pg_catalog.now();
+    NEW.decided_by := NULL;
+    NEW.decided_at := NULL;
+    NEW.row_version := 1;
+    NEW.updated_at := NEW.proposed_at;
+    RETURN NEW;
+  END IF;
+  IF NOT core.caller_holds_royalty_rule_permission('finance.fee.approve') THEN
+    RAISE EXCEPTION 'finance.royalty_rules_permission: only an HQ finance approver decides royalty rules'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF (NEW.tenant_id, NEW.id, NEW.franchise_tenant_id, NEW.agreement_version_id,
+      NEW.agreement_expires_on, NEW.version_no, NEW.effective_from, NEW.basis, NEW.rate_bp, NEW.amount_minor, NEW.currency,
+      NEW.rounding_mode, NEW.collection_party, NEW.proposed_by, NEW.proposed_at)
+     IS DISTINCT FROM
+     (OLD.tenant_id, OLD.id, OLD.franchise_tenant_id, OLD.agreement_version_id,
+      OLD.agreement_expires_on, OLD.version_no, OLD.effective_from, OLD.basis, OLD.rate_bp, OLD.amount_minor, OLD.currency,
+      OLD.rounding_mode, OLD.collection_party, OLD.proposed_by, OLD.proposed_at) THEN
+    RAISE EXCEPTION 'finance.immutable: only the status of a royalty rule changes'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT (OLD.status = 'proposed' AND NEW.status IN ('approved', 'rejected')) THEN
+    RAISE EXCEPTION 'finance.status_step_invalid: royalty rule % -> % is not allowed',
+      OLD.status, NEW.status USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_actor = OLD.proposed_by THEN
+    RAISE EXCEPTION 'finance.self_approval: the proposer cannot decide this royalty rule'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF NEW.status = 'approved' AND OLD.effective_from <= v_today THEN
+    RAISE EXCEPTION 'finance.royalty_rule_backdated: a royalty rule is approved before it starts'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  NEW.decided_by := v_actor;
+  NEW.decided_at := pg_catalog.now();
+  NEW.row_version := OLD.row_version + 1;
+  NEW.updated_at := NEW.decided_at;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_royalty_rule_change() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_royalty_rule_change(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_royalty_rule_change() IS 'BEFORE trigger: royalty rules proposed by an HQ finance officer and decided by a different HQ finance approver, never backdated, never changed once decided (FINF-01, FINF-02, D16).';
+
+--
 -- Name: guard_statement_line_insert(); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -24141,6 +24246,51 @@ ALTER FUNCTION finance.payer_checkout_session(p_session_id uuid) OWNER TO fn_fin
 COMMENT ON FUNCTION finance.payer_checkout_session(p_session_id uuid) IS 'The payer''s own checkout, with the receipt once the verified webhook posted it (CMS-FIN-02).';
 
 --
+-- Name: payer_invoice(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_invoice(p_invoice_id uuid) RETURNS TABLE(invoice_id uuid, invoice_number text, description text, currency text, issued_on date, due_on date, total_minor bigint, credited_minor bigint, paid_minor bigint, lines json, installments json, program_id uuid, award_disclosure_id uuid, award_awarding_body text, award_recognition_notes text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  -- One invoice read directly (task review: never the whole list for one row).
+  SELECT i.id, i.invoice_number,
+         coalesce((SELECT l.description FROM finance.invoice_lines l
+                    WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id
+                    ORDER BY l.line_no LIMIT 1), ''),
+         i.currency, i.issued_on, i.due_on,
+         finance.invoice_total_minor(i.tenant_id, i.id),
+         finance.payer_invoice_credited_minor(i.tenant_id, i.id),
+         (SELECT coalesce(sum(a.amount_minor), 0) FROM finance.payment_allocations a
+           WHERE a.tenant_id = i.tenant_id AND a.invoice_id = i.id)::bigint,
+         coalesce((SELECT json_agg(json_build_object(
+                            'lineNo', l.line_no, 'feeKind', l.fee_kind,
+                            'description', l.description, 'amountMinor', l.amount_minor::text)
+                          ORDER BY l.line_no)
+                     FROM finance.invoice_lines l
+                    WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id), '[]'::json),
+         coalesce((SELECT json_agg(json_build_object(
+                            'dueOn', s.due_on::text, 'amountMinor', s.amount_minor::text)
+                          ORDER BY s.installment_no)
+                     FROM finance.invoice_installments s
+                    WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.id), '[]'::json),
+         (SELECT s.program_id FROM finance.fee_schedule_versions v
+            JOIN finance.fee_schedules s ON s.tenant_id = v.tenant_id AND s.id = v.fee_schedule_id
+           WHERE v.tenant_id = i.fee_tenant_id AND v.id = i.fee_schedule_version_id),
+         i.award_disclosure_id, i.award_awarding_body, i.award_recognition_notes
+    FROM finance.invoices i
+   WHERE i.id = p_invoice_id AND i.bill_to_person_id = app.person_id() AND i.status = 'issued'
+$$;
+
+ALTER FUNCTION finance.payer_invoice(p_invoice_id uuid) OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_invoice(p_invoice_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_invoice(p_invoice_id uuid) IS 'One of the signed-in student''s issued invoices with its lines, installments and recorded award text (CMS-FIN-01, HEF-03).';
+
+--
 -- Name: payer_invoice_award(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
 --
 
@@ -24160,6 +24310,115 @@ ALTER FUNCTION finance.payer_invoice_award(p_invoice_id uuid) OWNER TO fn_financ
 --
 
 COMMENT ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) IS 'The award disclosure recorded on the caller''s own issued invoice, or NULL (HEF-03, Milestone 2 task 7).';
+
+--
+-- Name: payer_invoice_credited_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_invoice_credited_minor(p_tenant_id uuid, p_invoice_id uuid) RETURNS bigint
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (((SELECT COALESCE(sum(cl.amount_minor), (0)::numeric) AS "coalesce" FROM (finance.credit_note_lines cl JOIN finance.credit_notes c ON (((c.tenant_id = cl.tenant_id) AND (c.id = cl.credit_note_id)))) WHERE ((cl.tenant_id = payer_invoice_credited_minor.p_tenant_id) AND (cl.invoice_id = payer_invoice_credited_minor.p_invoice_id) AND (c.status = 'issued'::text))) + (SELECT COALESCE(sum(ct.tax_minor), (0)::numeric) AS "coalesce" FROM (finance.credit_note_line_taxes ct JOIN finance.credit_notes c ON (((c.tenant_id = ct.tenant_id) AND (c.id = ct.credit_note_id)))) WHERE ((ct.tenant_id = payer_invoice_credited_minor.p_tenant_id) AND (c.invoice_id = payer_invoice_credited_minor.p_invoice_id) AND (c.status = 'issued'::text)))))::bigint;
+
+ALTER FUNCTION finance.payer_invoice_credited_minor(p_tenant_id uuid, p_invoice_id uuid) OWNER TO fn_finance_payments;
+
+--
+-- Name: payer_invoices(); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_invoices() RETURNS TABLE(invoice_id uuid, invoice_number text, description text, currency text, issued_on date, due_on date, total_minor bigint, credited_minor bigint, paid_minor bigint, installments json)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT i.id, i.invoice_number,
+         coalesce((SELECT l.description FROM finance.invoice_lines l
+                    WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id
+                    ORDER BY l.line_no LIMIT 1), ''),
+         i.currency, i.issued_on, i.due_on,
+         finance.invoice_total_minor(i.tenant_id, i.id),
+         finance.payer_invoice_credited_minor(i.tenant_id, i.id),
+         (SELECT coalesce(sum(a.amount_minor), 0) FROM finance.payment_allocations a
+           WHERE a.tenant_id = i.tenant_id AND a.invoice_id = i.id)::bigint,
+         coalesce((SELECT json_agg(json_build_object(
+                            'dueOn', s.due_on::text, 'amountMinor', s.amount_minor::text)
+                          ORDER BY s.installment_no)
+                     FROM finance.invoice_installments s
+                    WHERE s.tenant_id = i.tenant_id AND s.invoice_id = i.id), '[]'::json)
+    FROM finance.invoices i
+   WHERE i.bill_to_person_id = app.person_id() AND i.status = 'issued'
+   ORDER BY i.issued_on DESC, i.id
+   LIMIT 200
+$$;
+
+ALTER FUNCTION finance.payer_invoices() OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_invoices(); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_invoices() IS 'The signed-in student''s own issued invoices with their totals, credits and payments (CMS-FIN-01).';
+
+--
+-- Name: payer_payments(); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_payments() RETURNS TABLE(entry_id uuid, kind text, invoice_number text, received_on date, amount_minor bigint, currency text, state text)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT e.entry_id, e.kind, e.invoice_number, e.received_on, e.amount_minor, e.currency,
+         e.state
+    FROM (SELECT p.id AS entry_id, 'payment'::text AS kind,
+                 (SELECT i.invoice_number FROM finance.checkout_sessions cs
+                    JOIN finance.invoices i ON i.tenant_id = cs.tenant_id AND i.id = cs.invoice_id
+                   WHERE cs.tenant_id = p.tenant_id AND cs.id = p.checkout_session_id)
+                   AS invoice_number,
+                 p.payment_date AS received_on,
+                 p.amount_minor, p.currency,
+                 CASE p.status WHEN 'succeeded' THEN 'paid' ELSE 'pending' END AS state
+            FROM finance.payments p
+           WHERE p.payer_person_id = app.person_id() AND p.status IN ('pending', 'succeeded')
+          UNION ALL
+          SELECT r.id, 'refund',
+                 (SELECT i.invoice_number FROM finance.invoices i
+                   WHERE i.tenant_id = r.tenant_id AND i.id = r.invoice_id),
+                 r.refund_date, -r.amount_minor, r.currency, 'refunded'
+            FROM finance.refunds r
+           WHERE r.payer_person_id = app.person_id() AND r.status = 'succeeded') e
+   ORDER BY e.received_on DESC, e.entry_id
+   LIMIT 200
+$$;
+
+ALTER FUNCTION finance.payer_payments() OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_payments(); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_payments() IS 'The signed-in student''s own payments and succeeded refunds, a refund as a negative amount (CMS-FIN-02).';
+
+--
+-- Name: payer_plans(); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_plans() RETURNS TABLE(invoice_id uuid, invoice_number text, currency text, total_minor bigint, credited_minor bigint, paid_minor bigint, installments json)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT p.invoice_id, p.invoice_number, p.currency, p.total_minor, p.credited_minor,
+         p.paid_minor, p.installments
+    FROM finance.payer_invoices() p
+   WHERE p.total_minor - p.credited_minor - p.paid_minor > 0
+     AND json_array_length(p.installments) >= 2
+$$;
+
+ALTER FUNCTION finance.payer_plans() OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_plans(); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_plans() IS 'The installments of the signed-in student''s open invoices that have a plan (CMS-FIN-01).';
 
 --
 -- Name: pending_refund_notices(integer); Type: FUNCTION; Schema: finance; Owner: fn_finance_notices
@@ -25677,6 +25936,32 @@ ALTER FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, 
 --
 
 COMMENT ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) IS 'Reverses one journal entry with a new entry of negated lines; never an edit (D6, D8).';
+
+--
+-- Name: royalty_rule_in_force(uuid, date); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.royalty_rule_in_force(p_franchise_tenant_id uuid, p_on date) RETURNS TABLE(rule_id uuid, agreement_version_id uuid, basis text, rate_bp integer, amount_minor bigint, currency text, rounding_mode text, collection_party text)
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT r.id, r.agreement_version_id, r.basis, r.rate_bp, r.amount_minor, r.currency,
+         r.rounding_mode, r.collection_party
+    FROM finance.royalty_rules r
+   WHERE r.tenant_id = app.hq_tenant_id() AND r.franchise_tenant_id = p_franchise_tenant_id
+     AND r.status = 'approved' AND r.effective_from <= p_on
+     AND p_on <= r.agreement_expires_on
+   ORDER BY r.effective_from DESC, r.version_no DESC
+   LIMIT 1
+$$;
+
+ALTER FUNCTION finance.royalty_rule_in_force(p_franchise_tenant_id uuid, p_on date) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION royalty_rule_in_force(p_franchise_tenant_id uuid, p_on date); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.royalty_rule_in_force(p_franchise_tenant_id uuid, p_on date) IS 'The approved royalty terms of a franchise in force on a day, or no row (FINF-01, FINF-02).';
 
 --
 -- Name: two_line_entry_valid(uuid, uuid, text, text, bigint); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -53793,6 +54078,177 @@ COMMENT ON COLUMN finance.report_exports.row_version IS 'class=internal';
 COMMENT ON COLUMN finance.report_exports.updated_at IS 'class=internal';
 
 --
+-- Name: royalty_rules; Type: TABLE; Schema: finance; Owner: app_migrator
+--
+
+CREATE TABLE finance.royalty_rules (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    franchise_tenant_id uuid NOT NULL,
+    agreement_version_id uuid NOT NULL,
+    agreement_expires_on date NOT NULL,
+    version_no integer NOT NULL,
+    effective_from date NOT NULL,
+    basis text DEFAULT 'net_receipts'::text NOT NULL,
+    rate_bp integer,
+    amount_minor bigint,
+    currency text,
+    rounding_mode text DEFAULT 'half_up'::text NOT NULL,
+    collection_party text NOT NULL,
+    status text DEFAULT 'proposed'::text NOT NULL,
+    proposed_by uuid NOT NULL,
+    proposed_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by uuid,
+    decided_at timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT royalty_rules_amount_range CHECK (((amount_minor >= 1) AND (amount_minor <= '999999999999999'::bigint))),
+    CONSTRAINT royalty_rules_basis_known CHECK ((basis = ANY (ARRAY['net_receipts'::text, 'recognised_revenue'::text, 'per_student'::text, 'fixed'::text]))),
+    CONSTRAINT royalty_rules_collection_known CHECK ((collection_party = ANY (ARRAY['hq'::text, 'franchise'::text]))),
+    CONSTRAINT royalty_rules_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT royalty_rules_expires_range CHECK (((agreement_expires_on >= '2000-01-01'::date) AND (agreement_expires_on < '2200-01-01'::date))),
+    CONSTRAINT royalty_rules_from_range CHECK (((effective_from >= '2000-01-01'::date) AND (effective_from < '2200-01-01'::date))),
+    CONSTRAINT royalty_rules_inside_term CHECK ((effective_from <= agreement_expires_on)),
+    CONSTRAINT royalty_rules_no_range CHECK (((version_no >= 1) AND (version_no <= 100000))),
+    CONSTRAINT royalty_rules_rate_range CHECK (((rate_bp >= 0) AND (rate_bp <= 10000))),
+    CONSTRAINT royalty_rules_rounding_known CHECK ((rounding_mode = ANY (ARRAY['half_up'::text, 'half_even'::text]))),
+    CONSTRAINT royalty_rules_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT royalty_rules_status_known CHECK ((status = ANY (ARRAY['proposed'::text, 'approved'::text, 'rejected'::text]))),
+    CONSTRAINT royalty_rules_terms CHECK ((((basis = ANY (ARRAY['net_receipts'::text, 'recognised_revenue'::text])) AND (rate_bp IS NOT NULL) AND (amount_minor IS NULL) AND (currency IS NULL)) OR ((basis = ANY (ARRAY['per_student'::text, 'fixed'::text])) AND (rate_bp IS NULL) AND (amount_minor IS NOT NULL) AND (currency IS NOT NULL)))),
+    CONSTRAINT royalty_rules_two_people CHECK (((status = 'proposed'::text) OR ((decided_by IS NOT NULL) AND (decided_at IS NOT NULL) AND (decided_by <> proposed_by))))
+);
+
+ALTER TABLE ONLY finance.royalty_rules FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE finance.royalty_rules OWNER TO app_migrator;
+
+--
+-- Name: TABLE royalty_rules; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON TABLE finance.royalty_rules IS 'Versioned royalty terms of a franchise on the HQ tenant; proposed by an HQ finance officer, approved by an HQ finance approver; never changed once approved (FINF-01, FINF-02).';
+
+--
+-- Name: COLUMN royalty_rules.tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.id IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.franchise_tenant_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.franchise_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.agreement_version_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.agreement_version_id IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.agreement_expires_on; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.agreement_expires_on IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.version_no; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.version_no IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.effective_from; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.effective_from IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.basis; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.basis IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.rate_bp; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.rate_bp IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.amount_minor; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.amount_minor IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.currency; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.currency IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.rounding_mode; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.rounding_mode IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.collection_party; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.collection_party IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.status; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.status IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.proposed_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.proposed_by IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.proposed_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.proposed_at IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.decided_by; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.decided_by IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.decided_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.decided_at IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.row_version; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN royalty_rules.updated_at; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.royalty_rules.updated_at IS 'class=internal';
+
+--
 -- Name: statement_voids; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
@@ -62588,6 +63044,20 @@ ALTER TABLE ONLY finance.report_exports
     ADD CONSTRAINT report_exports_pkey PRIMARY KEY (tenant_id, id);
 
 --
+-- Name: royalty_rules royalty_rules_no_unique; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.royalty_rules
+    ADD CONSTRAINT royalty_rules_no_unique UNIQUE (tenant_id, franchise_tenant_id, version_no);
+
+--
+-- Name: royalty_rules royalty_rules_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE ONLY finance.royalty_rules
+    ADD CONSTRAINT royalty_rules_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: statement_lines statement_lines_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
 --
 
@@ -64752,6 +65222,18 @@ CREATE INDEX report_export_links_export_idx ON finance.report_export_links USING
 --
 
 CREATE INDEX report_exports_requester_idx ON finance.report_exports USING btree (tenant_id, requested_by, id);
+
+--
+-- Name: royalty_rules_in_force_idx; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE INDEX royalty_rules_in_force_idx ON finance.royalty_rules USING btree (tenant_id, franchise_tenant_id, effective_from) WHERE (status = 'approved'::text);
+
+--
+-- Name: royalty_rules_one_proposed; Type: INDEX; Schema: finance; Owner: app_migrator
+--
+
+CREATE UNIQUE INDEX royalty_rules_one_proposed ON finance.royalty_rules USING btree (tenant_id, franchise_tenant_id) WHERE (status = 'proposed'::text);
 
 --
 -- Name: statement_lines_ref_idx; Type: INDEX; Schema: finance; Owner: app_migrator
@@ -67052,6 +67534,12 @@ CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.report_
 CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.report_exports FOR EACH ROW EXECUTE FUNCTION finance.guard_report_export_change();
 
 --
+-- Name: royalty_rules guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change BEFORE INSERT OR DELETE OR UPDATE ON finance.royalty_rules FOR EACH ROW EXECUTE FUNCTION finance.guard_royalty_rule_change();
+
+--
 -- Name: statement_voids guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -67442,6 +67930,12 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.report_export_links FOR EA
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.report_exports FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: royalty_rules no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON finance.royalty_rules FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: statement_lines no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -67572,6 +68066,12 @@ CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.report_export_l
 --
 
 CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.report_exports FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
+
+--
+-- Name: royalty_rules refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_tenant_key_change BEFORE UPDATE ON finance.royalty_rules FOR EACH ROW EXECUTE FUNCTION app.refuse_tenant_key_change();
 
 --
 -- Name: statement_voids refuse_tenant_key_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -74162,6 +74662,12 @@ ALTER TABLE finance.refunds ENABLE ROW LEVEL SECURITY;
 CREATE POLICY refunds_insert ON finance.refunds FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
+-- Name: refunds refunds_payer_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY refunds_payer_select ON finance.refunds FOR SELECT TO fn_finance_payments USING ((payer_person_id = ( SELECT app.person_id() AS person_id)));
+
+--
 -- Name: refunds refunds_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -74220,6 +74726,30 @@ CREATE POLICY report_exports_select ON finance.report_exports FOR SELECT TO app_
 --
 
 CREATE POLICY report_exports_update ON finance.report_exports FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (requested_by = ( SELECT app.person_id() AS person_id)))) WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (requested_by = ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: royalty_rules; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
+--
+
+ALTER TABLE finance.royalty_rules ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: royalty_rules royalty_rules_insert; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY royalty_rules_insert ON finance.royalty_rules FOR INSERT TO app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+
+--
+-- Name: royalty_rules royalty_rules_select; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY royalty_rules_select ON finance.royalty_rules FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) OR (franchise_tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: royalty_rules royalty_rules_update; Type: POLICY; Schema: finance; Owner: app_migrator
+--
+
+CREATE POLICY royalty_rules_update ON finance.royalty_rules FOR UPDATE TO app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: statement_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -79232,6 +79762,13 @@ REVOKE ALL ON FUNCTION core.caller_holds_renewal_permission(p_tenant_id uuid) FR
 GRANT ALL ON FUNCTION core.caller_holds_renewal_permission(p_tenant_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION caller_holds_royalty_rule_permission(p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_royalty_rule_permission(p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_royalty_rule_permission(p_permission_code text) TO app_api;
+
+--
 -- Name: FUNCTION caller_holds_safeguarding_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -81725,6 +82262,12 @@ REVOKE ALL ON FUNCTION finance.guard_report_export_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.guard_report_export_link_change() FROM PUBLIC;
 
 --
+-- Name: FUNCTION guard_royalty_rule_change(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_royalty_rule_change() FROM PUBLIC;
+
+--
 -- Name: FUNCTION guard_statement_line_insert(); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -82249,11 +82792,45 @@ REVOKE ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) FROM PU
 GRANT ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION payer_invoice(p_invoice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_invoice(p_invoice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_invoice(p_invoice_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION payer_invoice_award(p_invoice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
 --
 
 REVOKE ALL ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION payer_invoice_credited_minor(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_invoice_credited_minor(p_tenant_id uuid, p_invoice_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION payer_invoices(); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_invoices() FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_invoices() TO app_api;
+
+--
+-- Name: FUNCTION payer_payments(); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_payments() FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_payments() TO app_api;
+
+--
+-- Name: FUNCTION payer_plans(); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_plans() FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_plans() TO app_api;
 
 --
 -- Name: FUNCTION pending_refund_notices(p_limit integer); Type: ACL; Schema: finance; Owner: fn_finance_notices
@@ -82674,6 +83251,13 @@ GRANT SELECT ON TABLE finance.refunds TO app_api;
 GRANT INSERT(tenant_id) ON TABLE finance.refunds TO app_api;
 GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_franchise_exit;
 GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_tenant_offboarding;
+GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_finance_payments;
+
+--
+-- Name: COLUMN refunds.id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE finance.refunds TO fn_finance_payments;
 
 --
 -- Name: COLUMN refunds.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -82682,16 +83266,35 @@ GRANT SELECT(tenant_id) ON TABLE finance.refunds TO fn_tenant_offboarding;
 GRANT INSERT(payment_id) ON TABLE finance.refunds TO app_api;
 
 --
+-- Name: COLUMN refunds.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(invoice_id) ON TABLE finance.refunds TO fn_finance_payments;
+
+--
 -- Name: COLUMN refunds.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(provider_account_id) ON TABLE finance.refunds TO app_api;
 
 --
+-- Name: COLUMN refunds.payer_person_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(payer_person_id) ON TABLE finance.refunds TO fn_finance_payments;
+
+--
 -- Name: COLUMN refunds.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(amount_minor) ON TABLE finance.refunds TO app_api;
+GRANT SELECT(amount_minor) ON TABLE finance.refunds TO fn_finance_payments;
+
+--
+-- Name: COLUMN refunds.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT(currency) ON TABLE finance.refunds TO fn_finance_payments;
 
 --
 -- Name: COLUMN refunds.reason_code; Type: ACL; Schema: finance; Owner: app_migrator
@@ -82724,6 +83327,7 @@ GRANT INSERT(term_ends_on) ON TABLE finance.refunds TO app_api;
 GRANT UPDATE(status) ON TABLE finance.refunds TO app_api;
 GRANT SELECT(status) ON TABLE finance.refunds TO fn_franchise_exit;
 GRANT SELECT(status) ON TABLE finance.refunds TO fn_tenant_offboarding;
+GRANT SELECT(status) ON TABLE finance.refunds TO fn_finance_payments;
 
 --
 -- Name: COLUMN refunds.provider_refund_ref; Type: ACL; Schema: finance; Owner: app_migrator
@@ -82736,6 +83340,7 @@ GRANT UPDATE(provider_refund_ref) ON TABLE finance.refunds TO app_api;
 --
 
 GRANT UPDATE(refund_date) ON TABLE finance.refunds TO app_api;
+GRANT SELECT(refund_date) ON TABLE finance.refunds TO fn_finance_payments;
 
 --
 -- Name: COLUMN refunds.journal_entry_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -82805,6 +83410,13 @@ GRANT ALL ON FUNCTION finance.require_refund_sender(p_tenant_id uuid, p_refund_i
 REVOKE ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) TO app_api;
 GRANT ALL ON FUNCTION finance.reverse_journal_entry(p_tenant_id uuid, p_entry_id uuid, p_idempotency_key text, p_effective_on date, p_reason_code text, p_correlation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION royalty_rule_in_force(p_franchise_tenant_id uuid, p_on date); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.royalty_rule_in_force(p_franchise_tenant_id uuid, p_on date) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.royalty_rule_in_force(p_franchise_tenant_id uuid, p_on date) TO app_api;
 
 --
 -- Name: FUNCTION two_line_entry_valid(p_tenant_id uuid, p_entry_id uuid, p_debit_code text, p_credit_code text, p_amount_minor bigint); Type: ACL; Schema: finance; Owner: app_migrator
@@ -91082,6 +91694,84 @@ GRANT UPDATE(package_row_count) ON TABLE finance.report_exports TO app_api;
 --
 
 GRANT UPDATE(package_subject_count) ON TABLE finance.report_exports TO app_api;
+
+--
+-- Name: TABLE royalty_rules; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.franchise_tenant_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(franchise_tenant_id) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.agreement_version_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(agreement_version_id) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.agreement_expires_on; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(agreement_expires_on) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.effective_from; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(effective_from) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.basis; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(basis) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.rate_bp; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(rate_bp) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(amount_minor) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.currency; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(currency) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.rounding_mode; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(rounding_mode) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.collection_party; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT INSERT(collection_party) ON TABLE finance.royalty_rules TO app_api;
+
+--
+-- Name: COLUMN royalty_rules.status; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE finance.royalty_rules TO app_api;
 
 --
 -- Name: TABLE statement_voids; Type: ACL; Schema: finance; Owner: app_migrator

@@ -975,6 +975,30 @@ export {
   type RefundRuleVersionPage,
 } from './finance/refunds.js';
 
+// Royalty rules and the revenue split of a franchise (Milestone 2 task 20).
+export {
+  RoyaltyBasisSchema,
+  CollectionPartySchema,
+  RoyaltyRoundingModeSchema,
+  RoyaltyRulesParamsSchema,
+  RoyaltyRuleParamsSchema,
+  ProposeRoyaltyRuleRequestSchema,
+  DecideRoyaltyRuleRequestSchema,
+  RoyaltyRuleSchema,
+  ListRoyaltyRulesQuerySchema,
+  RoyaltyRulePageSchema,
+  type RoyaltyBasis,
+  type CollectionParty,
+  type RoyaltyRoundingMode,
+  type RoyaltyRulesParams,
+  type RoyaltyRuleParams,
+  type ProposeRoyaltyRuleRequest,
+  type DecideRoyaltyRuleRequest,
+  type RoyaltyRule,
+  type ListRoyaltyRulesQuery,
+  type RoyaltyRulePage,
+} from './finance/royalties.js';
+
 // Pilot financial reports with export controls (Milestone 1 task 66).
 export {
   FinanceReportCodeSchema,
@@ -1495,3 +1519,25 @@ export {
   type ModelCallResponse,
   type ModelMessage,
 } from './ai/model-calls.js';
+
+// A student's own fee reads (follow-up of Milestone 1 tasks 18 and 31).
+export {
+  StudentInvoiceStateSchema,
+  InstallmentStateSchema,
+  StudentInvoiceSummarySchema,
+  StudentInstallmentSchema,
+  StudentInvoiceSchema,
+  StudentInvoiceListSchema,
+  CheckoutDisclosureSchema,
+  StudentPaymentPlanSchema,
+  StudentPaymentListSchema,
+  type StudentInvoiceState,
+  type InstallmentState,
+  type StudentInvoiceSummary,
+  type StudentInstallment,
+  type StudentInvoice,
+  type StudentInvoiceList,
+  type CheckoutDisclosure,
+  type StudentPaymentPlan,
+  type StudentPaymentList,
+} from './finance/student-fees.js';

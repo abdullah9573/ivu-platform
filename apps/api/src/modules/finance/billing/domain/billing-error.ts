@@ -28,6 +28,8 @@ export const BILLING_ERROR_STATUS = {
   'finance.award_not_applicable': 422,
   // Task 28b: one code whatever the reason (TEN-01: never says which).
   'finance.billed_person_not_student': 422,
+  // An HQ-book program invoice whose student has no enrollment of that program.
+  'finance.invoice_enrollment_missing': 422,
   'finance.invoice_transition': 409,
   'finance.invoice_issued': 409,
   'finance.invoice_empty': 422,
