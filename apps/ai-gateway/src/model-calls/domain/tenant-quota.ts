@@ -57,26 +57,38 @@ export class TenantQuota {
   ) {}
 
   /**
-   * Counts one call and reserves `tokens` of the day's budget. Throws
-   * `quota_exceeded` over either limit (the reservation is given back) or
-   * `quota_unavailable` when the counter cannot answer.
+   * Counts one call against the per-minute limit; the cheap first check,
+   * before any redaction work. Throws `quota_exceeded` or `quota_unavailable`.
    */
-  async admit(tenantId: string, tokens: number): Promise<TokenReservation> {
-    const keys = quotaKeys(tenantId, this.now());
-    const reserved = Math.max(0, Math.ceil(tokens));
+  async admitCall(tenantId: string): Promise<void> {
     let calls: number;
-    let total: number;
     try {
-      calls = await this.counter.add(keys.calls, 1, 2 * MINUTE_MS);
-      total = await this.counter.add(keys.tokens, reserved, 2 * DAY_MS);
+      calls = await this.counter.add(quotaKeys(tenantId, this.now()).calls, 1, 2 * MINUTE_MS);
     } catch {
       throw new ModelCallError('quota_unavailable');
     }
-    if (calls > this.limits.callsPerMinute || total > this.limits.tokensPerDay) {
-      await this.counter.add(keys.tokens, -reserved, 2 * DAY_MS).catch(() => undefined);
+    if (calls > this.limits.callsPerMinute) throw new ModelCallError('quota_exceeded');
+  }
+
+  /**
+   * Reserves `tokens` of the day's budget, right before the provider call.
+   * Throws `quota_exceeded` over the limit (the reservation is given back)
+   * or `quota_unavailable` when the counter cannot answer.
+   */
+  async reserve(tenantId: string, tokens: number): Promise<TokenReservation> {
+    const key = quotaKeys(tenantId, this.now()).tokens;
+    const reserved = Math.max(0, Math.ceil(tokens));
+    let total: number;
+    try {
+      total = await this.counter.add(key, reserved, 2 * DAY_MS);
+    } catch {
+      throw new ModelCallError('quota_unavailable');
+    }
+    if (total > this.limits.tokensPerDay) {
+      await this.counter.add(key, -reserved, 2 * DAY_MS).catch(() => undefined);
       throw new ModelCallError('quota_exceeded');
     }
-    return { tenantId, key: keys.tokens, tokens: reserved };
+    return { tenantId, key, tokens: reserved };
   }
 
   /**

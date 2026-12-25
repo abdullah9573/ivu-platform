@@ -29,9 +29,10 @@ export type { VerifiedCaller } from './run-record.js';
 //      twice (AGENTS.md section 4 "retries are safe");
 //   2. the agent configuration version must be approved and allow the
 //      purpose; it pins the provider and the model (AI-TEACH-01, OPS-07);
-//   3. the tenant's quotas admit the call and reserve its tokens (SRS §18
-//      cost quotas, TEN-08), before any redaction work;
-//   4. personal data is redacted before anything leaves the process;
+//   3. the tenant's per-minute quota admits the call before any redaction
+//      work (SRS §18 cost quotas, TEN-08);
+//   4. personal data is redacted before anything leaves the process, and
+//      the day's tokens are reserved from the redacted prompt;
 //   5. the redacted prompt is stored, the provider is called with a timeout
 //      and bounded retries, the tokens are settled, and the answer is stored
 //      (S3, by key and hash);
@@ -147,20 +148,16 @@ export class ModelGateway {
     const provider = this.deps.providers.get(version.provider);
     if (provider === undefined) throw new ModelCallError('provider_unavailable');
 
-    // The quota admits the call before redaction, so a flood over the
-    // per-minute limit never costs redaction work (commit review of task
-    // 17); the estimate uses the original length, which redaction barely
-    // changes.
-    const characters = request.messages.reduce(
-      (total, message) => total + message.content.length,
-      0,
-    );
-    progress.reservation = await this.deps.quota.admit(
+    // The per-minute limit first, before any redaction work (commit review
+    // of task 17); the day's tokens are reserved from the redacted prompt,
+    // right before the provider call.
+    await this.deps.quota.admitCall(request.tenantId);
+    const messages = redactMessages(request.messages, request.redactTerms);
+    const characters = messages.reduce((total, message) => total + message.content.length, 0);
+    progress.reservation = await this.deps.quota.reserve(
       request.tenantId,
       estimatePromptTokens(characters) + request.maxOutputTokens,
     );
-    const messages = redactMessages(request.messages, request.redactTerms);
-
     const call = { modelId: version.modelId, messages, maxOutputTokens: request.maxOutputTokens };
     progress.input = await this.store(payloadKey(request.tenantId, runId, 'input'), call);
     const { result, attempts } = await callProvider(provider, call, this.deps.providerPolicy);

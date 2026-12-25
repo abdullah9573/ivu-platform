@@ -45,19 +45,21 @@ const PATTERNS: readonly (readonly [RegExp, string, ((match: string) => boolean)
     PLACEHOLDERS.email,
   ],
   [/\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\b/gi, PLACEHOLDERS.iban],
+  // Number patterns use digit look-arounds, not \b, so a number glued to a
+  // letter (abc123456789) is still found (commit review of task 17).
   // A Pakistani CNIC (12345-1234567-1) and similar grouped identity numbers.
-  [/\b\d{5}-\d{7}-\d\b/g, PLACEHOLDERS.nationalId],
-  [/\b(?:\d[ -]?){12,18}\d\b/g, PLACEHOLDERS.card],
-  [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, PLACEHOLDERS.ip],
+  [/(?<!\d)\d{5}-\d{7}-\d(?!\d)/g, PLACEHOLDERS.nationalId],
+  [/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, PLACEHOLDERS.card],
+  [/(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/g, PLACEHOLDERS.ip],
   // Grouped phone numbers (0300-1234567, +92 300 123 4567, (021) 555-0100):
   // separated groups with 9 to 15 digits in all, so a year range such as
   // 1990-2000 or a date such as 2026-12-25 (8 digits) stays.
   [
-    /(?:\+|\b00)?\(?\d{1,4}\)?(?:[ .-]\(?\d{2,8}\)?){1,5}\b/g,
+    /(?:\+|(?<!\d)00)?\(?(?<!\d)\d{1,4}\)?(?:[ .-]\(?\d{2,8}\)?){1,5}(?!\d)/g,
     PLACEHOLDERS.phone,
     (match) => digitCount(match) >= 9 && digitCount(match) <= 15,
   ],
-  [/\b\d{9,}\b/g, PLACEHOLDERS.number],
+  [/(?<!\d)\d{9,}(?!\d)/g, PLACEHOLDERS.number],
 ];
 
 /** A private-use character marking a replaced term until all terms are done. */

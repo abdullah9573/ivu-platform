@@ -161,6 +161,37 @@ describe('redaction (SRS §19, SEC-11)', () => {
     expect(performance.now() - started).toBeLessThan(1_500);
   });
 
+  it.each([
+    ['a number glued to letters', 'ref abc123456789xyz', '123456789'],
+    ['a number split by an invisible mark', 'card 4111\u200B1111\u200B1111\u200B1111', '1111'],
+    ['a CNIC after a letter', 'idA35202-1234567-1', '35202'],
+  ])('redacts %s (digit look-arounds)', (_label, text, leaked) => {
+    expect(redactText(text)).not.toContain(leaked);
+  });
+
+  it.each([
+    ['LRM', '\u200E'],
+    ['RLM', '\u200F'],
+    ['ALM', '\u061C'],
+    ['an isolate', '\u2066'],
+    ['a variation selector', '\uFE0F'],
+  ])('ignores %s inside a name', (_label, mark) => {
+    expect(redactText(`x Ami${mark}na y`, ['Amina'])).toBe('x [PERSONAL] y');
+  });
+
+  it.each([
+    ['a non-breaking hyphen', '0300\u20111234567'],
+    ['an en dash', '0300\u20131234567'],
+    ['no-break spaces', '+92\u00A0300\u00A0123\u00A04567'],
+    ['narrow no-break spaces', '+92\u202F300\u202F123\u202F4567'],
+  ])('redacts a phone number written with %s', (_label, phone) => {
+    expect(redactText(`call ${phone} now`)).toBe('call [PHONE] now');
+  });
+
+  it('redacts an email written with full-width punctuation', () => {
+    expect(redactText('mail amina.test\uFF20example.org')).toBe('mail [EMAIL]');
+  });
+
   it('keeps every position when folding, for any text', () => {
     for (const text of ['amina \u0130stanbul', '\u1E9E\u0130\u03C2\uD83D\uDE00x', 'abc']) {
       expect(foldCase(text)).toHaveLength(text.length);
