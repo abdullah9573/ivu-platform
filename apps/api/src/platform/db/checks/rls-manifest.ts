@@ -3311,6 +3311,11 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
           'tax_rounding_mode',
           'issued_on',
           'journal_entry_id',
+          // The award text recorded at issue (Milestone 2 task 7).
+          'program_enrollment_id',
+          'award_disclosure_id',
+          'award_awarding_body',
+          'award_recognition_notes',
         ],
       ),
       // The student a refund notice goes to (Milestone 2 task 6).
@@ -5177,6 +5182,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_reconciliation_run_refunds()': [],
   'finance.require_refund_sender(uuid, uuid)': ['app_api'],
   'core.caller_holds_refund_permission(uuid, text)': ['app_api'],
+  // Billing follow-ups (Milestone 2 task 7): trigger functions.
+  'finance.guard_invoice_award_text()': [],
+  'finance.match_checkout_award()': [],
+  'finance.payer_invoice_award(uuid)': ['app_api'],
   // Refund follow-ups (Milestone 2 task 6): the unpaid-rest credit lines for
   // app_api, the credit note link guard and the notice trigger (trigger
   // functions), the worker's notice definers.

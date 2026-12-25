@@ -190,33 +190,7 @@ export class EmailDeliveryJob {
   ): Promise<EmailDeliveryOutcome> {
     const tenantId = job.tenantId;
     if (!source.active) return 'inactive';
-    let delivery: DeliveryRow;
-    const personId = recipientPersonId(source);
-    try {
-      // The email and the in-app notice are planned in one transaction
-      // (both in the notifications schema, D9), each once per key
-      // (CMS-AWARD-05, Milestone 1 task 59).
-      delivery = await this.inTenant(tenantId, async (tx) => {
-        const planned = await planDelivery(tx, {
-          tenantId,
-          key: deliveryKey(trigger.templateCode, source),
-          templateCode: trigger.templateCode,
-          locale: DEFAULT_LOCALE,
-          subjectType: source.subjectType,
-          subjectId: source.subjectId,
-          personId,
-        });
-        if (trigger.inApp === true) {
-          await this.planNoticeBesideEmail(tx, trigger, source, tenantId, personId, planned.id);
-        }
-        return planned;
-      });
-    } catch (error) {
-      if (error instanceof TemplateNotFoundError || error instanceof DeliveryStateError) {
-        return this.refuse(trigger.jobName, source.subjectId, error.message);
-      }
-      throw error;
-    }
+    const delivery = await this.plan(trigger, source, tenantId);
     if (delivery.status === 'sent') return 'already-sent';
     if (delivery.status === 'skipped') return 'skipped';
     if (delivery.status === 'rejected') return 'rejected';
@@ -255,6 +229,43 @@ export class EmailDeliveryJob {
     // marked failed, so a database hiccup can never cause a second email
     // (review D1/N1).
     return this.recordSent(tenantId, delivery.id, attempt, providerRef);
+  }
+
+  /**
+   * Plans the email delivery (and the in-app notice) once per key; a
+   * missing template or a refused delivery state is not retried (refuse()).
+   */
+  private async plan<Source extends NotificationSource>(
+    trigger: NotificationTrigger<Source>,
+    source: Source,
+    tenantId: string,
+  ): Promise<DeliveryRow> {
+    const personId = recipientPersonId(source);
+    try {
+      // The email and the in-app notice are planned in one transaction
+      // (both in the notifications schema, D9), each once per key
+      // (CMS-AWARD-05, Milestone 1 task 59).
+      return await this.inTenant(tenantId, async (tx) => {
+        const planned = await planDelivery(tx, {
+          tenantId,
+          key: deliveryKey(trigger.templateCode, source),
+          templateCode: trigger.templateCode,
+          locale: DEFAULT_LOCALE,
+          subjectType: source.subjectType,
+          subjectId: source.subjectId,
+          personId,
+        });
+        if (trigger.inApp === true) {
+          await this.planNoticeBesideEmail(tx, trigger, source, tenantId, personId, planned.id);
+        }
+        return planned;
+      });
+    } catch (error) {
+      if (error instanceof TemplateNotFoundError || error instanceof DeliveryStateError) {
+        return this.refuse(trigger.jobName, source.subjectId, error.message);
+      }
+      throw error;
+    }
   }
 
   /**
