@@ -106,6 +106,7 @@ interface LineDetailRow extends Record<string, unknown> {
   student_award_id: string | null;
   amount_minor: string;
   tax_code_id: string | null;
+  intake_id: string | null;
 }
 
 interface LineTaxRow extends Record<string, unknown> {
@@ -135,6 +136,7 @@ function toLines(lines: readonly LineDetailRow[], taxes: readonly LineTaxRow[]):
     studentAwardId: line.student_award_id,
     amountMinor: line.amount_minor,
     taxCodeId: line.tax_code_id,
+    intakeId: line.intake_id,
     taxes: taxes
       .filter((tax) => tax.line_no === line.line_no)
       .map((tax) => ({
@@ -161,7 +163,11 @@ export async function readInvoiceIn(
   const lines = await tx.execute<LineDetailRow>(
     sql`SELECT l.line_no, l.fee_item_id::text, l.fee_kind, l.description, l.quantity,
                l.unit_amount_minor::text, l.discount_minor::text, l.student_award_id::text,
-               l.amount_minor::text, l.tax_code_id::text
+               l.amount_minor::text, l.tax_code_id::text,
+               coalesce(l.intake_id,
+                        (SELECT fi.intake_id FROM finance.fee_items fi
+                          WHERE fi.tenant_id = l.fee_tenant_id AND fi.id = l.fee_item_id))::text
+                 AS intake_id
           FROM finance.invoice_lines l
          WHERE l.tenant_id = ${tenantId}::uuid AND l.invoice_id = ${invoiceId}::uuid
          ORDER BY l.line_no`,

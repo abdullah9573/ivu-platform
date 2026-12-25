@@ -222,6 +222,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/privacy-requests/{requestId}/approve-export',
       '/v1/privacy-requests/{requestId}/complete-rectification',
       '/v1/privacy-requests/{requestId}/erasure-plan',
+      '/v1/privacy-requests/{requestId}/erasure/close-held',
       '/v1/privacy-requests/{requestId}/erasure/resume',
       '/v1/privacy-requests/{requestId}/export',
       '/v1/privacy-requests/{requestId}/export-review',
@@ -369,6 +370,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/cancel',
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/credit-notes',
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/issue',
+      '/v1/tenants/{tenantId}/invoices/{invoiceId}/withdrawal-credit-note',
       // HQ's daily lead limit of a franchise (Milestone 1 task 23b).
       '/v1/tenants/{tenantId}/lead-daily-cap',
       // Franchise leads and the duplicate check (Milestone 1 task 23).

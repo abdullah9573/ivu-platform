@@ -6,6 +6,7 @@ import {
 } from '../../platform/index.js';
 import type { ObjectStorage, ObjectWriter } from '../files/index.js';
 import { AcademicStructureController } from './academic-structure/api/academic-structure.controller.js';
+import { StructureOfferingsController } from './academic-structure/api/structure-offerings.controller.js';
 import { CourseRegistrationController } from './course-registration/api/course-registration.controller.js';
 import { OwnCourseRegistrationController } from './course-registration/api/own-course-registration.controller.js';
 import {
@@ -81,6 +82,7 @@ export class SisModule {
       module: SisModule,
       controllers: [
         AcademicStructureController,
+        StructureOfferingsController,
         StudentsController,
         CourseRegistrationController,
         TransfersController,
