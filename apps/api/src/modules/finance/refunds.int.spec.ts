@@ -1366,6 +1366,32 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
       expect(refunded.refund.status).toBe('requested');
     });
 
+    it('refuses the rest note while a refund of the invoice is in flight (follow-up)', async () => {
+      const book = await newBook();
+      // Half paid; day 25: 25,000 of it is refundable, so a refund is requested.
+      const paid = await paidInvoice(
+        book,
+        [{ kind: 'tuition', amountMinor: '100000', intakeId: intake100 }],
+        [2500, 2500, 2500, 2500],
+        2,
+      );
+      await refund(book, paid.payments[0]!.id, {
+        amountMinor: '25000',
+        reasonCode: 'withdrawal',
+        withdrawnOn: '2026-01-25',
+      });
+      expect(
+        await problemOf(
+          requestWithdrawalRestCreditNote(
+            api.writer,
+            writeRequest(book.officer, book.tenantId),
+            paid.invoiceId,
+            { withdrawnOn: '2026-01-25' },
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'finance.credit_note_refund_open' });
+    });
+
     it('credits nothing after the pro-rata window (follow-up)', async () => {
       const book = await newBook();
       const paid = await paidInvoice(
