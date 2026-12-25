@@ -22,6 +22,7 @@ import {
   REJECTION_REASON,
   WAITLIST_REASON,
   WAIVER_REASON,
+  WAIVER_STATUS,
   WITHDRAWAL_REASON,
 } from './words';
 
@@ -49,7 +50,16 @@ const OFFER_STATUS: Record<Offer['status'], string> = {
 /** One offer with its conditions and the condition commands the server allows. */
 function OfferBlock(p: { view: StaffOffersView; offer: Offer; open: (o: Open) => void }) {
   const can = (a: StaffOffersView['allowedActions'][number]) => p.view.allowedActions.includes(a);
-  const waived = (c: Condition) => p.view.conditionWaivers.some((w) => w.conditionId === c.id);
+  const waiverOf = (c: Condition) => p.view.conditionWaivers.find((w) => w.conditionId === c.id);
+  // Condition commands are taken only on a live offer (offer-rules.ts).
+  const live = p.offer.status === 'issued' || p.offer.status === 'accepted';
+  // The condition's own status wins once decided; while pending, the waiver's status shows.
+  const word = (c: Condition) => {
+    const waiver = waiverOf(c);
+    return c.status === 'pending' && waiver
+      ? WAIVER_STATUS[waiver.status]
+      : CONDITION_STATUS[c.status];
+  };
   return (
     <div>
       <p>
@@ -61,13 +71,13 @@ function OfferBlock(p: { view: StaffOffersView; offer: Offer; open: (o: Open) =>
           {p.offer.conditions.map((c) => (
             <li key={c.id}>
               <span>{CONDITION[c.code]}</span>
-              <span>{waived(c) ? 'Waiver asked' : CONDITION_STATUS[c.status]}</span>
-              {c.status === 'pending' && can('decide_condition') ? (
+              <span>{word(c)}</span>
+              {live && c.status === 'pending' && can('decide_condition') ? (
                 <Button onClick={() => p.open({ kind: 'condition', offer: p.offer, condition: c })}>
                   Record result
                 </Button>
               ) : null}
-              {c.status === 'pending' && !waived(c) && can('request_condition_waiver') ? (
+              {live && c.status === 'pending' && !waiverOf(c) && can('request_condition_waiver') ? (
                 <Button onClick={() => p.open({ kind: 'waiver', offer: p.offer, condition: c })}>
                   Ask to waive
                 </Button>
@@ -117,6 +127,11 @@ function Decisions({ view, open }: { view: StaffOffersView; open: (o: Open) => v
   );
 }
 
+/** As offer-rules.ts: an issued offer, or an accepted one with a failed condition. */
+const withdrawable = (o: Offer) =>
+  o.status === 'issued' ||
+  (o.status === 'accepted' && o.conditions.some((c) => c.status === 'failed'));
+
 /** The dialog of an offer command: withdrawal, a condition result or a waiver request. */
 function OfferCommand(p: {
   view: StaffOffersView;
@@ -128,7 +143,7 @@ function OfferCommand(p: {
   const after = useAfterCommand(p.view.applicationId);
   const id = p.view.applicationId;
   const common = { onClose: p.close, onDone: p.close };
-  const issued = p.view.offers.find((o) => o.status === 'issued');
+  const issued = p.view.offers.find(withdrawable);
   switch (p.open?.kind) {
     case 'withdraw':
       return issued ? (

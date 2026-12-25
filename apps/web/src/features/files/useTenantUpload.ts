@@ -8,8 +8,8 @@ import { api, ApiError } from '@/lib/api';
 // The shared tenant file upload of staff forms (task 6; screen plan FE-5b): the API makes the
 // file record and a presigned POST, the browser sends the bytes straight to storage (only the
 // configured upload origin, which the Content Security Policy allows), the API is told it is
-// done, and the form waits for the malware scan. Only an `available` file may be named as
-// evidence; the API checks that again.
+// done, and, for a caller who may read files, the form waits for the malware scan. Only an
+// `available` file counts as evidence; the API checks that on save in every case.
 
 /** The types a staff evidence file may have (the files module allows only these). */
 export const EVIDENCE_TYPES: readonly FileContentType[] = [
@@ -27,7 +27,8 @@ const SCAN_POLL_MS = 1_500;
 export type UploadState =
   | { kind: 'idle' }
   | { kind: 'working'; step: 'sending' | 'scanning' }
-  | { kind: 'ready'; file: FileRecord; name: string }
+  /** `checked` is false when the caller may not read the file: the form's save waits for the scan. */
+  | { kind: 'ready'; file: FileRecord; name: string; checked: boolean }
   | { kind: 'failed'; message: string };
 
 /** SHA-256 of the bytes, lower-case hex, as the API checks it. */
@@ -84,12 +85,17 @@ export function useTenantUpload(purpose: FilePurpose) {
       };
       const started = await api.createTenantFile(viewer, body, crypto.randomUUID());
       await api.sendToStorage(started.upload, file);
-      await api.completeTenantFile(viewer, started.file.id, crypto.randomUUID());
+      const completed = await api.completeTenantFile(viewer, started.file.id, crypto.randomUUID());
+      // Reading a file's status needs `core.file.read`, which an uploader may not hold (the
+      // franchise administrator does not): then the form's save is the check, and the API
+      // refuses the evidence until the scan has passed (franchise.evidence_not_checked).
+      if (!viewer.permissions.includes('core.file.read'))
+        return setState({ kind: 'ready', file: completed, name: file.name, checked: false });
       setState({ kind: 'working', step: 'scanning' });
       const checked = await untilScanned(viewer, started.file.id);
       if (checked.status === 'rejected')
         return setState({ kind: 'failed', message: 'The file check refused this file.' });
-      setState({ kind: 'ready', file: checked, name: file.name });
+      setState({ kind: 'ready', file: checked, name: file.name, checked: true });
     } catch (e) {
       const message = e instanceof ApiError ? e.message : 'We could not upload this file.';
       setState({ kind: 'failed', message });

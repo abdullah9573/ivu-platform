@@ -12,7 +12,8 @@ const STEP_TEXT = {
 
 /**
  * A file control for one evidence file of a staff form (task 6; screen plan FE-5b). It uploads
- * the chosen file at once and tells the form the checked file, or nothing while it is not ready.
+ * the chosen file at once and tells the form the file once it is uploaded (and, where the caller
+ * may read files, checked), or nothing while it is not.
  * Accessible: a real file input with a label, and the progress and result announced politely.
  */
 export function EvidenceUpload({
@@ -36,7 +37,10 @@ export function EvidenceUpload({
       {state.kind === 'ready' ? (
         <div className="row">
           <span>
-            {label}: {state.name}, checked and ready
+            {label}: {state.name},{' '}
+            {state.checked
+              ? 'checked and ready'
+              : 'uploaded; it is checked for viruses when you save'}
           </span>
           <Button onClick={clear}>Choose another file</Button>
         </div>

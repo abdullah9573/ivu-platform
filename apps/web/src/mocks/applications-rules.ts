@@ -68,7 +68,10 @@ function offerActions(r: StoredReview, viewer: Viewer): OfferStaffAction[] {
     actions.push('reject');
     if (offerBlockers(r).length === 0) actions.push('issue_offer');
   }
-  if (r.offers.some((o) => o.status === 'issued')) actions.push('withdraw_offer');
+  const withdrawable = (o: StoredReview['offers'][number]) =>
+    o.status === 'issued' ||
+    (o.status === 'accepted' && o.conditions.some((c) => c.status === 'failed'));
+  if (r.offers.some(withdrawable)) actions.push('withdraw_offer');
   const pending = current?.conditions.filter((c) => c.status === 'pending') ?? [];
   if (pending.length > 0) actions.push('decide_condition');
   const waivable = pending.filter((c) => !r.waivers.some((w) => w.conditionId === c.id));

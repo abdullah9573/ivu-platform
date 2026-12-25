@@ -87,7 +87,9 @@ export const offersMockApi: OfferCalls = {
       const r = reviewOf(viewer, id);
       needOffers(r, viewer, 'withdraw_offer');
       const offer = r.offers.find((o) => o.id === offerId);
-      if (!offer || offer.status !== 'issued') throw conflict();
+      const failed = offer?.conditions.some((c) => c.status === 'failed');
+      if (!offer || !(offer.status === 'issued' || (offer.status === 'accepted' && failed)))
+        throw conflict();
       Object.assign(offer, {
         status: 'withdrawn',
         withdrawalReasonCode: body.reasonCode,

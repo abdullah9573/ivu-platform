@@ -39,7 +39,10 @@ export function ApplicationsPage() {
         title="Leads and students"
         sub="People interested in studying through your centre. Only your centre's records are shown."
       />
-      <CentreTabs current="applications" applications={q.data ? items.length : undefined} />
+      <CentreTabs
+        current="applications"
+        applications={q.data && !q.hasNextPage ? items.length : undefined}
+      />
       <Loaded q={q} back="/franchise" backLabel="Go to the dashboard">
         {() =>
           items.length === 0 ? (

@@ -11,25 +11,11 @@ import { useParams } from '@/lib/router';
 import { EligibilitySection } from './applications/EligibilitySection';
 import { OffersSection } from './applications/OffersSection';
 import { useTenantApplication } from './applications/queries';
-import { APPLICATION_STATUS } from './applications/words';
+import { APPLICATION_STATUS, DOCUMENT_KIND, FILE_STATUS } from './applications/words';
 import { errorText, Failed, Loaded, PageHead, Status } from './ui';
 
 const BACK = '/franchise/applications';
 const BACK_LABEL = 'Back to applications';
-
-const KIND: Record<AdmissionsDocument['kind'], string> = {
-  transcript: 'Transcript',
-  id: 'Identity document',
-  english_test: 'English test',
-  other: 'Other document',
-};
-const FILE_STATUS: Record<AdmissionsDocument['fileStatus'], string> = {
-  awaiting_upload: 'Not uploaded',
-  uploaded: 'Being checked',
-  available: 'Ready',
-  rejected: 'Refused by the file check',
-  unknown: 'Unknown',
-};
 
 /**
  * Opens a short-lived, audited download of one academic document (task 26). Identity documents
@@ -49,12 +35,18 @@ function DownloadButton({
   const open = async () => {
     setBusy(true);
     setFailed('');
+    // Opened during the click, so a popup blocker allows it; its address is set once the
+    // short-lived link arrives, and it closes again if no safe link comes.
+    const tab = window.open('about:blank', '_blank');
+    if (tab) tab.opener = null;
     try {
       const link = await api.applicationDocumentDownload(viewer, application.id, document.id);
       const href = buttonHref(link.url);
       if (!href) throw new Error('unsafe link');
-      window.open(href, '_blank', 'noopener,noreferrer');
+      if (tab) tab.location.href = href;
+      else window.open(href, '_blank', 'noopener,noreferrer');
     } catch (e) {
+      tab?.close();
       setFailed(errorText(e));
     } finally {
       setBusy(false);
@@ -74,7 +66,7 @@ function documentColumns(
   application: StaffApplication,
 ): DataTableColumn<AdmissionsDocument & Record<string, unknown>>[] {
   return [
-    { key: 'kind', label: 'Document', render: (d) => KIND[d.kind] },
+    { key: 'kind', label: 'Document', render: (d) => DOCUMENT_KIND[d.kind] },
     { key: 'fileStatus', label: 'File', render: (d) => FILE_STATUS[d.fileStatus] },
     { key: 'attachedAt', label: 'Added', render: (d) => formatDate(d.attachedAt) },
     {

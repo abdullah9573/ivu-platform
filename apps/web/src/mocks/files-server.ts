@@ -9,6 +9,16 @@ import type { Api } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 
 const UPLOAD = 'core.file.upload';
+/** The upload rules of the purposes the preview uses (apps/api file-purposes.ts). */
+const PURPOSES: Partial<
+  Record<string, { uploaders: string[]; types: string[]; maxBytes: number }>
+> = {
+  'franchise.staff_check': {
+    uploaders: ['core.membership.manage'],
+    types: ['application/pdf', 'image/png', 'image/jpeg'],
+    maxBytes: 10 * 1024 * 1024,
+  },
+};
 const delay = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
 let files = new Map<string, FileRecord>();
@@ -50,6 +60,12 @@ export const filesMockApi: FileCalls = {
   createTenantFile: async (viewer, body, key) => {
     await delay(null);
     const tenantId = allow(viewer);
+    // As file-purposes.ts for franchise.staff_check: who may upload, which types, how big.
+    const rule = PURPOSES[body.purpose];
+    if (!rule || !rule.uploaders.some((code) => viewer.permissions.includes(code)))
+      throw new ApiError(403, FRIENDLY[403] ?? 'You cannot do this.');
+    if (!rule.types.includes(body.contentType) || body.sizeBytes > rule.maxBytes)
+      throw new ApiError(422, 'This file type or size is not allowed here.');
     const scoped = `${tenantId}:${key}`;
     const id = done.get(scoped) ?? crypto.randomUUID();
     done.set(scoped, id);
@@ -86,7 +102,9 @@ export const filesMockApi: FileCalls = {
     await delay(null);
     const tenantId = allow(viewer);
     const record = files.get(fileId);
-    if (!record || record.tenantId !== tenantId) throw new ApiError(404, 'We could not find this.');
+    // Only the uploader completes their own upload.
+    if (!record || record.tenantId !== tenantId || record.uploadedBy !== viewer.personId)
+      throw new ApiError(404, 'We could not find this.');
     const now = new Date().toISOString();
     const rejected = record.sha256.startsWith('0000');
     Object.assign(record, {
@@ -100,8 +118,12 @@ export const filesMockApi: FileCalls = {
   },
   tenantFile: async (viewer, fileId) => {
     await delay(null);
+    // As the API: reading a file needs core.file.read, not the upload code.
+    if (!viewer.tenantId) throw new ApiError(404, 'We could not find this.');
+    if (!viewer.permissions.includes('core.file.read'))
+      throw new ApiError(403, FRIENDLY[403] ?? 'You cannot do this.');
     const record = files.get(fileId);
-    if (!record || record.tenantId !== allow(viewer))
+    if (!record || record.tenantId !== viewer.tenantId)
       throw new ApiError(404, 'We could not find this.');
     return structuredClone(record);
   },

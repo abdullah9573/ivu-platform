@@ -1,5 +1,7 @@
 import type {
+  AdmissionsDocument,
   ApplicationStatus,
+  ConditionWaiverStatus,
   ConditionWaiverRequestReason,
   EligibilityCheckMethod,
   EligibilityFinding,
@@ -105,6 +107,32 @@ export const WAIVER_REASON: Record<ConditionWaiverRequestReason, string> = {
   condition_not_applicable: 'The condition does not apply to this applicant',
   issued_in_error: 'The condition was set by mistake',
   exceptional_circumstances: 'Exceptional circumstances',
+};
+
+/** Document kinds. */
+export const DOCUMENT_KIND: Record<AdmissionsDocument['kind'], string> = {
+  transcript: 'Transcript',
+  id: 'Identity document',
+  english_test: 'English test',
+  other: 'Other document',
+};
+
+/** Where a document's file stands after the malware scan. */
+export const FILE_STATUS: Record<AdmissionsDocument['fileStatus'], string> = {
+  awaiting_upload: 'Not uploaded',
+  uploaded: 'Being checked',
+  available: 'Ready',
+  rejected: 'Refused by the file check',
+  unknown: 'Unknown',
+};
+
+/** Waiver request statuses (two HQ officers decide). */
+export const WAIVER_STATUS: Record<ConditionWaiverStatus, string> = {
+  requested: 'Waiver asked',
+  first_approved: 'Waiver: first approval given',
+  approved: 'Waived',
+  refused: 'Waiver refused',
+  lapsed: 'Waiver lapsed',
 };
 
 /** Options of a select from a word map. */

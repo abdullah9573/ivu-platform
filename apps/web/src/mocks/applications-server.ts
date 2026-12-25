@@ -15,6 +15,9 @@ const delay = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v)
 const notFound = () => new ApiError(404, 'We could not find this.');
 const conflict = () => new ApiError(409, FRIENDLY[409] ?? 'This changed. Try again.');
 const invalid = (message: string) => new ApiError(422, message);
+/** CMS-ADM-06: the rule waits for the equivalence decision of a qualification issued abroad. */
+const foreignPending = () =>
+  new ApiError(409, 'A qualification issued abroad waits for its equivalence decision first.');
 
 let reviews = structuredClone(data.reviews);
 const done = new Map<string, unknown>();
@@ -76,6 +79,7 @@ function evaluate(r: data.StoredReview, viewer: Viewer) {
   );
   if (findings.some((f) => f === undefined))
     throw invalid('Record a finding for every check first.');
+  if (findings.includes('foreign_credential')) throw foreignPending();
   const eligible = findings.every((f) => f === 'met');
   const reasonCode = eligible
     ? ('all_checks_met' as const)
@@ -129,9 +133,14 @@ export const applicationsMockApi: ReviewCalls = {
     once(viewer, key, () => {
       const r = reviewOf(viewer, id);
       needEligibility(r, viewer, 'record_check');
-      if (!data.rule.checks.some((c) => c.code === body.checkCode))
-        throw invalid('Choose a check.');
-      const docOk = r.application.documents.some((d) => d.id === body.documentId);
+      const check = data.rule.checks.find((c) => c.code === body.checkCode);
+      if (!check) throw invalid('Choose a check.');
+      // As the API: no more findings once a qualification issued abroad waits for equivalence.
+      if (r.checks.some((c) => c.finding === 'foreign_credential')) throw foreignPending();
+      // As the API: the document is of the kind the check takes as evidence.
+      const docOk = r.application.documents.some(
+        (d) => d.id === body.documentId && d.kind === check.evidence,
+      );
       if (
         (body.method === 'document') !== (body.documentId !== null) ||
         (body.documentId && !docOk)
@@ -176,7 +185,9 @@ export const applicationsMockApi: ReviewCalls = {
   applicationDocumentDownload: async (viewer, id, documentId) => {
     await delay(null);
     const r = reviewOf(viewer, id);
-    if (!r.application.documents.some((d) => d.id === documentId)) throw notFound();
+    // As the API: identity documents are read by headquarters only (404 here).
+    if (!r.application.documents.some((d) => d.id === documentId && d.kind !== 'id'))
+      throw notFound();
     return {
       url: `https://files.example.com/preview/${documentId}`,
       expiresAt: new Date(Date.now() + 60_000).toISOString(),

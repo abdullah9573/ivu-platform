@@ -10,7 +10,7 @@ import type {
 import { useState, type ReactNode } from 'react';
 import { Button, Checkbox, Dialog, RadioGroup, Select, TextField } from '@/design-system';
 import { errorText, Failed, useWriteKey } from '../ui';
-import { CONDITION, FINDING, METHOD, optionsOf } from './words';
+import { CONDITION, DOCUMENT_KIND, FILE_STATUS, FINDING, METHOD, optionsOf } from './words';
 
 // The dialogs of the application review commands (screen plan FE-5b, CEN-04). Each sends only
 // what the person chose, with one idempotency key per dialog; the server decides the result and
@@ -97,7 +97,10 @@ export function ReasonDialog<K extends string>(p: {
 const documentOptions = (documents: AdmissionsDocument[]) =>
   documents
     .filter((d) => d.kind !== 'id')
-    .map((d) => ({ value: d.id, label: `${d.kind.replace('_', ' ')} (${d.fileStatus})` }));
+    .map((d) => ({
+      value: d.id,
+      label: `${DOCUMENT_KIND[d.kind]} (${FILE_STATUS[d.fileStatus]})`,
+    }));
 
 /** How it was verified and, for a document, which one. */
 function VerifiedBy(p: {
@@ -155,6 +158,10 @@ function CheckFields(p: {
   );
 }
 
+/** The document kind a check takes as evidence (the API refuses any other kind). */
+const evidenceOf = (rule: EligibilityRule, code: string) =>
+  rule.checks.find((c) => c.code === code)?.evidence;
+
 /** Records one finding of a check of the rule (CMS-ADM-03). */
 export function CheckDialog(p: {
   rule: EligibilityRule;
@@ -206,7 +213,7 @@ export function CheckDialog(p: {
       <VerifiedBy
         method={method}
         documentId={documentId}
-        documents={p.documents}
+        documents={p.documents.filter((d) => d.kind === evidenceOf(p.rule, checkCode))}
         error={error}
         onMethod={setMethod}
         onDocument={setDocumentId}

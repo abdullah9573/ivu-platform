@@ -155,13 +155,40 @@ describe('staff checks (CEN-09, OPS-05)', () => {
       type: 'application/pdf',
     });
     await userEvent.upload(within(dialog).getByLabelText('Certificate'), pdf);
-    expect(
-      await within(dialog).findByText(/certificate.pdf, checked and ready/),
-    ).toBeInTheDocument();
+    expect(await within(dialog).findByText(/certificate.pdf, uploaded/)).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText('Date of the check'), '2026-12-01');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save check' }));
     expect(await screen.findByText('Check saved.')).toBeInTheDocument();
     expect(await within(row).findByText(/Training: Passed/)).toBeInTheDocument();
+  });
+});
+
+describe('shared evidence upload (task 6)', () => {
+  it('waits for the virus check when the caller may read files', async () => {
+    show('/franchise/staff', <StaffPage />, [...FRANCHISE_ADMIN, 'core.file.read']);
+    const row = (await screen.findByText('Example Adviser')).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: 'Record a check' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Certification' }));
+    const pdf = new File(['%PDF-1.4 example'], 'cert.pdf', { type: 'application/pdf' });
+    await userEvent.upload(within(dialog).getByLabelText('Certificate'), pdf);
+    expect(await within(dialog).findByText(/cert.pdf, checked and ready/)).toBeInTheDocument();
+  });
+
+  it('the preview refuses a staff-check upload by someone who may not manage staff', async () => {
+    const who = {
+      personId: 'p-c',
+      displayName: 'x',
+      permissions: COUNSELLOR,
+      tenantId: 't-franchise',
+    };
+    const body = {
+      purpose: 'franchise.staff_check' as const,
+      contentType: 'application/pdf' as const,
+      sizeBytes: 10,
+      sha256: 'a'.repeat(64),
+    };
+    await expect(api.createTenantFile(who, body, 'k-up')).rejects.toMatchObject({ status: 403 });
   });
 });
 

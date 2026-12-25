@@ -225,7 +225,7 @@ test.describe('franchise portal', () => {
       mimeType: 'application/pdf',
       buffer: Buffer.from('%PDF-1.4 example certificate'),
     });
-    await expect(page.getByText(/checked and ready/)).toBeVisible();
+    await expect(page.getByText(/certificate.pdf, uploaded/)).toBeVisible();
     await expectAccessible(page, 'staff check with a certificate');
   });
 });
