@@ -18640,6 +18640,11 @@ CREATE TABLE finance.invoices (
     cancelled_at timestamp with time zone,
     row_version integer DEFAULT 1 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    program_enrollment_id uuid,
+    award_disclosure_id uuid,
+    award_awarding_body text,
+    award_recognition_notes text,
+    CONSTRAINT invoices_award_text CHECK ((((program_enrollment_id IS NULL) AND (award_disclosure_id IS NULL) AND (award_awarding_body IS NULL) AND (award_recognition_notes IS NULL)) OR ((status = 'issued'::text) AND (program_enrollment_id IS NOT NULL) AND (award_disclosure_id IS NOT NULL) AND (award_awarding_body IS NOT NULL) AND (award_recognition_notes IS NOT NULL) AND ((char_length(award_awarding_body) >= 1) AND (char_length(award_awarding_body) <= 300)) AND (award_awarding_body !~ '[[:cntrl:]]'::text) AND (char_length(award_recognition_notes) <= 2000)))),
     CONSTRAINT invoices_bill_to_kind_known CHECK ((bill_to_kind = 'student'::text)),
     CONSTRAINT invoices_cancelled_fields CHECK (((status = 'cancelled'::text) = ((cancelled_by IS NOT NULL) AND (cancelled_at IS NOT NULL)))),
     CONSTRAINT invoices_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
@@ -18809,6 +18814,30 @@ COMMENT ON COLUMN finance.invoices.row_version IS 'class=internal';
 --
 
 COMMENT ON COLUMN finance.invoices.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN invoices.program_enrollment_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.invoices.program_enrollment_id IS 'class=internal';
+
+--
+-- Name: COLUMN invoices.award_disclosure_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.invoices.award_disclosure_id IS 'class=internal';
+
+--
+-- Name: COLUMN invoices.award_awarding_body; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.invoices.award_awarding_body IS 'class=internal';
+
+--
+-- Name: COLUMN invoices.award_recognition_notes; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.invoices.award_recognition_notes IS 'class=internal';
 
 --
 -- Name: check_invoice_issue(finance.invoices); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -19675,6 +19704,36 @@ ALTER FUNCTION finance.guard_fee_version_content() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION finance.guard_fee_version_content() IS 'BEFORE INSERT trigger on fee items and installment plans: only while the version is a draft (D8).';
+
+--
+-- Name: guard_invoice_award_text(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.guard_invoice_award_text() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (NEW.program_enrollment_id, NEW.award_disclosure_id, NEW.award_awarding_body,
+      NEW.award_recognition_notes)
+     IS DISTINCT FROM
+     (OLD.program_enrollment_id, OLD.award_disclosure_id, OLD.award_awarding_body,
+      OLD.award_recognition_notes)
+     AND NOT (OLD.status = 'draft' AND NEW.status = 'issued') THEN
+    RAISE EXCEPTION 'finance.document_immutable: the award text is recorded only at issue'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.guard_invoice_award_text() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_invoice_award_text(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.guard_invoice_award_text() IS 'BEFORE UPDATE trigger: an invoice''s award text is written only when it is issued (HEF-03, owner decision 2026-12-21).';
 
 --
 -- Name: guard_invoice_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -22232,6 +22291,41 @@ ALTER FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) OWNER TO f
 COMMENT ON FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) IS 'Marks a refund notice published (Milestone 2 task 6).';
 
 --
+-- Name: match_checkout_award(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.match_checkout_award() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_disclosure uuid;
+BEGIN
+  SELECT i.award_disclosure_id INTO v_disclosure
+    FROM finance.invoices i
+   WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.invoice_id;
+  -- Fail closed: a session of an invoice the inserter cannot see is refused.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.invoice_not_found: no issued invoice of the caller has this id'
+      USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_disclosure IS NOT NULL AND v_disclosure IS DISTINCT FROM NEW.disclosure_id THEN
+    RAISE EXCEPTION 'finance.disclosure_mismatch: the award text confirmed is not the one recorded on the invoice'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.match_checkout_award() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION match_checkout_award(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.match_checkout_award() IS 'BEFORE INSERT trigger: a checkout names the award disclosure recorded on its invoice at issue (HEF-03, Milestone 2 task 7).';
+
+--
 -- Name: document_series; Type: TABLE; Schema: finance; Owner: app_migrator
 --
 
@@ -22697,6 +22791,27 @@ ALTER FUNCTION finance.payer_checkout_session(p_session_id uuid) OWNER TO fn_fin
 --
 
 COMMENT ON FUNCTION finance.payer_checkout_session(p_session_id uuid) IS 'The payer''s own checkout, with the receipt once the verified webhook posted it (CMS-FIN-02).';
+
+--
+-- Name: payer_invoice_award(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
+--
+
+CREATE FUNCTION finance.payer_invoice_award(p_invoice_id uuid) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT i.award_disclosure_id FROM finance.invoices i
+   WHERE i.id = p_invoice_id AND i.bill_to_person_id = app.person_id()
+     AND i.status = 'issued'
+$$;
+
+ALTER FUNCTION finance.payer_invoice_award(p_invoice_id uuid) OWNER TO fn_finance_payments;
+
+--
+-- Name: FUNCTION payer_invoice_award(p_invoice_id uuid); Type: COMMENT; Schema: finance; Owner: fn_finance_payments
+--
+
+COMMENT ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) IS 'The award disclosure recorded on the caller''s own issued invoice, or NULL (HEF-03, Milestone 2 task 7).';
 
 --
 -- Name: pending_refund_notices(integer); Type: FUNCTION; Schema: finance; Owner: fn_finance_notices
@@ -62707,6 +62822,12 @@ CREATE CONSTRAINT TRIGGER entry_balanced AFTER INSERT ON finance.journal_lines D
 CREATE CONSTRAINT TRIGGER entry_has_lines AFTER INSERT ON finance.journal_entries DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION finance.entry_has_lines();
 
 --
+-- Name: invoices guard_award_text; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_award_text BEFORE UPDATE ON finance.invoices FOR EACH ROW EXECUTE FUNCTION finance.guard_invoice_award_text();
+
+--
 -- Name: account_balances guard_change; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -62945,6 +63066,12 @@ CREATE TRIGGER guard_refunds BEFORE UPDATE ON finance.reconciliation_runs FOR EA
 --
 
 CREATE TRIGGER lines_same_tx BEFORE INSERT ON finance.journal_lines FOR EACH ROW EXECUTE FUNCTION finance.lines_same_tx();
+
+--
+-- Name: checkout_sessions match_award; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER match_award BEFORE INSERT ON finance.checkout_sessions FOR EACH ROW EXECUTE FUNCTION finance.match_checkout_award();
 
 --
 -- Name: account_balance_snapshots no_truncate; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -76525,6 +76652,30 @@ GRANT SELECT(issued_on) ON TABLE finance.invoices TO fn_tenant_offboarding;
 GRANT UPDATE(journal_entry_id) ON TABLE finance.invoices TO app_api;
 
 --
+-- Name: COLUMN invoices.program_enrollment_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(program_enrollment_id) ON TABLE finance.invoices TO app_api;
+
+--
+-- Name: COLUMN invoices.award_disclosure_id; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(award_disclosure_id) ON TABLE finance.invoices TO app_api;
+
+--
+-- Name: COLUMN invoices.award_awarding_body; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(award_awarding_body) ON TABLE finance.invoices TO app_api;
+
+--
+-- Name: COLUMN invoices.award_recognition_notes; Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+GRANT UPDATE(award_recognition_notes) ON TABLE finance.invoices TO app_api;
+
+--
 -- Name: FUNCTION check_invoice_issue(p_new finance.invoices); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -76630,6 +76781,12 @@ REVOKE ALL ON FUNCTION finance.guard_fee_version_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.guard_fee_version_content() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_invoice_award_text(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.guard_invoice_award_text() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_invoice_change(); Type: ACL; Schema: finance; Owner: app_migrator
@@ -77132,6 +77289,12 @@ REVOKE ALL ON FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) FR
 GRANT ALL ON FUNCTION finance.mark_refund_notice_published(p_notice_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION match_checkout_award(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.match_checkout_award() FROM PUBLIC;
+
+--
 -- Name: TABLE document_series; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -77237,6 +77400,13 @@ GRANT ALL ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider
 
 REVOKE ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.payer_checkout_session(p_session_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION payer_invoice_award(p_invoice_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
+--
+
+REVOKE ALL ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.payer_invoice_award(p_invoice_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION pending_refund_notices(p_limit integer); Type: ACL; Schema: finance; Owner: fn_finance_notices

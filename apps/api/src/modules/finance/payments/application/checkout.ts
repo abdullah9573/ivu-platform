@@ -93,6 +93,40 @@ async function openSession(
 }
 
 /**
+ * What the student confirmed, checked before any session is opened or
+ * reused. The award text must be a signed authorization; the database
+ * checks that it covers the invoice's program (owner decision 2026-12-21).
+ * When the invoice recorded its award text at issue, it must be that very
+ * disclosure (Milestone 2 task 7, HEF-03): asked here, before a live
+ * session may be reused, and checked again by the insert trigger
+ * finance.match_checkout_award() on every new session.
+ */
+async function confirmDisclosure(
+  db: Database,
+  payer: Payer,
+  invoiceId: string,
+  body: StartCheckoutRequest,
+): Promise<Confirmed> {
+  const amountMinor = parseMinorUnits(body.amountMinor);
+  const disclosure = await readAuthorizationRecognition(db, payerContext(payer), body.disclosureId);
+  if (disclosure === undefined) throw new PaymentError('finance.disclosure_unknown');
+  const recorded = await withTransactionContext(db, payerContext(payer), async (tx) => {
+    const result = await tx.execute<{ disclosure: string | null }>(
+      sql`SELECT finance.payer_invoice_award(${invoiceId}::uuid)::text AS disclosure`,
+    );
+    return result.rows[0]?.disclosure ?? null;
+  });
+  if (recorded !== null && recorded !== body.disclosureId) {
+    throw new PaymentError('finance.disclosure_mismatch');
+  }
+  return {
+    amountMinor,
+    disclosureId: body.disclosureId,
+    disclosureProgramId: disclosure.programId,
+  };
+}
+
+/**
  * Opens (or returns) the hosted checkout of the caller's own issued invoice
  * and answers where to send the browser. Throws HttpException with a fixed
  * code: 404 for an invoice that is not the caller's issued invoice, 409 when
@@ -109,22 +143,7 @@ export async function startCheckout(
     if (deps.provider.provider === 'none') {
       throw new PaymentError('finance.payments_not_configured');
     }
-    const amountMinor = parseMinorUnits(body.amountMinor);
-    const disclosure = await readAuthorizationRecognition(
-      deps.db,
-      payerContext(payer),
-      body.disclosureId,
-    );
-    // The award text must be a signed authorization; the database checks
-    // that it covers the invoice's program (owner decision 2026-12-21).
-    // TODO(M2-7): also match the award text recorded on the invoice at
-    // issue once invoices carry it (decision log 2026-12-21 and 2026-12-22).
-    if (disclosure === undefined) throw new PaymentError('finance.disclosure_unknown');
-    const confirmed: Confirmed = {
-      amountMinor,
-      disclosureId: body.disclosureId,
-      disclosureProgramId: disclosure.programId,
-    };
+    const confirmed = await confirmDisclosure(deps.db, payer, invoiceId, body);
 
     const outcome = await executeIdempotent(
       deps.db,
