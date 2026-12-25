@@ -116,51 +116,7 @@ export async function readAcademicHistory(
   if (document === null) return undefined;
   const programs = [];
   for (const row of (document.programs as HistoryDocument[] | undefined) ?? []) {
-    const admission = row.admission as HistoryDocument | null;
-    let highestQualification: string | null = null;
-    if (
-      admission !== null &&
-      typeof admission.answersDekId === 'string' &&
-      typeof admission.answersEnc === 'string'
-    ) {
-      const plain = await decryptOrNull(
-        keyStore,
-        reader.personId,
-        admission.answersDekId,
-        Buffer.from(admission.answersEnc, 'base64'),
-      );
-      // Only the qualification is shown: the answers also hold the birth
-      // date and residence, which the history does not need (SEC-08).
-      highestQualification = plain === null ? null : qualificationOf(plain);
-    }
-    programs.push({
-      programEnrollmentId: row.programEnrollmentId,
-      status: row.status,
-      startedOn: row.startedOn,
-      completedOn: row.completedOn ?? null,
-      program: {
-        programVersionId: row.programVersionId,
-        code: row.programCode,
-        name: row.programName,
-        versionNo: row.versionNo,
-      },
-      cohort: { intakeId: row.intakeId, sessionName: row.sessionName },
-      admission:
-        admission === null
-          ? null
-          : {
-              applicationNumber: admission.applicationNumber,
-              submittedAt: instant(admission.submittedAt),
-              highestQualification,
-              documents: ((admission.documents as HistoryDocument[] | undefined) ?? []).map(
-                (document_) => ({
-                  kind: document_.kind,
-                  attachedAt: instant(document_.attachedAt),
-                  verified: document_.verified,
-                }),
-              ),
-            },
-    });
+    programs.push(await historyProgram(keyStore, reader, row));
   }
   return AcademicHistorySchema.parse({
     studentId: document.studentId,
@@ -175,6 +131,59 @@ export async function readAcademicHistory(
       (row) => ({ ...row, approvedAt: instant(row.approvedAt) }),
     ),
   });
+}
+
+/** One program of the history, with its admission and the decrypted qualification. */
+async function historyProgram(
+  keyStore: PersonalDataKeyStore,
+  reader: RecordReader,
+  row: HistoryDocument,
+): Promise<Record<string, unknown>> {
+  const admission = row.admission as HistoryDocument | null;
+  let highestQualification: string | null = null;
+  if (
+    admission !== null &&
+    typeof admission.answersDekId === 'string' &&
+    typeof admission.answersEnc === 'string'
+  ) {
+    const plain = await decryptOrNull(
+      keyStore,
+      reader.personId,
+      admission.answersDekId,
+      Buffer.from(admission.answersEnc, 'base64'),
+    );
+    // Only the qualification is shown: the answers also hold the birth
+    // date and residence, which the history does not need (SEC-08).
+    highestQualification = plain === null ? null : qualificationOf(plain);
+  }
+  return {
+    programEnrollmentId: row.programEnrollmentId,
+    status: row.status,
+    startedOn: row.startedOn,
+    completedOn: row.completedOn ?? null,
+    program: {
+      programVersionId: row.programVersionId,
+      code: row.programCode,
+      name: row.programName,
+      versionNo: row.versionNo,
+    },
+    cohort: { intakeId: row.intakeId, sessionName: row.sessionName },
+    admission:
+      admission === null
+        ? null
+        : {
+            applicationNumber: admission.applicationNumber,
+            submittedAt: instant(admission.submittedAt),
+            highestQualification,
+            documents: ((admission.documents as HistoryDocument[] | undefined) ?? []).map(
+              (document_) => ({
+                kind: document_.kind,
+                attachedAt: instant(document_.attachedAt),
+                verified: document_.verified,
+              }),
+            ),
+          },
+  };
 }
 
 /**
