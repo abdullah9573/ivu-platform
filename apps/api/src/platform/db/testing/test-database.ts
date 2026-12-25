@@ -109,6 +109,7 @@ export const SCRATCH_DATABASES = [
   'scratch_cms_pilot_admissions',
   'scratch_cms_pilot_records',
   'scratch_cms_pilot_finance',
+  'scratch_ai_runs',
   'scratch_roster_events',
   'scratch_invitation_email',
 ] as const;
