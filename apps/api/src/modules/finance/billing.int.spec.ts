@@ -67,6 +67,8 @@ describe('fees, awards, invoices and credit notes (M1-18)', () => {
   let sealer: DatabaseClients;
   let bookA: string;
   let bookB: string;
+  /** The sis intake of book A's students (an intake-priced fee item, task 8). */
+  let intakeId: string;
   // Two people of book A (requester and approver) and a student.
   const officer = randomUUID();
   const approver = randomUUID();
@@ -233,6 +235,7 @@ describe('fees, awards, invoices and credit notes (M1-18)', () => {
       sessionId: session.value.id,
       applicationDeadline: '2026-12-01T00:00:00Z',
     });
+    intakeId = intake.value.id;
     for (const personId of [student, officer, approver, otherStudent]) {
       await makeTestStudent(DB, { personId, tenantId: bookA, intakeId: intake.value.id });
     }
@@ -960,6 +963,35 @@ describe('fees, awards, invoices and credit notes (M1-18)', () => {
         storedCiphertext(row.dek, row.name),
       );
       expect(plain.toString('utf8')).toBe('Example Student');
+    });
+
+    it('copies the fee item`s intake onto each invoice line, whoever reads it (M2-8, CMS-FIN-06)', async () => {
+      const tuition = versionBody().items[0]!;
+      const { version } = await approvedVersion(bookA, {
+        items: [{ ...tuition, intakeId }, versionBody().items[1]!],
+      });
+      const scope = [HQ_TENANT_ID, bookA];
+      const draft = await draftInvoice(
+        api.writer,
+        keyStore,
+        writeRequest(officer, HQ_TENANT_ID, scope),
+        draftBody(bookA, version),
+      );
+      const lines = draft.invoice.lines.map((line) => [line.feeKind, line.intakeId]);
+      expect(lines).toEqual([
+        ['tuition', intakeId],
+        ['application', null],
+      ]);
+      // Stored on the line itself, from the fee item, never from the writer.
+      const stored = await asApi(officer, scope, async (tx) => {
+        const result = await tx.execute<{ intake_id: string | null }>(
+          sql`SELECT l.intake_id::text FROM finance.invoice_lines l
+               WHERE l.tenant_id = ${HQ_TENANT_ID}::uuid AND l.invoice_id = ${draft.invoice.id}::uuid
+               ORDER BY l.line_no`,
+        );
+        return result.rows.map((row) => row.intake_id);
+      });
+      expect(stored).toEqual([intakeId, null]);
     });
 
     it('lets the HQ book invoice a franchise`s local tuition (DM-2, Q-8)', async () => {

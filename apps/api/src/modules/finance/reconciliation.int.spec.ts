@@ -44,6 +44,7 @@ import {
   readRun,
   runReconciliation,
 } from './reconciliation/application/runs.js';
+import { computeReport, readReport } from './reports/application/reports.js';
 import { decideOpening, requestOpening } from './reconciliation/application/openings.js';
 import {
   decideStatementVoid,
@@ -564,6 +565,53 @@ describe('provider statement reconciliation (M1-32, FINF-05)', () => {
         ['payment_not_on_statement', '-30000'],
       ]);
       void absent;
+    });
+
+    it('reports the open items of a posted run in the unmatched-reconciliation report (M2-8, CMS-FIN-06)', async () => {
+      const book = await newBook();
+      const short = await payment(book, '100000');
+      await payment(book, '30000');
+      const { run } = await proposed(book, [
+        { kind: 'charge', providerRef: short, amountMinor: '99999' },
+      ]);
+      const period = { periodFrom: DAY, periodTo: DAY };
+      const caller = { personId: officer, tenantIds: [book.tenantId] };
+      // A proposed run is not reported.
+      expect(
+        (await readReport(api.writer, caller, book.tenantId, 'unmatched_reconciliation', period))
+          .rows,
+      ).toEqual([]);
+      await post(book, run.id);
+      const report = await readReport(
+        api.writer,
+        caller,
+        book.tenantId,
+        'unmatched_reconciliation',
+        period,
+      );
+      expect(report.rows).toEqual([
+        [book.accountId, XTS, 'charge_mismatch', '1', '1', 'provider_holds_less'],
+        [book.accountId, XTS, 'payment_not_on_statement', '1', '30000', 'provider_holds_less'],
+      ]);
+      // The query reads one row past its cap (M2-8): a cap of 0 is refused.
+      await expect(
+        asApi(officer, [book.tenantId], (tx) =>
+          computeReport(tx, book.tenantId, 'unmatched_reconciliation', period, 0),
+        ),
+      ).rejects.toMatchObject({ response: { code: 'finance.report_too_large' } });
+      // Another book sees none of it (TEN-01).
+      const other = await newBook();
+      expect(
+        (
+          await readReport(
+            api.writer,
+            { personId: officer, tenantIds: [other.tenantId] },
+            book.tenantId,
+            'unmatched_reconciliation',
+            period,
+          )
+        ).rows,
+      ).toEqual([]);
     });
 
     it('reverses an approved adjustment with a reversal adjustment, reopening its item', async () => {

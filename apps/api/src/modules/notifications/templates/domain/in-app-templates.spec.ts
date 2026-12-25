@@ -101,7 +101,14 @@ describe('in-app templates (M1-59)', () => {
   });
 
   it('has an in-app version for every email template of the pilot', () => {
-    const emailCodes = new Set(Object.values(EMAIL_TEMPLATES).map((t) => t.code));
+    // The staff invitation is email only: the invitee is not a person yet,
+    // so there is nobody to show an in-app notice to (Milestone 2 task 3).
+    const emailOnly = new Set(['identity.invitation']);
+    const emailCodes = new Set(
+      Object.values(EMAIL_TEMPLATES)
+        .map((t) => t.code)
+        .filter((code) => !emailOnly.has(code)),
+    );
     const inAppCodes = new Set(Object.values(IN_APP_TEMPLATES).map((t) => t.code));
     expect([...inAppCodes].sort()).toEqual([...emailCodes].sort());
   });

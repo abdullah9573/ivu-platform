@@ -80769,6 +80769,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -80784,7 +80822,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -80997,6 +81036,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -81012,7 +81089,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -81216,6 +81294,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -81231,7 +81347,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -88650,7 +88767,7 @@
     "/v1/tenants/{tenantId}/invitations": {
       "post": {
         "operationId": "StaffMemberships.invite",
-        "summary": "Invite a person to the tenant (the one-time token is in the first answer only)",
+        "summary": "Invite a person to the tenant (the invitation is emailed with its one-time code)",
         "security": [
           {
             "bearerAuth": []
@@ -89351,6 +89468,18 @@
                               }
                             ]
                           },
+                          "intakeId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "taxes": {
                             "type": "array",
                             "items": {
@@ -89396,6 +89525,7 @@
                           "studentAwardId",
                           "amountMinor",
                           "taxCodeId",
+                          "intakeId",
                           "taxes"
                         ],
                         "additionalProperties": false
@@ -90147,6 +90277,18 @@
                               }
                             ]
                           },
+                          "intakeId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "taxes": {
                             "type": "array",
                             "items": {
@@ -90192,6 +90334,7 @@
                           "studentAwardId",
                           "amountMinor",
                           "taxCodeId",
+                          "intakeId",
                           "taxes"
                         ],
                         "additionalProperties": false
@@ -90596,6 +90739,18 @@
                               }
                             ]
                           },
+                          "intakeId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "taxes": {
                             "type": "array",
                             "items": {
@@ -90641,6 +90796,7 @@
                           "studentAwardId",
                           "amountMinor",
                           "taxCodeId",
+                          "intakeId",
                           "taxes"
                         ],
                         "additionalProperties": false
@@ -90969,6 +91125,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -90984,7 +91178,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -91343,6 +91538,18 @@
                               }
                             ]
                           },
+                          "intakeId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "taxes": {
                             "type": "array",
                             "items": {
@@ -91388,6 +91595,7 @@
                           "studentAwardId",
                           "amountMinor",
                           "taxCodeId",
+                          "intakeId",
                           "taxes"
                         ],
                         "additionalProperties": false
@@ -91467,6 +91675,285 @@
                     "totalMinor",
                     "creditedMinor",
                     "createdAt"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "415": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenantId}/invoices/{invoiceId}/withdrawal-credit-note": {
+      "post": {
+        "operationId": "Refunds.requestWithdrawalCreditNote",
+        "summary": "Request the credit note of a withdrawal's unpaid rest when nothing paid is refundable; a second person issues it",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "invoiceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.:-]{8,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "withdrawnOn": {
+                    "type": "string",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                  }
+                },
+                "required": [
+                  "withdrawnOn"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "tenantId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "invoiceId": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "creditNoteNumber": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "reasonCode": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "requested",
+                        "issued",
+                        "rejected"
+                      ]
+                    },
+                    "currency": {
+                      "type": "string",
+                      "pattern": "^[A-Z]{3}$"
+                    },
+                    "requestedBy": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "decidedBy": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "issuedOn": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "date",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "journalEntryId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "lineNo": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "invoiceLineNo": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "amountMinor": {
+                            "type": "string",
+                            "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                          },
+                          "taxMinor": {
+                            "type": "string",
+                            "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                          }
+                        },
+                        "required": [
+                          "lineNo",
+                          "invoiceLineNo",
+                          "amountMinor",
+                          "taxMinor"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "totalMinor": {
+                      "type": "string",
+                      "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "tenantId",
+                    "invoiceId",
+                    "creditNoteNumber",
+                    "reasonCode",
+                    "status",
+                    "currency",
+                    "requestedBy",
+                    "decidedBy",
+                    "issuedOn",
+                    "journalEntryId",
+                    "lines",
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -94970,7 +95457,7 @@
     "/v1/tenants/{tenantId}/memberships": {
       "get": {
         "operationId": "StaffMemberships.list",
-        "summary": "List the memberships of the tenant (keyset pages; no names or emails)",
+        "summary": "List the memberships of the tenant (keyset pages; names only for its own staff administrators, never emails)",
         "security": [
           {
             "bearerAuth": []
@@ -95107,6 +95594,12 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "displayName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -95119,7 +95612,8 @@
                           "status",
                           "validFrom",
                           "validTo",
-                          "endedReason"
+                          "endedReason",
+                          "displayName"
                         ],
                         "additionalProperties": false
                       }
@@ -95280,6 +95774,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -95292,7 +95792,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }
@@ -95463,6 +95964,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -95475,7 +95982,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }
@@ -113822,6 +114330,12 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "displayName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -113834,7 +114348,8 @@
                     "status",
                     "validFrom",
                     "validTo",
-                    "endedReason"
+                    "endedReason",
+                    "displayName"
                   ],
                   "additionalProperties": false
                 }

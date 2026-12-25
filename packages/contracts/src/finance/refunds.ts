@@ -51,6 +51,16 @@ export const RequestRefundRequestSchema = z
     path: ['withdrawnOn'],
   });
 
+/**
+ * Body of POST /v1/tenants/{tenantId}/invoices/{invoiceId}/withdrawal-credit-note
+ * (Milestone 2 task 6 follow-up): a withdrawal with nothing to refund names
+ * the day the student withdrew (not in the future); the server reads the
+ * term and computes the unpaid rest of the tuition they no longer owe.
+ */
+export const RequestWithdrawalCreditNoteRequestSchema = z.strictObject({
+  withdrawnOn: DateSchema,
+});
+
 /** Body of POST .../refunds/{refundId}/decision. */
 export const DecideRefundRequestSchema = z.strictObject({
   action: z.enum(['approve', 'reject']),
@@ -150,6 +160,10 @@ export type RefundParams = z.infer<typeof RefundParamsSchema>;
 export type RefundTenantParams = z.infer<typeof RefundTenantParamsSchema>;
 /** Body of a refund request. */
 export type RequestRefundRequest = z.infer<typeof RequestRefundRequestSchema>;
+/** Body of POST .../invoices/{invoiceId}/withdrawal-credit-note. */
+export type RequestWithdrawalCreditNoteRequest = z.infer<
+  typeof RequestWithdrawalCreditNoteRequestSchema
+>;
 /** Body of a refund decision. */
 export type DecideRefundRequest = z.infer<typeof DecideRefundRequestSchema>;
 /** One refund. */
