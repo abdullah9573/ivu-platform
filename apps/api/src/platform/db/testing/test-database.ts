@@ -79,6 +79,7 @@ export const SCRATCH_DATABASES = [
   'scratch_payments',
   'scratch_reconciliation',
   'scratch_refunds',
+  'scratch_royalty_rules',
   'scratch_reports',
   'scratch_franchise_hq_view',
   'scratch_security_incidents',

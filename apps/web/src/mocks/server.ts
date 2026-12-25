@@ -8,6 +8,7 @@ import { ApiError, FRIENDLY } from '@/lib/errors';
 import { applicantMock } from './applicant';
 import { catalogMockApi, resetCatalogMockStore } from './catalog-server';
 import * as fx from './fixtures';
+import { centreMockApi, resetCentreStore } from './centre-server';
 import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
 import * as md from './more-data';
 import * as pd from './portal-data';
@@ -36,11 +37,9 @@ const STORE: Record<string, string> = {
   'support/tickets': 'support',
   'franchise/centres': 'centres',
   'franchise/settlements': 'settlements',
-  'franchise/transfers': 'transfers',
   'franchise/audit-findings': 'quality',
   'hq/audit-findings': 'quality',
   'franchise/brand-assets': 'brand-assets',
-  'franchise/safeguarding': 'safeguarding',
   'franchise-applications': 'applications',
   'hq/contracts': 'contracts',
   'hq/authorizations': 'authorizations',
@@ -108,15 +107,6 @@ const COMMANDS: Record<string, Record<string, Command>> = {
       needsReason: true,
     },
   },
-  'franchise/transfers': {
-    accept: {
-      from: ['Waiting for receiving centre'],
-      to: 'Waiting for headquarters',
-      needs: 'sis.transfer.accept',
-      notOwn: true,
-      onlyTenant: 'toTenantId',
-    },
-  },
   'hq/settlements': {
     approve: {
       from: ['Waiting for approval'],
@@ -132,11 +122,6 @@ const NEW_RECORD: Record<
   string,
   { needs: string; fields: Record<string, string>; stamp?: string }
 > = {
-  'franchise/safeguarding': {
-    needs: 'franchise.audit.respond',
-    fields: { status: 'New' },
-    stamp: 'opened',
-  },
   discussions: {
     needs: 'classroom.discussion.post_own',
     fields: { status: 'Open', replies: '0' },
@@ -172,6 +157,7 @@ export const resetMockStore = () => {
   resetScreensMockStore();
   resetStudentStore();
   resetFranchiseStore();
+  resetCentreStore();
   resetCatalogMockStore();
 };
 
@@ -408,4 +394,5 @@ export const mockApi: Api = {
   ...inAppMockApi,
   ...screensMockApi,
   ...franchiseMockApi,
+  ...centreMockApi,
 };

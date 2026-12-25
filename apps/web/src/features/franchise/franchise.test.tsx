@@ -444,7 +444,7 @@ describe('franchise portal: application review, eligibility and offers (OPS-03, 
 });
 
 describe('franchise portal: staff invitations (OPS-05, task 3 contract)', () => {
-  it('invites a person and shows the one-time code once', async () => {
+  it('invites a person by email and can revoke the invitation', async () => {
     show('/franchise/staff', <StaffPage />, { permissions: FRANCHISE_ADMIN });
     await userEvent.click(await screen.findByRole('button', { name: 'Add a person' }));
     let dialog = await screen.findByRole('dialog');
@@ -456,8 +456,12 @@ describe('franchise portal: staff invitations (OPS-05, task 3 contract)', () => 
     await userEvent.type(within(dialog).getByLabelText('Job title (optional)'), 'Counsellor');
     await userEvent.click(within(dialog).getByRole('button', { name: 'Send invitation' }));
     dialog = await screen.findByRole('dialog', { name: 'Invitation created' });
-    expect(within(dialog).getByText(/It is shown only once/)).toBeInTheDocument();
-    expect(dialog.querySelector('code')?.textContent).toMatch(/^[0-9a-f-]{36}\./);
+    expect(within(dialog).getByText(/We emailed the invitation/)).toBeInTheDocument();
+    expect(dialog.querySelector('code')).toBeNull();
+    // CEN-05: revoke it at once if it went to the wrong person.
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Revoke this invitation' }));
+    dialog = await screen.findByRole('dialog', { name: 'Invitation revoked' });
+    expect(within(dialog).getByText(/no longer works/)).toBeInTheDocument();
   });
 
   it("ends another person's access with a reason, never the caller's own", async () => {
@@ -550,8 +554,8 @@ describe('franchise portal: later-phase pages are read-only (Decisions 22, 23)',
     for (const b of uploads) expect(b).toBeDisabled();
     await userEvent.click(uploads[0] as HTMLElement);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    // The safeguarding report form (task 47) stays reachable from compliance.
-    expect(screen.getByRole('link', { name: 'Safeguarding concerns' })).toBeInTheDocument();
+    // The safeguarding report form (SAF-01) stays reachable from compliance.
+    expect(screen.getByRole('link', { name: 'Report a safeguarding concern' })).toBeInTheDocument();
   });
 
   it('centre and rooms: adding rooms and bookings is locked', async () => {

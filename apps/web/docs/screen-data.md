@@ -116,19 +116,19 @@ in `packages/contracts` are in `src/features/franchise/model.ts`.
 | Leads              | `GET` and `POST /v1/tenants/{tenantId}/leads`, `POST .../leads/{id}/{contacted,qualified,lost,check-duplicate}` (task 23) | `id, displayName, programme, campaignSource, assignedTo, status, consent, duplicateCheck, disputeId, updatedAt, allowedActions`; create sends `givenName, familyName, email, programme, campaignSource, consent`         |
 | Applications       | `GET /v1/tenants/{tenantId}/applications`, `GET .../applications/{id}` (tasks 24, 26, 27)                                 | summary: `applicationNumber, applicantName, programme, intake, submittedAt, status, eligibility, documentsVerified, documentsTotal`; detail adds `documents[], eligibilityHistory[], equivalence, offer, allowedActions` |
 | Application action | `POST .../applications/{id}/{verify-document,request-exception,make-offer,withdraw-offer,waitlist}`                       | `documentId, method, result`; `reason`; `kind, conditions[], replyBy`                                                                                                                                                    |
-| Staff              | `GET /v1/tenants/{tenantId}/memberships`, `POST .../invitations`, `POST .../memberships/{id}/end` (task 3 contract)       | contract shapes; no names or emails                                                                                                                                                                                      |
+| Staff              | `GET /v1/tenants/{tenantId}/memberships`, `POST .../invitations`, `POST .../memberships/{id}/end`, `POST .../invitations/{id}/revoke`, `GET`/`POST .../staff-checks`       | contract shapes; no names or emails                                                                                                                                                                                      |
 | Learning centres   | `GET /v1/franchise/centres` (later phase, read-only)                                                                      | `name, city, rooms, capacity, status`                                                                                                                                                                                    |
 | Fees and royalties | `GET /v1/franchise/settlements` (later phase, read-only)                                                                  | `period, collectedMinor, royaltyMinor, currency, status`                                                                                                                                                                 |
-| Transfers          | `GET /v1/franchise/transfers`, `POST .../{id}/accept`                                                                     | `student, from, to, requested, requestedBy, requestedById, status`                                                                                                                                                       |
+| Transfers          | `GET /v1/tenants/{tenantId}/transfers`, `POST .../{id}/acceptance`, `/decline`, `/comment` (FE-5a)                    | contract `TenantTransfer`; decline sends `reasonCode`, comment sends `commentCode`                                                                                                                                       |
 | Quality and audits | `GET /v1/franchise/audit-findings` (later phase, read-only; `send-fix` locked)                                            | `finding, centre, raised, due, status`                                                                                                                                                                                   |
 
 **Gap in the task 3 contract:** there is no `GET /v1/tenants/{tenantId}/invitations`, so the staff
-page cannot list pending invitations or offer to revoke one.
+page cannot list pending invitations; it offers the revoke right after an invitation is created (FE-5a).
 
 A transfer needs the receiving franchise to accept and then headquarters to approve. The sending
 franchise may comment within a time limit, after which the request goes to headquarters. The student
-keeps access to their records throughout. **Not built yet:** the headquarters approval screen and the
-sending franchise's comment.
+keeps access to their records throughout. The sending franchise's comment is built (FE-5a); the
+headquarters approval screen is not built yet.
 
 ## Priority 6: headquarters
 
@@ -173,7 +173,7 @@ Every approval may answer 401 with an RFC 9470 step-up challenge; the client sig
 | Library                      | `GET /v1/library`                                         | `id, title, type, access`                        |
 | Search                       | `GET /v1/search?q=` (limited to what the caller may open) | `label, href, kind`                              |
 | News, policies (public)      | `GET /v1/news`, `GET /v1/policies`                        | `id, title, publishedAt, body`                   |
-| Safeguarding                 | `GET` and `POST /v1/franchise/safeguarding`               | `id, subject, centre, opened, status`            |
+| Safeguarding (centre staff)  | `POST /v1/tenants/{tenantId}/safeguarding-reports`, `GET .../{reportId}` (FE-5a) | receipt only: `id, priority, status, createdAt` |
 | Brand assets                 | `GET /v1/franchise/brand-assets`                          | `id, name, kind, updated, status`, download link |
 | Franchise application detail | `GET /v1/franchise-applications/{id}`                     | `heading, facts[], checks or terms[]`            |
 | Ask a question in class      | `POST /v1/live-classes/{id}/questions`                    | sends `text`                                     |
@@ -246,7 +246,7 @@ a grade revision: it goes through moderation and authorised release again, and r
 - **Step-up challenge:** the API's CORS settings must expose `WWW-Authenticate`, or the browser
   cannot read the RFC 9470 challenge on a 401 and signs the person out instead of asking for a
   step-up.
-- A transfer offers `accept` only to the receiving tenant.
+- A transfer offers `accept` and `decline` only to the receiving franchise, never to the person who asked for it or commented on it.
 - Students are recognised by `sis.record.read_own` in a membership. The data model says students act
   through self scope, not memberships: how should `GET /v1/me` say that a person is a student or an
   applicant?
