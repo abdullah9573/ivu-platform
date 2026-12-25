@@ -3,7 +3,7 @@
 -- CMS-FIN-02; database design D3, D9).
 --
 -- An intake asks for a deposit when HQ's approved fee schedule in force
--- holds a `deposit` fee item for it (finance, migration 20270139000000):
+-- holds a `deposit` fee item for it (finance, migration 20270145000000):
 -- off by default, switched on per intake through the two-person fee
 -- approval. An offer for such an intake then carries the condition
 -- `deposit`, which is met only when its deposit invoice is paid through
@@ -36,7 +36,7 @@
 
 -- The wider checks are added NOT VALID here and the narrower ones they
 -- replace are dropped after the deploy, where these are validated
--- (20270139000110, D20). Until then the old checks refuse a deposit
+-- (20270145000110, D20). Until then the old checks refuse a deposit
 -- condition; no intake asks for a deposit before HQ approves a deposit fee
 -- after this release, so nothing waits on them.
 ALTER TABLE admissions.offer_conditions

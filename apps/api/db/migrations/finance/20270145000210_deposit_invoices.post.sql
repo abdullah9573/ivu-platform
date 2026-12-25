@@ -1,5 +1,5 @@
 -- Post-deploy half of deposit fees and deposit invoices (Milestone 2 task 5;
--- database design D20; pre-deploy half 20270139000200): the narrower checks
+-- database design D20; pre-deploy half 20270145000200): the narrower checks
 -- give way to the wider ones added NOT VALID before the deploy, validated
 -- here. No existing fee item is a deposit and every existing invoice bills a
 -- student without a condition, so the validation finds nothing to refuse.
