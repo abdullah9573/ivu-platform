@@ -33,6 +33,9 @@ const REFUSALS: Readonly<Record<string, { readonly status: 403 | 404 | 409 | 422
   'admissions.reassign_same_tenant': { status: 409 },
   // A declined offer closes its intake to the person (Decisions 50, task 27).
   'admissions.application_intake_declined': { status: 409 },
+  // The handling franchise has ended (Milestone 2 task 10, FMS-10): the
+  // gate's own applicant code, also when the database refuses it.
+  'admissions.franchise_not_open': { status: 409 },
 };
 
 /** A fixed problem for a refusal of the application paths; anything else unchanged. */
