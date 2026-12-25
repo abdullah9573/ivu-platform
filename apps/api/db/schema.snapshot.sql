@@ -18945,6 +18945,98 @@ ALTER FUNCTION core.write_role_access_changed(p_role_id uuid) OWNER TO fn_core_i
 COMMENT ON FUNCTION core.write_role_access_changed(p_role_id uuid) IS 'Helper of core.outbox_role_catalog_change(): one core.role.access_changed event (task 13).';
 
 --
+-- Name: check_content_asset(); Type: FUNCTION; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE FUNCTION curriculum.check_content_asset() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_restriction text;
+BEGIN
+  -- A missing license or classification is left to the NOT NULL constraints.
+  IF NEW.license_id IS NULL OR NEW.classification IS NULL THEN
+    RETURN NEW;
+  END IF;
+  SELECT l.restriction INTO v_restriction FROM curriculum.licenses l WHERE l.id = NEW.license_id;
+  IF (NEW.classification = 'learning' AND v_restriction IS DISTINCT FROM 'open')
+     OR (NEW.classification = 'restricted' AND v_restriction IS DISTINCT FROM 'restricted') THEN
+    RAISE EXCEPTION 'refdata.asset_license_mismatch: a % asset cannot use a % license', NEW.classification, v_restriction
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Fails closed: the sync writes a unit's originals before its variants,
+  -- so the original is already there (rows of earlier statements and of
+  -- this one are visible here).
+  IF NEW.variant_of IS NOT NULL AND NOT EXISTS (
+       SELECT 1
+         FROM curriculum.content_assets o
+        WHERE o.id = NEW.variant_of
+          AND o.language <> NEW.language
+          AND o.variant_of IS NULL) THEN
+    RAISE EXCEPTION 'refdata.asset_variant_invalid: a variant is in another language than its original, which is no variant'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION curriculum.check_content_asset() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_content_asset(); Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION curriculum.check_content_asset() IS 'An asset fits its license and its original (LMS-COURSE-06, D17; task M2-14).';
+
+--
+-- Name: check_outcome_traced(); Type: FUNCTION; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE FUNCTION curriculum.check_outcome_traced() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.assessed AND NOT EXISTS (
+       SELECT 1
+         FROM curriculum.outcome_mappings m
+         JOIN curriculum.program_versions v ON v.id = m.program_version_id
+        WHERE m.course_version_id = NEW.course_version_id
+          AND m.course_outcome_code = NEW.code
+          AND v.status = 'approved'
+          AND EXISTS (
+                SELECT 1
+                  FROM curriculum.course_versions mine
+                 WHERE mine.id = NEW.course_version_id
+                   AND (EXISTS (
+                          SELECT 1
+                            FROM curriculum.program_version_courses pc
+                            JOIN curriculum.course_versions listed ON listed.id = pc.course_version_id
+                           WHERE pc.program_version_id = v.id
+                             AND listed.course_id = mine.course_id)
+                        OR EXISTS (
+                          SELECT 1
+                            FROM curriculum.program_requirements r
+                            JOIN curriculum.requirement_courses rc ON rc.requirement_id = r.id
+                           WHERE r.program_version_id = v.id
+                             AND rc.course_id = mine.course_id)))) THEN
+    RAISE EXCEPTION 'refdata.outcome_not_traced: assessed outcome % of course version % maps to no outcome of an approved program version that lists the course', NEW.code, NEW.course_version_id
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION curriculum.check_outcome_traced() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_outcome_traced(); Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION curriculum.check_outcome_traced() IS 'Deferred check: an assessed course outcome traces to an approved program outcome (LMS-COURSE-01).';
+
+--
 -- Name: refdata_new_parents; Type: TABLE; Schema: curriculum; Owner: app_migrator
 --
 
@@ -19097,6 +19189,32 @@ ALTER FUNCTION curriculum.refuse_late_child_row() OWNER TO fn_core_refdata;
 --
 
 COMMENT ON FUNCTION curriculum.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
+
+--
+-- Name: refuse_late_content_row(); Type: FUNCTION; Schema: curriculum; Owner: fn_core_refdata
+--
+
+CREATE FUNCTION curriculum.refuse_late_content_row() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF curriculum.refdata_parent_is_new('curriculum.course_versions', NEW.course_version_id)
+     IS NOT TRUE THEN
+    RAISE EXCEPTION 'refdata.child_of_existing_row: a curriculum.% row is added only with a new parent; add a new version', TG_TABLE_NAME
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION curriculum.refuse_late_content_row() OWNER TO fn_core_refdata;
+
+--
+-- Name: FUNCTION refuse_late_content_row(); Type: COMMENT; Schema: curriculum; Owner: fn_core_refdata
+--
+
+COMMENT ON FUNCTION curriculum.refuse_late_content_row() IS 'Course content arrives only with a new course version (task M2-14; task 1, B1).';
 
 --
 -- Name: journal_lines; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -50264,6 +50382,260 @@ COMMENT ON COLUMN curriculum.academic_rules_versions.approval_ref IS 'class=inte
 COMMENT ON COLUMN curriculum.academic_rules_versions.created_at IS 'class=internal';
 
 --
+-- Name: activities; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.activities (
+    id uuid NOT NULL,
+    course_version_id uuid NOT NULL,
+    unit_id uuid NOT NULL,
+    kind text NOT NULL,
+    title text NOT NULL,
+    "position" integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT activities_kind_known CHECK ((kind = ANY (ARRAY['reading'::text, 'video'::text, 'discussion'::text, 'practice'::text, 'assignment'::text, 'quiz'::text, 'live_session'::text]))),
+    CONSTRAINT activities_position_range CHECK ((("position" >= 1) AND ("position" <= 200))),
+    CONSTRAINT activities_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 300)) AND (title !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE curriculum.activities OWNER TO app_migrator;
+
+--
+-- Name: TABLE activities; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.activities IS 'Activities of a unit, in order (LMS-COURSE-01, task M2-14).';
+
+--
+-- Name: COLUMN activities.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.activities.id IS 'class=public';
+
+--
+-- Name: COLUMN activities.course_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.activities.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN activities.unit_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.activities.unit_id IS 'class=public';
+
+--
+-- Name: COLUMN activities.kind; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.activities.kind IS 'class=public';
+
+--
+-- Name: COLUMN activities.title; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.activities.title IS 'class=public';
+
+--
+-- Name: COLUMN activities."position"; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.activities."position" IS 'class=public';
+
+--
+-- Name: COLUMN activities.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.activities.created_at IS 'class=internal';
+
+--
+-- Name: content_assets; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.content_assets (
+    id uuid NOT NULL,
+    course_version_id uuid NOT NULL,
+    unit_id uuid NOT NULL,
+    kind text NOT NULL,
+    classification text NOT NULL,
+    license_id uuid NOT NULL,
+    language text NOT NULL,
+    title text NOT NULL,
+    file_id uuid,
+    mux_asset_id text,
+    has_captions boolean NOT NULL,
+    has_transcript boolean NOT NULL,
+    variant_of uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT content_assets_classification_known CHECK ((classification = ANY (ARRAY['learning'::text, 'assessment'::text, 'restricted'::text]))),
+    CONSTRAINT content_assets_kind_known CHECK ((kind = ANY (ARRAY['text'::text, 'video'::text, 'audio'::text, 'slides'::text, 'ebook'::text, 'simulation'::text]))),
+    CONSTRAINT content_assets_language_format CHECK ((language ~ '^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$'::text)),
+    CONSTRAINT content_assets_mux_format CHECK ((mux_asset_id ~ '^[A-Za-z0-9_-]{1,128}$'::text)),
+    CONSTRAINT content_assets_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 300)) AND (title !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT content_assets_variant_not_self CHECK ((variant_of IS DISTINCT FROM id))
+);
+
+ALTER TABLE curriculum.content_assets OWNER TO app_migrator;
+
+--
+-- Name: TABLE content_assets; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.content_assets IS 'Content assets of a unit with classification, language and license (LMS-COURSE-06, task M2-14).';
+
+--
+-- Name: COLUMN content_assets.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.id IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.course_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.unit_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.unit_id IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.kind; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.kind IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.classification; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.classification IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.license_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.license_id IS 'class=internal';
+
+--
+-- Name: COLUMN content_assets.language; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.language IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.title; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.title IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.file_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.file_id IS 'class=internal';
+
+--
+-- Name: COLUMN content_assets.mux_asset_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.mux_asset_id IS 'class=internal';
+
+--
+-- Name: COLUMN content_assets.has_captions; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.has_captions IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.has_transcript; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.has_transcript IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.variant_of; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.variant_of IS 'class=public';
+
+--
+-- Name: COLUMN content_assets.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.content_assets.created_at IS 'class=internal';
+
+--
+-- Name: course_outcomes; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.course_outcomes (
+    course_version_id uuid NOT NULL,
+    code text NOT NULL,
+    description text NOT NULL,
+    cognitive_level text NOT NULL,
+    assessed boolean NOT NULL,
+    "position" integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT course_outcomes_code_format CHECK ((code ~ '^[A-Z0-9][A-Z0-9_.-]{0,19}$'::text)),
+    CONSTRAINT course_outcomes_cognitive_level_known CHECK ((cognitive_level = ANY (ARRAY['remember'::text, 'understand'::text, 'apply'::text, 'analyze'::text, 'evaluate'::text, 'create'::text]))),
+    CONSTRAINT course_outcomes_description_shape CHECK ((((char_length(description) >= 1) AND (char_length(description) <= 1000)) AND (description !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT course_outcomes_position_range CHECK ((("position" >= 1) AND ("position" <= 50)))
+);
+
+ALTER TABLE curriculum.course_outcomes OWNER TO app_migrator;
+
+--
+-- Name: TABLE course_outcomes; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.course_outcomes IS 'Learning outcomes of a course version (LMS-COURSE-01, task M2-14).';
+
+--
+-- Name: COLUMN course_outcomes.course_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_outcomes.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN course_outcomes.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_outcomes.code IS 'class=public';
+
+--
+-- Name: COLUMN course_outcomes.description; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_outcomes.description IS 'class=public';
+
+--
+-- Name: COLUMN course_outcomes.cognitive_level; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_outcomes.cognitive_level IS 'class=public';
+
+--
+-- Name: COLUMN course_outcomes.assessed; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_outcomes.assessed IS 'class=public';
+
+--
+-- Name: COLUMN course_outcomes."position"; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_outcomes."position" IS 'class=public';
+
+--
+-- Name: COLUMN course_outcomes.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.course_outcomes.created_at IS 'class=internal';
+
+--
 -- Name: courses; Type: TABLE; Schema: curriculum; Owner: app_migrator
 --
 
@@ -50831,6 +51203,140 @@ COMMENT ON COLUMN curriculum.grade_schemes.name IS 'class=public';
 COMMENT ON COLUMN curriculum.grade_schemes.created_at IS 'class=internal';
 
 --
+-- Name: licenses; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.licenses (
+    id uuid NOT NULL,
+    code text NOT NULL,
+    holder text NOT NULL,
+    terms text NOT NULL,
+    restriction text NOT NULL,
+    expires_on date,
+    approved_by text NOT NULL,
+    approval_ref text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT licenses_approver_format CHECK ((approved_by ~ '^[a-z][a-z0-9_]{0,63}$'::text)),
+    CONSTRAINT licenses_code_format CHECK ((code ~ '^[a-z][a-z0-9_-]{1,63}$'::text)),
+    CONSTRAINT licenses_holder_shape CHECK ((((char_length(holder) >= 1) AND (char_length(holder) <= 200)) AND (holder !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT licenses_ref_format CHECK ((approval_ref ~ '^[a-z0-9][a-z0-9_.:/#-]{0,127}$'::text)),
+    CONSTRAINT licenses_restriction_known CHECK ((restriction = ANY (ARRAY['open'::text, 'restricted'::text]))),
+    CONSTRAINT licenses_terms_shape CHECK ((((char_length(terms) >= 1) AND (char_length(terms) <= 2000)) AND (terms !~ '[[:cntrl:]]'::text)))
+);
+
+ALTER TABLE curriculum.licenses OWNER TO app_migrator;
+
+--
+-- Name: TABLE licenses; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.licenses IS 'Licenses of content assets (LMS-COURSE-06, task M2-14).';
+
+--
+-- Name: COLUMN licenses.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.id IS 'class=internal';
+
+--
+-- Name: COLUMN licenses.code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.code IS 'class=internal';
+
+--
+-- Name: COLUMN licenses.holder; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.holder IS 'class=internal';
+
+--
+-- Name: COLUMN licenses.terms; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.terms IS 'class=internal';
+
+--
+-- Name: COLUMN licenses.restriction; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.restriction IS 'class=internal';
+
+--
+-- Name: COLUMN licenses.expires_on; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.expires_on IS 'class=internal';
+
+--
+-- Name: COLUMN licenses.approved_by; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.approved_by IS 'class=internal';
+
+--
+-- Name: COLUMN licenses.approval_ref; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.approval_ref IS 'class=internal';
+
+--
+-- Name: COLUMN licenses.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.licenses.created_at IS 'class=internal';
+
+--
+-- Name: outcome_mappings; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.outcome_mappings (
+    course_version_id uuid NOT NULL,
+    course_outcome_code text NOT NULL,
+    program_version_id uuid NOT NULL,
+    program_outcome_code text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE curriculum.outcome_mappings OWNER TO app_migrator;
+
+--
+-- Name: TABLE outcome_mappings; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.outcome_mappings IS 'A course outcome that serves a program outcome (LMS-COURSE-01, task M2-14).';
+
+--
+-- Name: COLUMN outcome_mappings.course_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.outcome_mappings.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN outcome_mappings.course_outcome_code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.outcome_mappings.course_outcome_code IS 'class=public';
+
+--
+-- Name: COLUMN outcome_mappings.program_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.outcome_mappings.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN outcome_mappings.program_outcome_code; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.outcome_mappings.program_outcome_code IS 'class=public';
+
+--
+-- Name: COLUMN outcome_mappings.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.outcome_mappings.created_at IS 'class=internal';
+
+--
 -- Name: prerequisite_courses; Type: TABLE; Schema: curriculum; Owner: app_migrator
 --
 
@@ -51370,6 +51876,66 @@ COMMENT ON COLUMN curriculum.subjects.name IS 'class=public';
 --
 
 COMMENT ON COLUMN curriculum.subjects.created_at IS 'class=internal';
+
+--
+-- Name: units; Type: TABLE; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TABLE curriculum.units (
+    id uuid NOT NULL,
+    course_version_id uuid NOT NULL,
+    week_no integer NOT NULL,
+    "position" integer NOT NULL,
+    title text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT units_position_range CHECK ((("position" >= 1) AND ("position" <= 200))),
+    CONSTRAINT units_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 300)) AND (title !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT units_week_range CHECK (((week_no >= 1) AND (week_no <= 104)))
+);
+
+ALTER TABLE curriculum.units OWNER TO app_migrator;
+
+--
+-- Name: TABLE units; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON TABLE curriculum.units IS 'Units of a course version by week (LMS-COURSE-01, task M2-14).';
+
+--
+-- Name: COLUMN units.id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.units.id IS 'class=public';
+
+--
+-- Name: COLUMN units.course_version_id; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.units.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN units.week_no; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.units.week_no IS 'class=public';
+
+--
+-- Name: COLUMN units."position"; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.units."position" IS 'class=public';
+
+--
+-- Name: COLUMN units.title; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.units.title IS 'class=public';
+
+--
+-- Name: COLUMN units.created_at; Type: COMMENT; Schema: curriculum; Owner: app_migrator
+--
+
+COMMENT ON COLUMN curriculum.units.created_at IS 'class=internal';
 
 --
 -- Name: account_balance_snapshots; Type: TABLE; Schema: finance; Owner: app_migrator
@@ -61126,6 +61692,48 @@ ALTER TABLE ONLY curriculum.academic_rules_versions
     ADD CONSTRAINT academic_rules_versions_pkey PRIMARY KEY (id);
 
 --
+-- Name: activities activities_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.activities
+    ADD CONSTRAINT activities_pkey PRIMARY KEY (id);
+
+--
+-- Name: activities activities_position_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.activities
+    ADD CONSTRAINT activities_position_unique UNIQUE (unit_id, "position");
+
+--
+-- Name: content_assets content_assets_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.content_assets
+    ADD CONSTRAINT content_assets_pkey PRIMARY KEY (id);
+
+--
+-- Name: content_assets content_assets_variant_target; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.content_assets
+    ADD CONSTRAINT content_assets_variant_target UNIQUE (course_version_id, unit_id, id, classification);
+
+--
+-- Name: course_outcomes course_outcomes_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.course_outcomes
+    ADD CONSTRAINT course_outcomes_pkey PRIMARY KEY (course_version_id, code);
+
+--
+-- Name: course_outcomes course_outcomes_position_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.course_outcomes
+    ADD CONSTRAINT course_outcomes_position_unique UNIQUE (course_version_id, "position");
+
+--
 -- Name: course_versions course_versions_no_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
 --
 
@@ -61238,6 +61846,27 @@ ALTER TABLE ONLY curriculum.grade_schemes
     ADD CONSTRAINT grade_schemes_pkey PRIMARY KEY (id);
 
 --
+-- Name: licenses licenses_code_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.licenses
+    ADD CONSTRAINT licenses_code_unique UNIQUE (code);
+
+--
+-- Name: licenses licenses_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.licenses
+    ADD CONSTRAINT licenses_pkey PRIMARY KEY (id);
+
+--
+-- Name: outcome_mappings outcome_mappings_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.outcome_mappings
+    ADD CONSTRAINT outcome_mappings_pkey PRIMARY KEY (course_version_id, course_outcome_code, program_version_id, program_outcome_code);
+
+--
 -- Name: prerequisite_courses prerequisite_courses_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
 --
 
@@ -61341,6 +61970,27 @@ ALTER TABLE ONLY curriculum.requirement_courses
 
 ALTER TABLE ONLY curriculum.subjects
     ADD CONSTRAINT subjects_pkey PRIMARY KEY (code);
+
+--
+-- Name: units units_course_version_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.units
+    ADD CONSTRAINT units_course_version_unique UNIQUE (course_version_id, id);
+
+--
+-- Name: units units_pkey; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.units
+    ADD CONSTRAINT units_pkey PRIMARY KEY (id);
+
+--
+-- Name: units units_position_unique; Type: CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.units
+    ADD CONSTRAINT units_position_unique UNIQUE (course_version_id, "position");
 
 --
 -- Name: account_balance_snapshots account_balance_snapshots_pkey; Type: CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -63714,6 +64364,30 @@ CREATE UNIQUE INDEX tenant_status_changes_one_pending ON core.tenant_status_chan
 CREATE UNIQUE INDEX tenants_one_hq ON core.tenants USING btree (type) WHERE (type = 'hq'::text);
 
 --
+-- Name: activities_course_version_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX activities_course_version_idx ON curriculum.activities USING btree (course_version_id, unit_id);
+
+--
+-- Name: content_assets_license_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX content_assets_license_idx ON curriculum.content_assets USING btree (license_id);
+
+--
+-- Name: content_assets_unit_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX content_assets_unit_idx ON curriculum.content_assets USING btree (course_version_id, unit_id);
+
+--
+-- Name: content_assets_variant_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX content_assets_variant_idx ON curriculum.content_assets USING btree (course_version_id, unit_id, variant_of, classification);
+
+--
 -- Name: course_versions_credit_type_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
 --
 
@@ -63736,6 +64410,12 @@ CREATE INDEX equivalence_mappings_framework_idx ON curriculum.equivalence_mappin
 --
 
 CREATE INDEX equivalence_mappings_target_idx ON curriculum.equivalence_mappings USING btree (target_course_id);
+
+--
+-- Name: outcome_mappings_program_outcome_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE INDEX outcome_mappings_program_outcome_idx ON curriculum.outcome_mappings USING btree (program_version_id, program_outcome_code);
 
 --
 -- Name: prerequisite_courses_course_idx; Type: INDEX; Schema: curriculum; Owner: app_migrator
@@ -65658,10 +66338,46 @@ CREATE TRIGGER tenant_birth_status BEFORE INSERT ON core.tenants FOR EACH ROW WH
 CREATE TRIGGER tenant_status_guard BEFORE UPDATE OF status ON core.tenants FOR EACH ROW WHEN ((old.status IS DISTINCT FROM new.status)) EXECUTE FUNCTION core.tenant_status_guard();
 
 --
+-- Name: content_assets content_asset_fits; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER content_asset_fits BEFORE INSERT ON curriculum.content_assets FOR EACH ROW EXECUTE FUNCTION curriculum.check_content_asset();
+
+--
+-- Name: course_outcomes outcome_traced; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE CONSTRAINT TRIGGER outcome_traced AFTER INSERT ON curriculum.course_outcomes DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION curriculum.check_outcome_traced();
+
+--
+-- Name: activities refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.activities FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_content_row();
+
+--
+-- Name: content_assets refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.content_assets FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_content_row();
+
+--
+-- Name: course_outcomes refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.course_outcomes FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_content_row();
+
+--
 -- Name: grade_scheme_bands refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
 CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.grade_scheme_bands FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
+
+--
+-- Name: outcome_mappings refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.outcome_mappings FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_content_row();
 
 --
 -- Name: prerequisite_courses refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -65706,10 +66422,34 @@ CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.program_ver
 CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.requirement_courses FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_child_row();
 
 --
+-- Name: units refdata_child_with_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_child_with_parent BEFORE INSERT ON curriculum.units FOR EACH ROW EXECUTE FUNCTION curriculum.refuse_late_content_row();
+
+--
 -- Name: academic_rules_versions refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.academic_rules_versions FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('status:retire');
+
+--
+-- Name: activities refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.activities FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: content_assets refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.content_assets FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: course_outcomes refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.course_outcomes FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: course_versions refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -65764,6 +66504,18 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.grade_sch
 --
 
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.grade_schemes FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
+
+--
+-- Name: licenses refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.licenses FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('expires_on');
+
+--
+-- Name: outcome_mappings refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.outcome_mappings FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: prerequisite_courses refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -65826,10 +66578,34 @@ CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.requireme
 CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.subjects FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change('name');
 
 --
+-- Name: units refdata_immutable; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_immutable BEFORE DELETE OR UPDATE ON curriculum.units FOR EACH ROW EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
 -- Name: academic_rules_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.academic_rules_versions FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: activities refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.activities FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: content_assets refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.content_assets FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: course_outcomes refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.course_outcomes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: course_versions refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -65884,6 +66660,18 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.grade_scheme_ve
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.grade_schemes FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: licenses refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.licenses FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: outcome_mappings refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.outcome_mappings FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: prerequisite_courses refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -65944,6 +66732,12 @@ CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.requirement_cou
 --
 
 CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.subjects FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
+
+--
+-- Name: units refdata_no_truncate; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
+--
+
+CREATE TRIGGER refdata_no_truncate BEFORE TRUNCATE ON curriculum.units FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_refdata_change();
 
 --
 -- Name: course_versions refdata_register_parent; Type: TRIGGER; Schema: curriculum; Owner: app_migrator
@@ -68728,6 +69522,41 @@ ALTER TABLE ONLY core.tenant_status_changes
     ADD CONSTRAINT tenant_status_changes_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES core.tenants(id);
 
 --
+-- Name: activities activities_unit_fk; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.activities
+    ADD CONSTRAINT activities_unit_fk FOREIGN KEY (course_version_id, unit_id) REFERENCES curriculum.units(course_version_id, id);
+
+--
+-- Name: content_assets content_assets_license_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.content_assets
+    ADD CONSTRAINT content_assets_license_id_fkey FOREIGN KEY (license_id) REFERENCES curriculum.licenses(id);
+
+--
+-- Name: content_assets content_assets_unit_fk; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.content_assets
+    ADD CONSTRAINT content_assets_unit_fk FOREIGN KEY (course_version_id, unit_id) REFERENCES curriculum.units(course_version_id, id);
+
+--
+-- Name: content_assets content_assets_variant_fk; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.content_assets
+    ADD CONSTRAINT content_assets_variant_fk FOREIGN KEY (course_version_id, unit_id, variant_of, classification) REFERENCES curriculum.content_assets(course_version_id, unit_id, id, classification);
+
+--
+-- Name: course_outcomes course_outcomes_course_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.course_outcomes
+    ADD CONSTRAINT course_outcomes_course_version_id_fkey FOREIGN KEY (course_version_id) REFERENCES curriculum.course_versions(id);
+
+--
 -- Name: course_versions course_versions_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
 --
 
@@ -68789,6 +69618,20 @@ ALTER TABLE ONLY curriculum.grade_scheme_bands
 
 ALTER TABLE ONLY curriculum.grade_scheme_versions
     ADD CONSTRAINT grade_scheme_versions_grade_scheme_id_fkey FOREIGN KEY (grade_scheme_id) REFERENCES curriculum.grade_schemes(id);
+
+--
+-- Name: outcome_mappings outcome_mappings_course_outcome_fk; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.outcome_mappings
+    ADD CONSTRAINT outcome_mappings_course_outcome_fk FOREIGN KEY (course_version_id, course_outcome_code) REFERENCES curriculum.course_outcomes(course_version_id, code);
+
+--
+-- Name: outcome_mappings outcome_mappings_program_outcome_fk; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.outcome_mappings
+    ADD CONSTRAINT outcome_mappings_program_outcome_fk FOREIGN KEY (program_version_id, program_outcome_code) REFERENCES curriculum.program_outcomes(program_version_id, code);
 
 --
 -- Name: prerequisite_courses prerequisite_courses_course_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
@@ -68901,6 +69744,13 @@ ALTER TABLE ONLY curriculum.requirement_courses
 
 ALTER TABLE ONLY curriculum.requirement_courses
     ADD CONSTRAINT requirement_courses_requirement_id_fkey FOREIGN KEY (requirement_id) REFERENCES curriculum.program_requirements(id);
+
+--
+-- Name: units units_course_version_id_fkey; Type: FK CONSTRAINT; Schema: curriculum; Owner: app_migrator
+--
+
+ALTER TABLE ONLY curriculum.units
+    ADD CONSTRAINT units_course_version_id_fkey FOREIGN KEY (course_version_id) REFERENCES curriculum.course_versions(id);
 
 --
 -- Name: account_balance_snapshots account_balance_snapshots_tenant_id_account_id_currency_fkey; Type: FK CONSTRAINT; Schema: finance; Owner: app_migrator
@@ -71072,7 +71922,7 @@ CREATE POLICY detail_schemas_insert_owner ON audit.detail_schemas FOR INSERT TO 
 -- Name: detail_schemas detail_schemas_select; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_worker, app_audit_sealer, app_api, app_api_hq, app_audit_reader USING (true);
+CREATE POLICY detail_schemas_select ON audit.detail_schemas FOR SELECT TO app_audit_sealer, app_api, app_api_hq, app_worker, app_audit_reader USING (true);
 
 --
 -- Name: detail_schemas detail_schemas_select_owner; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -71210,7 +72060,7 @@ CREATE POLICY events_insert_safeguarding ON audit.events FOR INSERT TO fn_servic
 -- Name: events events_insert_scoped; Type: POLICY; Schema: audit; Owner: app_migrator
 --
 
-CREATE POLICY events_insert_scoped ON audit.events FOR INSERT TO app_worker, app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY events_insert_scoped ON audit.events FOR INSERT TO app_api, app_worker WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: events events_insert_self; Type: POLICY; Schema: audit; Owner: app_migrator
@@ -71962,7 +72812,7 @@ CREATE POLICY outbox_insert_worker ON core.outbox FOR INSERT TO app_worker WITH 
 -- Name: outbox outbox_no_tree_events; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY outbox_no_tree_events ON core.outbox AS RESTRICTIVE FOR INSERT TO app_worker, app_api, app_api_hq WITH CHECK ((event_type !~ '^core\.tenant\.'::text));
+CREATE POLICY outbox_no_tree_events ON core.outbox AS RESTRICTIVE FOR INSERT TO app_api, app_api_hq, app_worker WITH CHECK ((event_type !~ '^core\.tenant\.'::text));
 
 --
 -- Name: outbox outbox_select_relay; Type: POLICY; Schema: core; Owner: app_migrator
@@ -72184,7 +73034,7 @@ CREATE POLICY status_history_hq_select ON core.status_history FOR SELECT TO app_
 -- Name: status_history status_history_select; Type: POLICY; Schema: core; Owner: app_migrator
 --
 
-CREATE POLICY status_history_select ON core.status_history FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY status_history_select ON core.status_history FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: invitations t_select; Type: POLICY; Schema: core; Owner: app_migrator
@@ -72331,7 +73181,7 @@ CREATE POLICY account_balance_snapshots_owner_insert ON finance.account_balance_
 -- Name: account_balance_snapshots account_balance_snapshots_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY account_balance_snapshots_select ON finance.account_balance_snapshots FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY account_balance_snapshots_select ON finance.account_balance_snapshots FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: account_balances; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -72361,7 +73211,7 @@ CREATE POLICY account_balances_owner_update ON finance.account_balances FOR UPDA
 -- Name: account_balances account_balances_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY account_balances_select ON finance.account_balances FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY account_balances_select ON finance.account_balances FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: accounting_periods; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -72391,7 +73241,7 @@ CREATE POLICY accounting_periods_owner_update ON finance.accounting_periods FOR 
 -- Name: accounting_periods accounting_periods_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY accounting_periods_select ON finance.accounting_periods FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY accounting_periods_select ON finance.accounting_periods FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: book_keys; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -72535,19 +73385,19 @@ ALTER TABLE finance.document_series ENABLE ROW LEVEL SECURITY;
 -- Name: document_series document_series_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_insert ON finance.document_series FOR INSERT TO app_worker, app_api WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_insert ON finance.document_series FOR INSERT TO app_api, app_worker WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: document_series document_series_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_select ON finance.document_series FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_select ON finance.document_series FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: document_series document_series_update; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY document_series_update ON finance.document_series FOR UPDATE TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY document_series_update ON finance.document_series FOR UPDATE TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: fee_items; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -72913,7 +73763,7 @@ CREATE POLICY journal_entries_owner_select ON finance.journal_entries FOR SELECT
 -- Name: journal_entries journal_entries_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY journal_entries_select ON finance.journal_entries FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY journal_entries_select ON finance.journal_entries FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: journal_lines; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -72937,7 +73787,7 @@ CREATE POLICY journal_lines_owner_select ON finance.journal_lines FOR SELECT TO 
 -- Name: journal_lines journal_lines_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY journal_lines_select ON finance.journal_lines FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY journal_lines_select ON finance.journal_lines FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: ledger_accounts; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -72961,7 +73811,7 @@ CREATE POLICY ledger_accounts_owner_select ON finance.ledger_accounts FOR SELECT
 -- Name: ledger_accounts ledger_accounts_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY ledger_accounts_select ON finance.ledger_accounts FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: refund_notices notices_insert; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -73429,7 +74279,7 @@ CREATE POLICY status_history_owner_insert ON finance.status_history FOR INSERT T
 -- Name: status_history status_history_select; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
-CREATE POLICY status_history_select ON finance.status_history FOR SELECT TO app_worker, app_api USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY status_history_select ON finance.status_history FOR SELECT TO app_api, app_worker USING ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
 
 --
 -- Name: student_awards; Type: ROW SECURITY; Schema: finance; Owner: app_migrator
@@ -80227,6 +81077,18 @@ GRANT ALL ON FUNCTION core.write_identity_audit(p_tenant_id uuid, p_category tex
 REVOKE ALL ON FUNCTION core.write_role_access_changed(p_role_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION check_content_asset(); Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION curriculum.check_content_asset() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_outcome_traced(); Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION curriculum.check_outcome_traced() FROM PUBLIC;
+
+--
 -- Name: TABLE refdata_new_parents; Type: ACL; Schema: curriculum; Owner: app_migrator
 --
 
@@ -80255,6 +81117,12 @@ REVOKE ALL ON FUNCTION curriculum.refuse_late_catalog_child_row() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION curriculum.refuse_late_child_row() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_late_content_row(); Type: ACL; Schema: curriculum; Owner: fn_core_refdata
+--
+
+REVOKE ALL ON FUNCTION curriculum.refuse_late_content_row() FROM PUBLIC;
 
 --
 -- Name: TABLE journal_lines; Type: ACL; Schema: finance; Owner: app_migrator
@@ -89005,6 +89873,33 @@ GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.academic_rules_versions TO app_re
 GRANT SELECT ON TABLE curriculum.academic_rules_versions TO fn_sis_courses;
 
 --
+-- Name: TABLE activities; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.activities TO app_api;
+GRANT SELECT ON TABLE curriculum.activities TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.activities TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.activities TO app_refdata_sync;
+
+--
+-- Name: TABLE content_assets; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.content_assets TO app_api;
+GRANT SELECT ON TABLE curriculum.content_assets TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.content_assets TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.content_assets TO app_refdata_sync;
+
+--
+-- Name: TABLE course_outcomes; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.course_outcomes TO app_api;
+GRANT SELECT ON TABLE curriculum.course_outcomes TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.course_outcomes TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.course_outcomes TO app_refdata_sync;
+
+--
 -- Name: TABLE courses; Type: ACL; Schema: curriculum; Owner: app_migrator
 --
 
@@ -89084,6 +89979,24 @@ GRANT SELECT ON TABLE curriculum.grade_schemes TO app_api;
 GRANT SELECT ON TABLE curriculum.grade_schemes TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.grade_schemes TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.grade_schemes TO app_refdata_sync;
+
+--
+-- Name: TABLE licenses; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.licenses TO app_api;
+GRANT SELECT ON TABLE curriculum.licenses TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.licenses TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.licenses TO app_refdata_sync;
+
+--
+-- Name: TABLE outcome_mappings; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.outcome_mappings TO app_api;
+GRANT SELECT ON TABLE curriculum.outcome_mappings TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.outcome_mappings TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.outcome_mappings TO app_refdata_sync;
 
 --
 -- Name: TABLE prerequisite_courses; Type: ACL; Schema: curriculum; Owner: app_migrator
@@ -89212,6 +90125,15 @@ GRANT SELECT ON TABLE curriculum.subjects TO app_api;
 GRANT SELECT ON TABLE curriculum.subjects TO app_api_hq;
 GRANT SELECT ON TABLE curriculum.subjects TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.subjects TO app_refdata_sync;
+
+--
+-- Name: TABLE units; Type: ACL; Schema: curriculum; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE curriculum.units TO app_api;
+GRANT SELECT ON TABLE curriculum.units TO app_api_hq;
+GRANT SELECT ON TABLE curriculum.units TO app_worker;
+GRANT SELECT,INSERT,UPDATE ON TABLE curriculum.units TO app_refdata_sync;
 
 --
 -- Name: TABLE account_balance_snapshots; Type: ACL; Schema: finance; Owner: app_migrator
