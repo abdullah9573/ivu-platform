@@ -2,9 +2,11 @@ import 'reflect-metadata';
 import { createServer, type Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import { Writable } from 'node:stream';
 import { Test } from '@nestjs/testing';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { sql } from 'drizzle-orm';
+import { Logger as PinoNestLogger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
 import { DatabaseIdentityStore } from './platform/auth/database-identity-store.js';
 import { IdentityJobStore } from './platform/auth/identity-jobs/identity-job-store.js';
@@ -104,6 +106,7 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
   let auditorA: Member;
   let auditorB: Member;
   let financeOfficer: Member;
+  const logChunks: string[] = [];
 
   /** A staff access token at the real time; `stale` signs in an hour ago (no fresh step-up). */
   function staffToken(
@@ -276,13 +279,21 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
       VALKEY_API_PASSWORD: valkey.password,
       CORS_ALLOWED_ORIGINS: WEB,
     });
+    // Every log line is kept, so a test can show what never reaches them.
+    const logDestination = new Writable({
+      write(chunk: Buffer, _encoding, callback) {
+        logChunks.push(chunk.toString());
+        callback();
+      },
+    });
     const moduleRef = await Test.createTestingModule({
-      imports: [AppModule.forRoot(config, { keyStore })],
+      imports: [AppModule.forRoot(config, { keyStore, logDestination })],
     }).compile();
     retryAppConnectionOpening(moduleRef);
     app = moduleRef.createNestApplication<NestFastifyApplication>(createFastifyAdapter(), {
-      logger: false,
+      bufferLogs: true,
     });
+    app.useLogger(app.get(PinoNestLogger));
     configureApiApp(app, { corsAllowedOrigins: config.CORS_ALLOWED_ORIGINS ?? [] });
     await app.init();
     await app.getHttpAdapter().getInstance().ready();
@@ -803,6 +814,43 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
         .json<{ items: { id: string; status: string }[] }>()
         .items.every((item) => item.status === 'ended'),
     ).toBe(true);
+  });
+
+  it('shows staff names only to the tenant’s own staff administrators, never in logs (M2-4)', async () => {
+    const person = await member(franchiseA, 'named');
+    const listOf = async (token: string) =>
+      (await call('GET', `/v1/tenants/${franchiseA}/memberships?limit=100`, token)).json<{
+        items: { personId: string; displayName: string | null }[];
+      }>().items;
+
+    const own = await listOf(await staffToken(adminA));
+    expect(own.find((item) => item.personId === person.personId)?.displayName).toBe('Alex Example');
+    const one = await call(
+      'GET',
+      `/v1/tenants/${franchiseA}/memberships/${person.membershipId}`,
+      await staffToken(adminA),
+    );
+    expect(one.json()).toMatchObject({ displayName: 'Alex Example' });
+    // Another tenant's administrator: 404.
+    const foreign = await call(
+      'GET',
+      `/v1/tenants/${franchiseA}/memberships/${person.membershipId}`,
+      await staffToken(adminB),
+    );
+    expect(foreign.statusCode).toBe(404);
+    // HQ's staff administrator manages the franchise's staff through the
+    // inherited code but is not its staff: no names.
+    const hq = await listOf(await staffToken(otherStaffAdmin, { securityKey: true }));
+    expect(hq.length).toBeGreaterThan(0);
+    expect(hq.every((item) => item.displayName === null)).toBe(true);
+    // A member without the code: no list at all.
+    const plain = await call(
+      'GET',
+      `/v1/tenants/${franchiseA}/memberships`,
+      await staffToken(person),
+    );
+    expect(plain.statusCode).toBe(403);
+    expect(logChunks.join('')).not.toContain('Alex Example');
   });
 
   it('refuses a body field that would set the person, the tenant or a status (API-1)', async () => {

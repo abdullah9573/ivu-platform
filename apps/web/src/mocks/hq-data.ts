@@ -30,6 +30,7 @@ export const memberships: hq.Membership[] = [
     validFrom: '2026-12-01T00:00:00.000Z',
     validTo: null,
     endedReason: null,
+    displayName: null,
   },
   {
     id: id(102),
@@ -42,6 +43,7 @@ export const memberships: hq.Membership[] = [
     validFrom: '2026-12-01T00:00:00.000Z',
     validTo: null,
     endedReason: null,
+    displayName: null,
   },
   {
     id: id(103),
@@ -54,6 +56,7 @@ export const memberships: hq.Membership[] = [
     validFrom: '2026-12-10T00:00:00.000Z',
     validTo: null,
     endedReason: null,
+    displayName: null,
   },
   {
     id: id(104),
@@ -66,6 +69,7 @@ export const memberships: hq.Membership[] = [
     validFrom: '2026-12-12T00:00:00.000Z',
     validTo: '2027-06-30T00:00:00.000Z',
     endedReason: null,
+    displayName: null,
   },
 ];
 

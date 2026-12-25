@@ -25,6 +25,7 @@ import {
   type StaffCaller,
   type StaffWriteRequest,
 } from '../../staff-admin/application/staff-access.js';
+import { withDisplayNames } from './membership-names.js';
 import { endMembership, inviteMember, revokeInvitation } from './memberships.js';
 
 // Invitations and memberships behind the staff routes (Milestone 1 task 3;
@@ -74,6 +75,8 @@ function toMembership(row: MembershipRow): Membership {
     validFrom: iso(row.valid_from_ms),
     validTo: isoOrNull(row.valid_to_ms),
     endedReason: row.ended_reason,
+    // Names only on the reads, for a caller allowed them (membership-names.ts).
+    displayName: null,
   };
 }
 
@@ -221,28 +224,35 @@ export async function endTenantMembership(
   return { outcome, membership };
 }
 
-/** One membership of the tenant, or 404. */
-export function readMembership(
+/** One membership of the tenant with its display name when the caller may read it, or 404. */
+export async function readMembership(
   db: Database,
+  keyStore: PersonalDataKeyStore,
   caller: StaffCaller,
   tenantId: string,
   membershipId: string,
 ): Promise<Membership> {
-  return reread(db, caller, (tx) => readMembershipRow(tx, tenantId, membershipId));
+  const membership = await reread(db, caller, (tx) =>
+    readMembershipRow(tx, tenantId, membershipId),
+  );
+  const [named] = await withDisplayNames(db, keyStore, caller, tenantId, [membership]);
+  return named!;
 }
 
 /**
  * The memberships of one tenant in id order (keyset pages, D19): at most
  * `limit` rows after `afterId`, plus one to tell whether a next page
- * exists. Only this tenant's rows, never its subtree's.
+ * exists. Only this tenant's rows, never its subtree's; display names when
+ * the caller may read them (Milestone 2 task 4).
  */
-export function listMemberships(
+export async function listMemberships(
   db: Database,
+  keyStore: PersonalDataKeyStore,
   caller: StaffCaller,
   tenantId: string,
   query: ListMembershipsQuery & { readonly afterId?: string },
 ): Promise<Membership[]> {
-  return refusalsMapped(() =>
+  const rows = await refusalsMapped(() =>
     withTransactionContext(db, staffContext(caller), async (tx) => {
       const result = await tx.execute<MembershipRow>(
         sql`SELECT ${MEMBERSHIP_COLUMNS} FROM core.memberships m
@@ -255,6 +265,7 @@ export function listMemberships(
       return result.rows.map(toMembership);
     }),
   );
+  return withDisplayNames(db, keyStore, caller, tenantId, rows);
 }
 
 /**
