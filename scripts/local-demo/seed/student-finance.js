@@ -40,7 +40,8 @@ export async function courseEnrolment(ctx, offeringId) {
       courseOfferingId: offeringId,
     });
   }
-  ctx.log(`student ${record.studentNumber} is registered in EX101`);
+  // The ID opens the record from the registrar's Student records page (no search route yet).
+  ctx.log(`student ${record.studentNumber} (ID ${record.studentId}) is registered in EX101`);
 }
 
 /**
