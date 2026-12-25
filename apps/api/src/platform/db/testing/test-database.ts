@@ -116,6 +116,7 @@ export const SCRATCH_DATABASES = [
   'scratch_ai_registry',
   'scratch_roster_events',
   'scratch_invitation_email',
+  'scratch_cms_pilot_deposit',
 ] as const;
 export type ScratchDatabase = (typeof SCRATCH_DATABASES)[number];
 

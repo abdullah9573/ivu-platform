@@ -90,7 +90,7 @@ The accounts and their permission codes are in `src/mocks/fixtures.ts` (`account
 
 ### Run against the local API
 
-Possible, but limited today:
+The one-command stack with seeded fake data and demo logins is in `docs/runbooks/local-demo.md` (`pnpm demo:up`, `pnpm seed:demo`); the manual steps below are what it automates.
 
 1. Start the backend stack: copy `.env.example` to `.env` at the root (placeholders only; never commit `.env`), then `pnpm dev:openfga-bootstrap` once and `pnpm dev:up`. Migrations and the API: `docker/README.md`.
 2. Create `apps/web/.env.local` (git-ignored, never commit it) with:
@@ -100,7 +100,7 @@ Possible, but limited today:
    - `NEXT_PUBLIC_FILES_UPLOAD_URL` only if you test applicant uploads
 3. Restart `pnpm --filter @ivu/web dev`. "Sign in" now goes to Keycloak (clients `ivu-staff` and `ivu-applicant`, code flow with PKCE).
 
-Limits: the local realm has no users. Create a fake user in the Keycloak admin console (`docker/README.md`, Keycloak section). Staff accounts need a second factor that is enrolled only through an admin-sent link. There is no seeded IVU data, so most portal pages are empty. The public catalogue works without sign-in. Ask the lead agent before you spend time on a live setup.
+Limits of the manual steps (the demo runbook removes them): the local realm has no users. Create a fake user in the Keycloak admin console (`docker/README.md`, Keycloak section). Staff accounts need a second factor that is enrolled only through an admin-sent link. There is no seeded IVU data, so most portal pages are empty. The public catalogue works without sign-in. Ask the lead agent before you spend time on a live setup.
 
 Keep these rules in live mode: tokens stay in memory only, so a reload asks you to sign in again. Never work around CORS with a Next.js rewrite or proxy (`CONTRIBUTING.md` section 4).
 

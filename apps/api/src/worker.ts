@@ -3,7 +3,7 @@
 // drift check) and the domain-event consumer with its tenant jobs (the
 // OpenFGA tuple sync, the identity jobs and, from Milestone 1 tasks 6 and 7,
 // the file checks and the email notifications).
-// Start with: node --import ./dist/platform/tracing/register.js dist/worker.js
+// Start with: node --import ./dist/platform/tracing/register-worker.js dist/worker.js
 import 'reflect-metadata';
 import { Logger as NestLogger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';

@@ -24,6 +24,10 @@ import {
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
 import { requireIssueDate } from '../domain/issue-date.js';
+import {
+  requireBillableDeposit,
+  type DepositFactsReader,
+} from '../../shared/application/billed-deposit.js';
 import { requireBillableStudent } from '../../shared/application/billed-student.js';
 import { ensureBillingAccounts } from './billing-accounts.js';
 import { resolveInvoiceAward, type InvoiceAward } from './invoice-award.js';
@@ -112,17 +116,32 @@ export async function draftInvoice(
   keyStore: PersonalDataKeyStore,
   request: FinanceWriteRequest,
   body: DraftInvoiceRequest,
+  readFacts: DepositFactsReader | null = null,
 ): Promise<InvoiceOutcome> {
   // The book bills only its own students (task 28b), asked of sis before
-  // anything is written.
+  // anything is written; an applicant only by a deposit invoice (Milestone
+  // 2 task 5), asked of admissions.
   await refusalsMapped(() =>
-    requireBillableStudent(
-      db,
-      request,
-      body.studentPersonId,
-      body.feeTenantId,
-      'finance.invoice.draft',
-    ),
+    body.depositConditionId === undefined
+      ? requireBillableStudent(
+          db,
+          request,
+          body.studentPersonId,
+          body.feeTenantId,
+          'finance.invoice.draft',
+        )
+      : requireBillableDeposit(
+          db,
+          request,
+          {
+            personId: body.studentPersonId,
+            conditionId: body.depositConditionId,
+            feeScheduleVersionId: body.feeScheduleVersionId,
+            feeItemIds: body.lines.map((line) => line.feeItemId),
+          },
+          'finance.invoice.draft',
+          readFacts,
+        ),
   );
   // The book key and the ciphertext come before the business transaction:
   // the key store is not part of it.
@@ -154,6 +173,39 @@ export async function draftInvoice(
 interface PreparedDraft extends Pick<DraftRow, 'status' | 'bill_to_person_id' | 'currency'> {
   fee_tenant_id: string;
   program_id: string | null;
+  deposit_condition_id: string | null;
+  fee_schedule_version_id: string;
+  fee_item_ids: string[];
+}
+
+/** The billed-person check of a draft at issue: a student, or a deposit's applicant. */
+function requireBillableAtIssue(
+  db: Database,
+  request: FinanceWriteRequest,
+  draft: PreparedDraft,
+  readFacts: DepositFactsReader | null,
+): Promise<void> {
+  if (draft.deposit_condition_id === null) {
+    return requireBillableStudent(
+      db,
+      request,
+      draft.bill_to_person_id,
+      draft.fee_tenant_id,
+      'finance.invoice.issue',
+    );
+  }
+  return requireBillableDeposit(
+    db,
+    request,
+    {
+      personId: draft.bill_to_person_id,
+      conditionId: draft.deposit_condition_id,
+      feeScheduleVersionId: draft.fee_schedule_version_id,
+      feeItemIds: draft.fee_item_ids,
+    },
+    'finance.invoice.issue',
+    readFacts,
+  );
 }
 
 /**
@@ -167,11 +219,16 @@ async function prepareIssue(
   db: Database,
   request: FinanceWriteRequest,
   invoiceId: string,
+  readFacts: DepositFactsReader | null,
 ): Promise<InvoiceAward | null> {
   const draft = await financeRead(db, request.caller, async (tx) => {
     const result = await tx.execute<PreparedDraft>(
       sql`SELECT i.status, i.bill_to_person_id::text, i.currency, i.fee_tenant_id::text,
-                 s.program_id::text
+                 s.program_id::text, i.deposit_condition_id::text,
+                 i.fee_schedule_version_id::text,
+                 ARRAY(SELECT l.fee_item_id::text FROM finance.invoice_lines l
+                        WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id
+                        ORDER BY l.line_no) AS fee_item_ids
             FROM finance.invoices i
             JOIN finance.fee_schedule_versions v
               ON v.tenant_id = i.fee_tenant_id AND v.id = i.fee_schedule_version_id
@@ -184,16 +241,9 @@ async function prepareIssue(
   if (draft === undefined) throw notFound();
   if (draft.status !== 'draft') return null;
   // Still the book's student at issue (a link may have closed since the
-  // draft, task 28b), through the fee owner on the HQ book (task 7).
-  await refusalsMapped(() =>
-    requireBillableStudent(
-      db,
-      request,
-      draft.bill_to_person_id,
-      draft.fee_tenant_id,
-      'finance.invoice.issue',
-    ),
-  );
+  // draft, task 28b), through the fee owner on the HQ book (task 7); or
+  // still a billable deposit (Milestone 2 task 5).
+  await refusalsMapped(() => requireBillableAtIssue(db, request, draft, readFacts));
   await refusalsMapped(() =>
     ensureBillingAccounts(
       db,
@@ -233,10 +283,11 @@ export async function issueInvoice(
   invoiceId: string,
   issuedOn: string,
   now: () => Date,
+  readFacts: DepositFactsReader | null = null,
 ): Promise<InvoiceOutcome> {
   await refusalsMapped(async () => requireIssueDate(issuedOn, now()));
   // The accounts exist before the posting transaction (billing-accounts.ts).
-  const award = await prepareIssue(db, request, invoiceId);
+  const award = await prepareIssue(db, request, invoiceId, readFacts);
   const outcome = await financeWrite(
     db,
     request,

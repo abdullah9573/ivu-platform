@@ -69,3 +69,6 @@ playwright-report/
 
 # Playwright MCP screenshots and logs from local visual checks.
 .playwright-mcp/
+
+# Local demo stack: process ids and logs (scripts/local-demo).
+/.local/
