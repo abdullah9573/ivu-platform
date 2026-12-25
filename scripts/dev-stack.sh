@@ -54,6 +54,9 @@ case "$command" in
     # Never run a leftover bootstrap server next to the access-controlled one.
     stop_openfga_bootstrap
     compose up --detach --build --remove-orphans --wait --wait-timeout "${DEV_STACK_WAIT_TIMEOUT:-300}" "$@"
+    # The website CMS's database and logins (one-shot, idempotent): run after
+    # the wait, because `up --wait` fails on any container that exits.
+    compose --profile cms-db-init run --rm cms-db-init >/dev/null
     compose ps
     ;;
   down)
