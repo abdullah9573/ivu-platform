@@ -78,10 +78,11 @@ export interface BillingEnrollment {
 /**
  * The student's program enrollments that `bookTenantId` bills against, in
  * the caller's scope (its own transaction, D9), active ones first, then the
- * latest started: for the HQ book those through `feeTenantId` when that
- * is a franchise (any status, so a resit or graduation fee of a completed
- * program still finds its enrollment; billing itself still needs an active
- * enrollment, isBillableStudent()), for a franchise book only those made
+ * latest started: for the HQ book all of the student's enrollments in any
+ * status (so a resit or graduation fee of a completed program still finds
+ * its enrollment; billing itself still needs an active enrollment,
+ * isBillableStudent()), only those through `feeTenantId` when the HQ book
+ * bills a franchise's local tuition; for a franchise book only those made
  * through it, in any status (a withdrawn student is still billed while the link is
  * current, task 28b). The book, never the caller's other tenants, decides
  * which enrollment counts (task 7 reviews, TEN-01). Finance matches them to an invoice's program through compliance

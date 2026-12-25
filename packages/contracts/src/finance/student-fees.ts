@@ -11,8 +11,10 @@ import { CurrencyCodeSchema, MinorUnitsSchema } from '../common/money.js';
 const UUID = z.uuid();
 const DateSchema = z.iso.date();
 
-/** Where an invoice stands for the student. */
-/** `credited`: settled by credit notes alone, nothing paid (for example a withdrawal). */
+/**
+ * Where an invoice stands for the student; `credited`: settled by credit
+ * notes alone, nothing paid (for example a withdrawal).
+ */
 export const StudentInvoiceStateSchema = z.enum(['open', 'overdue', 'paid', 'credited']);
 /** Where one installment stands: settled, the next one due, past its date, or later. */
 export const InstallmentStateSchema = z.enum(['paid', 'due', 'overdue', 'later']);
@@ -63,7 +65,9 @@ export const StudentInvoiceListSchema = z.strictObject({
 /**
  * What the student confirms before paying: the balance and the award text
  * recorded on the invoice at issue, word for word (HEF-03; owner decision
- * 2026-12-21); null for an invoice that recorded none.
+ * 2026-12-21), or, when none was recorded, the text of the student's own
+ * enrollment authorization that checkout accepts; null only when the
+ * student has no enrollment at all.
  */
 export const CheckoutDisclosureSchema = z.strictObject({
   invoiceId: UUID,

@@ -34,8 +34,9 @@ export interface InvoiceAwardQuery {
 /**
  * The award text of the student's enrollment in the invoice's program, or
  * null: an invoice priced from a schedule without a program, or a student
- * with no enrollment of it in the book's view, records none, and checkout
- * keeps the program check of task 31 for it.
+ * with no enrollment of it in the book's view. On a franchise book such an
+ * invoice records none and checkout keeps the program check of task 31; on
+ * the HQ book a program invoice without one is refused (invoices.ts).
  */
 export async function resolveInvoiceAward(
   db: Database,

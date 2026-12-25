@@ -13,7 +13,8 @@ import {
   createNetworkTenant,
   seedTestCountry,
 } from '../../platform/db/testing/identity-fixtures.js';
-import { createTestClients } from '../../platform/db/testing/test-database.js';
+import { connect, createTestClients } from '../../platform/db/testing/test-database.js';
+import { MIGRATOR_ROLE } from '../../platform/db/roles.js';
 import { makeTestStudent } from '../../platform/db/testing/student-fixtures.js';
 import { LocalKeyStore } from '../../platform/key-store/testing/local-key-store.js';
 import { createCalendar, createIntake, createSession } from '../sis/index.js';
@@ -430,5 +431,36 @@ describe('a student`s own fee reads (CMS-FIN-01, CMS-FIN-02)', () => {
       state: 'credited',
       payable: false,
     });
+  });
+
+  it('records the award of a completed enrollment on an HQ-book fee of that program (a resit or graduation fee)', async () => {
+    const student = randomUUID();
+    // Completed the fixture program, now active in another one.
+    await makeTestStudent(DB, {
+      personId: student,
+      tenantId: book,
+      intakeId,
+      programVersionId: FIXTURE_PROGRAM_VERSION,
+      programAuthorizationId: DISCLOSURE,
+    });
+    const owner = await connect(MIGRATOR_ROLE, DB);
+    try {
+      await owner.query('BEGIN');
+      await owner.query('ALTER TABLE sis.program_enrollments NO FORCE ROW LEVEL SECURITY');
+      await owner.query('ALTER TABLE sis.program_enrollments DISABLE TRIGGER USER');
+      await owner.query(
+        `UPDATE sis.program_enrollments SET status = 'completed', completed_on = DATE '2027-06-30'
+          WHERE student_id = $1`,
+        [student],
+      );
+      await owner.query('ALTER TABLE sis.program_enrollments ENABLE TRIGGER USER');
+      await owner.query('ALTER TABLE sis.program_enrollments FORCE ROW LEVEL SECURITY');
+      await owner.query('COMMIT');
+    } finally {
+      await owner.end();
+    }
+    await makeTestStudent(DB, { personId: student, tenantId: book, intakeId, reason: 'successor' });
+    const hq = (await issued(HQ_TENANT_ID, student, HQ_TENANT_ID, [HQ_TENANT_ID, book])).invoice;
+    expect(hq.award?.disclosureId).toBe(DISCLOSURE);
   });
 });

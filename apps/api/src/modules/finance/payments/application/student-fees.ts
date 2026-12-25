@@ -163,20 +163,22 @@ export async function readOwnInvoice(
 }
 
 /**
- * The award text of the student's own enrollment in the invoice's program,
- * for an invoice that recorded none at issue (a franchise-book student
- * billed without an enrollment through the book): each read in its own
+ * The award text of the student's own enrollment in the invoice's program
+ * (any of their enrollments for an invoice without a program), for an
+ * invoice that recorded none at issue: each read in its own
  * transaction (D9), sis in the student's self scope.
  */
 async function enrollmentAward(
   db: Database,
   reader: FeeReader,
-  programId: string,
+  programId: string | null,
 ): Promise<CheckoutDisclosure['award']> {
   const context = readerContext(reader);
   for (const authorizationId of await listOwnEnrollmentAuthorizations(db, context)) {
     const recognition = await readAuthorizationRecognition(db, context, authorizationId);
-    if (recognition?.programId === programId) {
+    // An invoice without a program accepts any signed authorization at
+    // checkout (task 31): the student's own first one is shown.
+    if (recognition !== undefined && (programId === null || recognition.programId === programId)) {
       return {
         disclosureId: authorizationId,
         awardingBody: recognition.awardingBody,
@@ -216,9 +218,7 @@ export async function readCheckoutDisclosure(
     invoiceId: row.invoice_id,
     amountMinor: (balance > 0n ? balance : 0n).toString(),
     currency: row.currency,
-    award:
-      recorded ??
-      (row.program_id === null ? null : await enrollmentAward(db, reader, row.program_id)),
+    award: recorded ?? (await enrollmentAward(db, reader, row.program_id)),
   };
 }
 
