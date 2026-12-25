@@ -1,4 +1,4 @@
-import type { Me, Membership, TenantType } from './identity';
+import { ownPlaceOf, type Me, type Membership, type TenantType } from './identity';
 import {
   APPLY_PERMISSION,
   isFranchiseLevel,
@@ -699,7 +699,9 @@ const fitsPortal = (portal: PortalId, m: Membership): boolean => {
 
 /** The memberships that open a portal: the right kind of tenant and at least one menu item. */
 export const membershipsFor = (portal: PortalId, me: Me): Membership[] =>
-  me.memberships.filter((m) => fitsPortal(portal, m) && navFor(portal, m.permissions).length > 0);
+  [...me.memberships, ...(portal === 'student' ? ownPlaceOf(me) : [])].filter(
+    (m) => fitsPortal(portal, m) && navFor(portal, m.permissions).length > 0,
+  );
 
 /** The portal a path belongs to. Focus pages such as exams count as the student portal. */
 export const portalOfPath = (path: string): PortalId =>
@@ -707,7 +709,7 @@ export const portalOfPath = (path: string): PortalId =>
 
 /** True when this person may apply and follow applications. */
 export const canApply = (me: Me): boolean =>
-  me.memberships.some((m) => m.permissions.includes(APPLY_PERMISSION));
+  [...me.memberships, ...ownPlaceOf(me)].some((m) => m.permissions.includes(APPLY_PERMISSION));
 
 // The applicant journey (task 40): register, apply, status, offer reply and appeal.
 const isApplicantPath = (path: string) =>

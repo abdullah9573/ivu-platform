@@ -247,7 +247,7 @@ a grade revision: it goes through moderation and authorised release again, and r
   cannot read the RFC 9470 challenge on a 401 and signs the person out instead of asking for a
   step-up.
 - A transfer offers `accept` and `decline` only to the receiving franchise, never to the person who asked for it or commented on it.
-- Students are recognised by `sis.record.read_own` in a membership. The data model says students act
-  through self scope, not memberships: how should `GET /v1/me` say that a person is a student or an
-  applicant?
+- Students and applicants: settled. `GET /v1/me` returns their own codes in `selfPermissions`
+  (no tenant); the web app turns them into one place without a tenant for the student portal and
+  the applicant pages (`ownPlaceOf` in `src/features/auth/identity.ts`).
 - Held grade decisions: a different person must be able to decide the same item.

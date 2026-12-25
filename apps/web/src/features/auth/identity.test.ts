@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { can, meFromResponse, parseMeResponse, type MeResponse } from './identity';
-import { homeFor, membershipsFor, navFor } from './portals';
+import { canApply, homeFor, membershipsFor, navFor, safeNext } from './portals';
 
 const HQ = '00000000-0000-4000-8000-0000000000a1';
 const FRANCHISE = '00000000-0000-4000-8000-0000000000b1';
@@ -152,6 +152,42 @@ describe('menus from GET /v1/me (task 37)', () => {
         access: [{ tenantId: HQ, appliesTo: 'everywhere', object: null, permissions: [] }],
       }),
     ).toBeNull();
+  });
+});
+
+describe('own codes from GET /v1/me (selfPermissions)', () => {
+  const STUDENT_CODES = ['sis.record.read_own', 'admissions.application.write_own'];
+
+  it('opens the student portal for a student, whose grants belong to no tenant', () => {
+    const me = meFromResponse({
+      ...response([]),
+      selfPermissions: [...STUDENT_CODES, 'x.unknown'],
+    });
+    expect(me.memberships).toEqual([]);
+    expect(me.selfPermissions).toEqual([...STUDENT_CODES].sort());
+    const [own] = membershipsFor('student', me);
+    expect(own).toMatchObject({ tenantId: '', tenantType: null });
+    expect(navFor('student', own?.permissions ?? []).map((n) => n.href)).toContain('/app/grades');
+    expect(homeFor(me)).toBe('/app');
+    expect(safeNext('/app/fees', me)).toBe('/app/fees');
+  });
+
+  it('lets an applicant apply, and opens no staff, centre or HQ portal with own codes', () => {
+    const me = meFromResponse({
+      ...response([]),
+      selfPermissions: ['admissions.application.write_own'],
+    });
+    expect(canApply(me)).toBe(true);
+    expect(homeFor(me)).toBe('/application-status');
+    for (const portal of ['staff', 'franchise', 'hq'] as const) {
+      expect(membershipsFor(portal, me)).toEqual([]);
+    }
+  });
+
+  it('refuses own codes that are not a list of strings', () => {
+    expect(parseMeResponse({ ...response([]), selfPermissions: 'sis.record.read_own' })).toBeNull();
+    expect(parseMeResponse({ ...response([]), selfPermissions: [1] })).toBeNull();
+    expect(parseMeResponse({ ...response([]), selfPermissions: [] })).not.toBeNull();
   });
 });
 
