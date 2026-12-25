@@ -5169,6 +5169,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // check of the two franchise codes and the invoker helper of the
   // triggers, for app_api (policies and triggers run as the caller).
   'core.caller_holds_remediation_permission(uuid, text)': ['app_api'],
+  // The staff list's display names (Milestone 2 task 4).
+  'core.caller_reads_staff_names(uuid)': ['app_api'],
   'franchise.remediation_franchise_writer(oid, uuid)': ['app_api'],
   'core.renewal_notice_recipients(uuid, text, uuid)': [FRANCHISE_RENEWAL_OWNER],
   'core.franchise_lifecycle_status(uuid)': [FRANCHISE_RENEWAL_OWNER],

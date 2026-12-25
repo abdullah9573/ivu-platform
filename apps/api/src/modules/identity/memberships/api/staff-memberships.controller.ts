@@ -161,7 +161,8 @@ export class StaffMembershipsController {
   @RequirePermission('core.membership.manage', TENANT)
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
-    summary: 'List the memberships of the tenant (keyset pages; no names or emails)',
+    summary:
+      'List the memberships of the tenant (keyset pages; names only for its own staff administrators, never emails)',
     status: 200,
     response: MembershipPageSchema,
     errors: [403, 404, 503],
@@ -175,6 +176,7 @@ export class StaffMembershipsController {
     const afterId = query.cursor === undefined ? undefined : decodeIdCursor(query.cursor);
     const rows = await listMemberships(
       this.api.reader,
+      this.keyStore,
       staffCaller(principal, authorization),
       params.tenantId,
       { ...query, ...(afterId === undefined ? {} : { afterId }) },
@@ -198,6 +200,7 @@ export class StaffMembershipsController {
   ): Promise<Membership> {
     return readMembership(
       this.api.reader,
+      this.keyStore,
       staffCaller(principal, authorization),
       params.tenantId,
       params.membershipId,
