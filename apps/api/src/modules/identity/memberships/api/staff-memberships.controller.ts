@@ -89,11 +89,12 @@ export class StaffMembershipsController {
   @Idempotent()
   @BodyLimit(SMALL_BODY_BYTES)
   @RequirePermission('core.membership.manage', TENANT)
-  // The answer holds the one-time invitation token (IDN-12).
+  // No token in the answer since Milestone 2 task 3 (it is only in the
+  // invitation email); the headers stay as defence in depth (IDN-12).
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
   @ApiRoute({
-    summary: 'Invite a person to the tenant (the one-time token is in the first answer only)',
+    summary: 'Invite a person to the tenant (the invitation is emailed with its one-time code)',
     status: 201,
     response: CreatedInvitationSchema,
     errors: [403, 404, 409, 422, 503],
@@ -160,7 +161,8 @@ export class StaffMembershipsController {
   @RequirePermission('core.membership.manage', TENANT)
   @Header('Cache-Control', 'no-store')
   @ApiRoute({
-    summary: 'List the memberships of the tenant (keyset pages; no names or emails)',
+    summary:
+      'List the memberships of the tenant (keyset pages; names only for its own staff administrators, never emails)',
     status: 200,
     response: MembershipPageSchema,
     errors: [403, 404, 503],
@@ -174,6 +176,7 @@ export class StaffMembershipsController {
     const afterId = query.cursor === undefined ? undefined : decodeIdCursor(query.cursor);
     const rows = await listMemberships(
       this.api.reader,
+      this.keyStore,
       staffCaller(principal, authorization),
       params.tenantId,
       { ...query, ...(afterId === undefined ? {} : { afterId }) },
@@ -197,6 +200,7 @@ export class StaffMembershipsController {
   ): Promise<Membership> {
     return readMembership(
       this.api.reader,
+      this.keyStore,
       staffCaller(principal, authorization),
       params.tenantId,
       params.membershipId,

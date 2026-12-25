@@ -24,6 +24,10 @@ export interface InvoiceRow extends Record<string, unknown> {
   tax_rounding_scope: RoundingScope | null;
   tax_rounding_mode: RoundingMode | null;
   journal_entry_id: string | null;
+  program_enrollment_id: string | null;
+  award_disclosure_id: string | null;
+  award_awarding_body: string | null;
+  award_recognition_notes: string | null;
   subtotal_minor: string;
   tax_minor: string;
   credited_minor: string;
@@ -36,6 +40,8 @@ export const INVOICE_COLUMNS = sql`i.id::text, i.tenant_id::text, i.invoice_numb
   i.installment_plan_id::text, i.due_on::text, i.issued_on::text,
   (extract(epoch FROM i.issued_at) * 1000)::float8 AS issued_at_ms,
   i.tax_rounding_scope, i.tax_rounding_mode, i.journal_entry_id::text,
+  i.program_enrollment_id::text, i.award_disclosure_id::text, i.award_awarding_body,
+  i.award_recognition_notes,
   (SELECT coalesce(sum(l.amount_minor), 0) FROM finance.invoice_lines l
     WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id)::text AS subtotal_minor,
   (SELECT coalesce(sum(t.tax_minor), 0) FROM finance.invoice_line_taxes t
@@ -69,6 +75,18 @@ export function toSummary(row: InvoiceRow): InvoiceSummary {
         ? null
         : { scope: row.tax_rounding_scope, mode: row.tax_rounding_mode },
     journalEntryId: row.journal_entry_id,
+    programEnrollmentId: row.program_enrollment_id,
+    award:
+      // All four or none (invoices_award_text): a partial row reads as none.
+      row.award_disclosure_id === null ||
+      row.award_awarding_body === null ||
+      row.award_recognition_notes === null
+        ? null
+        : {
+            disclosureId: row.award_disclosure_id,
+            awardingBody: row.award_awarding_body,
+            recognitionNotes: row.award_recognition_notes,
+          },
     subtotalMinor: row.subtotal_minor,
     taxMinor: row.tax_minor,
     totalMinor: (BigInt(row.subtotal_minor) + BigInt(row.tax_minor)).toString(),
@@ -88,6 +106,7 @@ interface LineDetailRow extends Record<string, unknown> {
   student_award_id: string | null;
   amount_minor: string;
   tax_code_id: string | null;
+  intake_id: string | null;
 }
 
 interface LineTaxRow extends Record<string, unknown> {
@@ -117,6 +136,7 @@ function toLines(lines: readonly LineDetailRow[], taxes: readonly LineTaxRow[]):
     studentAwardId: line.student_award_id,
     amountMinor: line.amount_minor,
     taxCodeId: line.tax_code_id,
+    intakeId: line.intake_id,
     taxes: taxes
       .filter((tax) => tax.line_no === line.line_no)
       .map((tax) => ({
@@ -143,7 +163,11 @@ export async function readInvoiceIn(
   const lines = await tx.execute<LineDetailRow>(
     sql`SELECT l.line_no, l.fee_item_id::text, l.fee_kind, l.description, l.quantity,
                l.unit_amount_minor::text, l.discount_minor::text, l.student_award_id::text,
-               l.amount_minor::text, l.tax_code_id::text
+               l.amount_minor::text, l.tax_code_id::text,
+               coalesce(l.intake_id,
+                        (SELECT fi.intake_id FROM finance.fee_items fi
+                          WHERE fi.tenant_id = l.fee_tenant_id AND fi.id = l.fee_item_id))::text
+                 AS intake_id
           FROM finance.invoice_lines l
          WHERE l.tenant_id = ${tenantId}::uuid AND l.invoice_id = ${invoiceId}::uuid
          ORDER BY l.line_no`,

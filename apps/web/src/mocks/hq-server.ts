@@ -8,6 +8,10 @@ import type * as hq from '@/features/hq/model';
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 import * as data from './hq-data';
+import { resetHqAgreementsStore } from './hq-agreements-server';
+import { resetHqApplicationsStore } from './hq-applications-server';
+import { resetHqLifecycleStore } from './hq-lifecycle-server';
+import { resetHqServicesStore } from './hq-services-server';
 
 const delay = <T>(v: T, ms = 100) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 const copy = <T>(v: T) => delay(structuredClone(v));
@@ -56,6 +60,10 @@ export const resetHqMockStore = () => {
     reconciliation: data.reconciliation,
   });
   replies = new Map();
+  resetHqApplicationsStore();
+  resetHqAgreementsStore();
+  resetHqLifecycleStore();
+  resetHqServicesStore();
 };
 
 /** Runs a command once per idempotency key (CMS-FIN-02, FINF-04). */

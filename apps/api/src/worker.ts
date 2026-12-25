@@ -11,6 +11,7 @@ import { Logger } from 'nestjs-pino';
 import { workerFileJobs } from './modules/files/index.js';
 import { admissionsJobSet } from './modules/admissions/index.js';
 import { sisJobSet } from './modules/sis/index.js';
+import { classroomJobSet } from './modules/classroom/index.js';
 import { financeJobSet } from './modules/finance/index.js';
 import { franchiseJobSet } from './modules/franchise/index.js';
 import { hqAccessJobSet } from './modules/identity/index.js';
@@ -72,6 +73,8 @@ function moduleJobs(
       admissionsJobSet(keyStore),
       // The enrollment sweep and the student person-link repair (task 28).
       sisJobSet(keyStore),
+      // The classroom roster and offering projections (Milestone 2 task 16).
+      classroomJobSet(),
       // The refund notices to students (Milestone 2 task 6).
       financeJobSet(),
       // The break-glass review opening and the export expiry (task 57).

@@ -1,7 +1,7 @@
 import type { LeadCommand, LeadStatus } from '@ivu/contracts';
 
 // Lead rules on the API side (Milestone 1 task 23; OPS-02; threat model
-// PG-12). The database guard admissions.guard_lead_change() is the wall for
+// PG-12). The database guard admissions.guard_lead_change_v2() is the wall for
 // the status steps; this mirror only decides what a lead answer offers and
 // refuses a step before any database work.
 

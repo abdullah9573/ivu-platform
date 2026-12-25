@@ -119,7 +119,7 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
   // with its own retention category, read by its uploader and, through the
   // audited staff reader of task 26, by the HQ identity officer only.
   // Nobody uploads it on a tenant route.
-  // TODO(M1-46): the short retention period of this category (a rule in
+  // TODO(M2-9): the short retention period of this category (a rule in
   // refdata/privacy.json, pending legal review) and its purge after the
   // identity check (task 26) has ended the document's purpose.
   'admissions.identity_document': {
@@ -200,16 +200,17 @@ export const FILE_PURPOSES: Readonly<Record<FilePurpose, FilePurposeDefinition>>
     reviewPermissions: ['franchise.funding.check'],
   },
   // Evidence that a renewal remediation item was put right (FMS-10, task
-  // 50): compliance documents, policies, audit responses. Uploaded by HQ in
-  // the franchise tenant.
+  // 50): compliance documents, policies, audit responses. Uploaded in the
+  // franchise tenant by HQ or by the franchise admin.
   'franchise.remediation_evidence': {
     module: 'franchise',
     classification: 'confidential',
     retentionCategory: 'franchise_renewal',
     contentTypes: ['application/pdf', 'image/png', 'image/jpeg'],
     maxBytes: 20 * MIB,
-    // franchise_director (HQ), who works renewals.
-    uploadPermissions: ['franchise.renewal.manage'],
+    // franchise_director (HQ), who works renewals, and the franchise admin
+    // for the items HQ assigned to the franchise (owner decision 2026-12-24).
+    uploadPermissions: ['franchise.renewal.manage', 'franchise.remediation_evidence.submit'],
   },
   // A payment provider's statement file (FINF-05, task 32): plain CSV text
   // in the provider's format, parsed by the finance module's StatementParser

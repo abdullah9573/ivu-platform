@@ -95,7 +95,7 @@ Possible, but limited today:
 1. Start the backend stack: copy `.env.example` to `.env` at the root (placeholders only; never commit `.env`), then `pnpm dev:openfga-bootstrap` once and `pnpm dev:up`. Migrations and the API: `docker/README.md`.
 2. Create `apps/web/.env.local` (git-ignored, never commit it) with:
    - `NEXT_PUBLIC_USE_MOCKS=false`
-   - `NEXT_PUBLIC_API_BASE_URL=http://localhost:3000` (no `/v1`: `src/lib/api.ts` adds it; see the known issue in section 8)
+   - `NEXT_PUBLIC_API_BASE_URL=http://localhost:3000` (no `/v1`: `src/lib/api.ts` adds it)
    - `NEXT_PUBLIC_KEYCLOAK_ISSUER=http://localhost:8180/realms/ivu`
    - `NEXT_PUBLIC_FILES_UPLOAD_URL` only if you test applicant uploads
 3. Restart `pnpm --filter @ivu/web dev`. "Sign in" now goes to Keycloak (clients `ivu-staff` and `ivu-applicant`, code flow with PKCE).
@@ -308,8 +308,6 @@ Every task also follows the other backend tasks listed in the `TODO(M1-NN)` mark
 
 ## 8. Known issues and follow-ups
 
-- **`apps/web/.env.example` has the wrong API address.** It says `NEXT_PUBLIC_API_BASE_URL=http://localhost:3000/v1`, but `src/lib/api.ts` adds `/v1` itself, so calls would go to `/v1/v1`. Use `http://localhost:3000`. It also lacks `NEXT_PUBLIC_KEYCLOAK_ISSUER` and `NEXT_PUBLIC_FILES_UPLOAD_URL`, which `apps/web/README.md` says are there. A good first small pull request.
-- **Stale text.** `apps/web/README.md` "Not done yet" still lists real sign-in, Playwright and axe, which are done. `CONTRIBUTING.md` section 4 says `packages/contracts` does not exist yet and gives a 100-character title limit; `AGENTS.md` (72 for commits, 66 for pull request titles) is correct.
 - **Base UI is installed but unused.** `@base-ui/react` is a dependency, but the components in `src/design-system/` are hand-built. shadcn/ui, TanStack Table and AG Grid (named in the stack) are not installed. Ask the lead before adding any of them.
 - **Step-up does not work in a real browser yet.** The API does not expose `WWW-Authenticate` through CORS, so a step-up 401 signs the person out (`TODO(M1-37b)` in `src/lib/api.ts`).
 - **Tenant names.** `/v1/me` has no tenant name or type, so the app guesses the tenant type from its codes (`TODO(M1-37b)` in `portals.ts` and `AuthContext.tsx`).
@@ -317,7 +315,7 @@ Every task also follows the other backend tasks listed in the `TODO(M1-NN)` mark
 - **Applicant identity upload** is removed until a sensitive upload purpose exists (`TODO(M1-24)` in `ApplyPage.tsx`).
 - **Currency exponent** is fixed in `src/lib/format.ts`; it should come from the API (`TODO(M1-44)`).
 - **Staff names** in the centre staff list wait for the task 3 follow-up (`TODO(M1-3)`).
-- **Invitations** show a code on screen until email notifications are wired (`TODO(M1-7)`).
+- **Invitations** are emailed to the invitee with their one-time code since Milestone 2 task 3; the API answers `token: null`, so the invitation dialog (`TODO(M1-7)` in `StaffPage.tsx`) should say the invitation was emailed instead of showing a code.
 - **HQ applicant documents** show kind and file id only until task 12 adds the `nosniff` download header (owner decision 2026-12-22).
 - **Many decisions are "taken under standing authority, flagged for owner review"** in `docs/00-decision-log.md` (search for "web"). The owner may still change them.
 

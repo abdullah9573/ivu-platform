@@ -25,7 +25,9 @@ export {
 export {
   BILLING_LINK_REASONS,
   isBillableStudent,
+  listBillingEnrollments,
 } from './students/application/billing-eligibility.js';
+export type { BillingEnrollment } from './students/application/billing-eligibility.js';
 // The franchise dashboard's student counts (Milestone 1 task 34).
 export { readStudentFigures } from './students/application/franchise-figures.js';
 export type {
@@ -125,3 +127,19 @@ export {
   exportAccommodations,
 } from './student-record/application/accommodation-privacy.js';
 export type { AccommodationErasure } from './student-record/application/accommodation-privacy.js';
+// The campus-to-learning events of SRS §19 (Milestone 2 task 16): their
+// event types and the state the classroom jobs re-read.
+export {
+  OFFERING_OPENED_EVENT,
+  ENROLLMENT_CHANGED_EVENT,
+  ENROLLMENT_CREATED_EVENT,
+  publishLmsEvents,
+} from './lms-events/application/lms-event-publisher.js';
+export {
+  readCourseEnrollmentRosterState,
+  readCourseOfferingLmsState,
+} from './lms-events/application/lms-event-state.js';
+export type {
+  CourseEnrollmentRosterState,
+  CourseOfferingLmsState,
+} from './lms-events/application/lms-event-state.js';

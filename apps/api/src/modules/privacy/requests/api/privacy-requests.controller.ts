@@ -40,6 +40,7 @@ import {
 import { idempotencyOf, privacyCaller } from '../../shared/privacy-access.js';
 import {
   approveRequestErasure,
+  closeHeldErasure,
   confirmErasureTask,
   planRequestErasure,
   resumeErasure,
@@ -456,6 +457,31 @@ export class PrivacyRequestsController {
   ): Promise<IdempotentResponse<PrivacyRequest>> {
     return PrivacyRequestsController.answer(
       await approveRequestErasure(this.api.writer, this.keyStore, {
+        ...this.write(principal, authorization, idempotency),
+        requestId: params.requestId,
+      }),
+    );
+  }
+
+  @Post(':requestId/erasure/close-held')
+  @Idempotent()
+  @BodyLimit(EMPTY_BODY_BYTES)
+  @RequireStepUp({ phishingResistant: true })
+  @RequirePermission('privacy.dsr.manage', HQ_TENANT_OBJECT)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    ...RESPONSE,
+    summary:
+      'Close an approved erasure that a legal hold placed by another officer stopped, as refused for the hold',
+  })
+  async closeHeldErasure(
+    @Param() params: PrivacyRequestParamsDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<PrivacyRequest>> {
+    return PrivacyRequestsController.answer(
+      await closeHeldErasure(this.api.writer, {
         ...this.write(principal, authorization, idempotency),
         requestId: params.requestId,
       }),

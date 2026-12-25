@@ -7,7 +7,11 @@ import { Test } from '@nestjs/testing';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { Logger as PinoNestLogger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
-import { inviteMember } from './modules/identity/index.js';
+import {
+  inviteMember,
+  issueInvitationToken,
+  readInvitationEmailFacts,
+} from './modules/identity/index.js';
 import { TEST_ISSUER, TokenFactory } from './platform/auth/testing/token-factory.js';
 import {
   createTestClients,
@@ -79,6 +83,7 @@ describe('self-registration and invitation acceptance (Milestone 1 task 2)', () 
   let tokens: TokenFactory;
   let app: NestFastifyApplication;
   let api: DatabaseClients;
+  let workerDb: DatabaseClients;
   let seeded: SeededOperator;
   let franchiseA: string;
   let franchiseB: string;
@@ -171,14 +176,28 @@ describe('self-registration and invitation acceptance (Milestone 1 task 2)', () 
     }
   }
 
-  /** A pending invitation of franchise A, sent by the HQ operator to `email`. */
+  /**
+   * A pending invitation of franchise A, sent by the HQ operator to `email`,
+   * with the code its email carries (made as the email job makes it, as
+   * app_worker in the tenant; Milestone 2 task 3).
+   */
   async function invite(email: string, tenantId: string = franchiseA) {
     const operatorAccess = await loadCallerAccess(api.writer, seeded.operator.personId);
-    return withTransactionContext(
+    const { invitationId } = await withTransactionContext(
       api.writer,
       staffContext(seeded.operator.personId, operatorAccess.tenantIds),
       (tx) => inviteMember(tx, keyStore, { tenantId, kind: 'staff', email }),
     );
+    const token = await withTransactionContext(
+      workerDb.writer,
+      { tenantIds: [tenantId], personId: null, scopeAll: false },
+      async (tx) => {
+        const facts = await readInvitationEmailFacts(tx, invitationId);
+        return facts === undefined ? undefined : issueInvitationToken(tx, facts, invitationId, 1);
+      },
+    );
+    if (token === undefined) throw new Error('the invitation is not live');
+    return { invitationId, token };
   }
 
   function accept(token: string, invitationToken: string, key = `accept-${randomUUID()}`) {
@@ -200,6 +219,7 @@ describe('self-registration and invitation acceptance (Milestone 1 task 2)', () 
     const jwksPort = (jwksServer.address() as AddressInfo).port;
 
     api = createTestClients('app_api', DB);
+    workerDb = createTestClients('app_worker', DB);
     seeded = await seedOperator(DB, api, keyStore);
     franchiseA = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Franchise A');
     franchiseB = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Franchise B');
@@ -257,6 +277,7 @@ describe('self-registration and invitation acceptance (Milestone 1 task 2)', () 
   afterAll(async () => {
     await app?.close();
     await api?.close();
+    await workerDb?.close();
     await new Promise((resolve) => jwksServer?.close(resolve));
   });
 

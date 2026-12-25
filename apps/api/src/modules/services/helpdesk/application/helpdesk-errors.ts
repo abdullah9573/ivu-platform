@@ -22,6 +22,7 @@ const REFUSALS: Readonly<
   'services.self_grant': { status: 403, code: 'services.self_grant' },
   'services.ticket_not_found': { status: 404, code: 'not_found' },
   'services.ticket_closed': { status: 409, code: 'services.ticket_closed' },
+  'services.requester_erased': { status: 409, code: 'services.requester_erased' },
   'services.version_conflict': { status: 409, code: 'services.version_conflict' },
   'services.message_limit': { status: 409, code: 'services.message_limit' },
   'services.ticket_transition_invalid': {

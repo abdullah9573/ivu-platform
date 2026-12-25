@@ -74,6 +74,13 @@ export {
   refdataSyncConfigSchema,
   workerIdentityJobConfig,
 } from './tool-configs.js';
+
+/**
+ * The settings that open a public path the edge must protect first (CAPTCHA
+ * and a per-source rate rule, Milestone 1 task 12): each is refused in
+ * production until then (owner decision 2026-12-18; task 33).
+ */
+export const EDGE_GATED_FLAGS = ['SELF_REGISTRATION_ENABLED', 'PUBLIC_INQUIRIES_ENABLED'] as const;
 export type { IdentityJobConfig, MigratorConfig, RefdataSyncConfig } from './tool-configs.js';
 
 /**
@@ -142,6 +149,10 @@ const baseSchema = z.object({
   // rate limit are live (owner decision 2026-12-18; Milestone 1 task 12), so
   // production refuses `true` for now. Local development may turn it on.
   SELF_REGISTRATION_ENABLED: booleanFlag.default(false),
+  // The public website inquiry route (POST /v1/inquiries, Milestone 1 task
+  // 33). Off unless set, and refused in production until the edge CAPTCHA
+  // and the per-source rate rule protect it, as self-registration.
+  PUBLIC_INQUIRIES_ENABLED: booleanFlag.default(false),
   // Settings that choose an outside company end in _PROVIDER, _SCANNER or
   // _EXPORTER, are enums, and list their local fakes in a LOCAL_* list. Where
   // a setting can be off, the off value is `none`; a setting without `none`
@@ -258,6 +269,10 @@ const baseSchema = z.object({
   // HMAC key of the cached auth context, API only (threat model VK-1): at
   // least 32 characters of random text, used as UTF-8 bytes.
   AUTHZ_CONTEXT_SIGNING_KEY: optionalSetting(z.string().min(32)),
+  // The private Ed25519 JWK (JSON) that signs the per-request scope of AI
+  // gateway calls (Milestone 2 task 18a; platform/ai-scope). Unset means
+  // no model call can be made. Checked when the signer is built.
+  AI_CALL_SCOPE_SIGNING_JWK: optionalSetting(z.string().min(20).max(2000)),
   // Valkey (ElastiCache in AWS). Each process logs in as its own ACL user
   // (threat model VK-1): the API as `api` (keys ivu:api:* only, the signed
   // auth-context cache), the worker as `worker` (BullMQ keys only).
@@ -358,14 +373,19 @@ function refineSignIn(config: BaseConfig, ctx: z.RefinementCtx): void {
       'every registration client must be one of AUTH_PERSON_CLIENT_IDS',
     );
   }
-  // TODO(M1-12): allow it in production once the WAF CAPTCHA and the
-  // registration rate limit protect the registration path.
-  if (config.NODE_ENV === 'production' && config.SELF_REGISTRATION_ENABLED) {
-    issue(
-      ctx,
-      'SELF_REGISTRATION_ENABLED',
-      'must stay false in production until the edge CAPTCHA and registration rate limit are live',
-    );
+  // TODO(M1-12): allow them in production once the WAF CAPTCHA and the
+  // per-source rate rule protect these public paths (platform/http
+  // public-path-gate.ts).
+  if (config.NODE_ENV === 'production') {
+    for (const flag of EDGE_GATED_FLAGS) {
+      if (config[flag]) {
+        issue(
+          ctx,
+          flag,
+          'must stay false in production until the edge CAPTCHA and the rate limit are live',
+        );
+      }
+    }
   }
 }
 

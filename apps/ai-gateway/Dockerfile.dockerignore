@@ -1,0 +1,14 @@
+# Build context of apps/ai-gateway/Dockerfile (the repository root): only
+# what the gateway image needs. Secrets and local files never enter it.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!packages/tsconfig/**
+!packages/contracts/**
+!apps/ai-gateway/**
+**/node_modules
+**/dist
+**/.env*
+**/*.spec.ts
+apps/ai-gateway/src/testing

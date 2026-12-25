@@ -1,84 +1,37 @@
-import type { Membership } from '@ivu/contracts';
+import type {
+  ConsentMethod,
+  ContactMethod,
+  CreateLeadRequest,
+  DuplicateCheckResult,
+  Lead,
+  LeadCommand,
+  LeadForm,
+  LeadPage,
+  LeadStatus,
+  Membership,
+  RecordContactRequest,
+} from '@ivu/contracts';
 
 /**
- * Shapes of the franchise portal's admissions and dashboard data. They follow
- * docs/architecture/03-data-model.md section 2.6 (`admissions`) and SRS OPS-01..03, CMS-ADM-02..04.
- * They are proposals until the backend contracts land in `packages/contracts`:
- * TODO(M1-41): switch to contract when task 23 lands (leads), task 24 (applications), task 26
- * (eligibility), task 27 (offers) and task 34 (dashboard).
+ * Shapes of the franchise portal's admissions and dashboard data. Leads use `@ivu/contracts`
+ * (`admissions/leads.ts`). The remaining shapes follow docs/architecture/03-data-model.md section 2.6
+ * (`admissions`) and SRS OPS-01..03, CMS-ADM-02..04 until their backend contracts land:
+ * TODO(M1-41): switch to contract when task 24 (applications), task 26 (eligibility), task 27
+ * (offers) and task 34 (dashboard) land.
  */
 
-/** Lead status (data model 2.6 `admissions.leads.status`). */
-export type LeadStatus = 'new' | 'contacted' | 'qualified' | 'converted' | 'lost' | 'disputed';
-
-/**
- * Result of the last duplicate check (data model 2.6 `duplicate_checks.result`). The check answers
- * only "duplicate or not" and a dispute id: never who the other tenant is or what it holds (OPS-02).
- */
-export type DuplicateCheck = 'not_checked' | 'none' | 'duplicate' | 'refused_rate_limit';
-
-/** A command the server may allow on a lead. */
-export type LeadCommand = 'contacted' | 'qualified' | 'lost' | 'check-duplicate';
-
-/** One lead of the caller's franchise. The name is decrypted by the API for this tenant only. */
-export interface Lead {
-  id: string;
-  displayName: string;
-  programme: string;
-  campaignSource: string;
-  /** The counsellor's job title, never another person's name or email. */
-  assignedTo: string | null;
-  status: LeadStatus;
-  /** Consent to be contacted, from `privacy.consent_events` (OPS-02). */
-  consent: 'given' | 'withdrawn';
-  duplicateCheck: DuplicateCheck;
-  /** The headquarters dispute this lead is in, if any. An id only. */
-  disputeId: string | null;
-  /** The phone number, masked by the API, such as "+10 00 ••• 0000"; null when none. */
-  phoneMasked: string | null;
-  /** The channels the consent covers, such as "Email and phone". */
-  contactAllowedBy: string;
-  createdAt: string;
-  updatedAt: string;
-  /** What the caller may do now. The server decides; the screen only shows it. */
-  allowedActions: LeadCommand[];
-}
-
-/** How a person gave consent (data model 2.5 `privacy.consent_events.method`). */
-export type ConsentMethod = 'web' | 'paper' | 'api' | 'recorded_verbal';
-
-/**
- * The consent behind a lead: enough for the server to write a `privacy.consent_events` row with
- * `subject_type = 'lead'` and `action = 'given'` (data model 2.5, OPS-02). The server sets who
- * captured it and when.
- */
-export interface LeadConsent {
-  purposeCode: string;
-  noticeVersionId: string;
-  method: ConsentMethod;
-}
-
-/** Body of a new lead. The server sets the tenant, status, counsellor and times. */
-export interface NewLead {
-  givenName: string;
-  familyName: string;
-  email: string;
-  /**
-   * What the franchise markets (data model 2.6 `catalog_entries`), never a free-text title, so the
-   * server can apply the enrollment gate of the program version (tasks 16, 22).
-   */
-  catalogEntryId: string;
-  campaignSource: string;
-  /** A lead without consent is refused. */
-  consent: LeadConsent;
-}
-
-/** What the add-lead form offers: the franchise's own published catalog and the consent notice. */
-export interface LeadForm {
-  catalogEntries: { id: string; title: string }[];
-  /** The notice version the person is shown before they agree (data model 2.5 `notice_versions`). */
-  notice: { noticeVersionId: string; purposeCode: string; title: string; versionNo: number };
-}
+export type {
+  ConsentMethod,
+  ContactMethod,
+  CreateLeadRequest,
+  DuplicateCheckResult,
+  Lead,
+  LeadCommand,
+  LeadForm,
+  LeadPage,
+  LeadStatus,
+  RecordContactRequest,
+};
 
 /** Application status as a franchise sees it (data model 2.6); drafts stay with the applicant. */
 export type ApplicationStatus =
@@ -275,7 +228,14 @@ export const LEAD_STATUS: Record<LeadStatus, string> = {
   qualified: 'Qualified',
   converted: 'Applying',
   lost: 'Not interested',
-  disputed: 'Sent to IVU HQ',
+};
+
+/** Words shown for each contact method. */
+export const CONTACT_METHOD: Record<ContactMethod, string> = {
+  phone: 'Phone call',
+  email: 'Email',
+  in_person: 'In person',
+  message: 'Message',
 };
 
 /** Words shown for each application status. */
@@ -323,11 +283,10 @@ export const OFFER_STATUS: Record<ApplicationOffer['status'], string> = {
 };
 
 /** Words shown for each duplicate check result. */
-export const DUPLICATE_CHECK: Record<DuplicateCheck, string> = {
+export const DUPLICATE_CHECK: Record<DuplicateCheckResult, string> = {
   not_checked: 'Not checked',
   none: 'No duplicate found',
   duplicate: 'Possible duplicate',
-  refused_rate_limit: 'Check limit reached',
 };
 
 /** The colour of a status word. */
