@@ -5418,7 +5418,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.meet_deposit_condition(uuid)': ['app_worker'],
   'admissions.guard_deposit_condition()': [],
   'finance.intake_deposit(uuid, date)': ['app_api'],
-  'finance.paid_deposit_conditions(uuid[])': ['app_worker'],
+  'finance.deposit_invoice_states(uuid[])': ['app_worker'],
   'finance.guard_deposit_invoice()': [],
   'finance.guard_deposit_invoice_line()': [],
   'admissions.withdraw_offer(uuid, text)': ['app_api'],

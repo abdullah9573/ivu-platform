@@ -57,23 +57,53 @@ export async function readIntakeDeposit(
 /** Conditions asked about per call (the definer's limit). */
 export const PAID_DEPOSIT_BATCH = 500;
 
+/** The state of a deposit condition's issued invoice. */
+export interface DepositInvoiceState {
+  /** Paid in full by hosted-checkout payments (less issued credit notes). */
+  readonly paid: boolean;
+  /** Some hosted-checkout payment is allocated to it. */
+  readonly received: boolean;
+  /** Its due date (or last installment's) is today or past. */
+  readonly due: boolean;
+}
+
 /**
- * Of `conditionIds` (at most PAID_DEPOSIT_BATCH), those whose deposit
- * invoice is issued and paid in full by hosted-checkout payments, which are
- * posted only from the verified provider webhook (task 31).
+ * The issued deposit invoice's state of each of `conditionIds` (at most
+ * PAID_DEPOSIT_BATCH); a condition without an issued deposit invoice has no
+ * entry. Payments come only from the verified provider webhook (task 31).
  */
+export async function readDepositInvoiceStates(
+  db: Database,
+  context: TransactionContext,
+  conditionIds: readonly string[],
+): Promise<Map<string, DepositInvoiceState>> {
+  if (conditionIds.length === 0) return new Map();
+  if (conditionIds.length > PAID_DEPOSIT_BATCH) throw new Error('finance.request_invalid');
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{
+      condition_id: string;
+      paid: boolean;
+      received: boolean;
+      due: boolean;
+    }>(
+      sql`SELECT s.condition_id::text, s.paid, s.received, s.due
+            FROM finance.deposit_invoice_states(${`{${conditionIds.join(',')}}`}::uuid[]) s`,
+    );
+    return new Map(
+      result.rows.map((row) => [
+        row.condition_id,
+        { paid: row.paid, received: row.received, due: row.due },
+      ]),
+    );
+  });
+}
+
+/** Of `conditionIds`, those whose deposit invoice is paid in full by hosted checkout. */
 export async function readPaidDepositConditions(
   db: Database,
   context: TransactionContext,
   conditionIds: readonly string[],
 ): Promise<Set<string>> {
-  if (conditionIds.length === 0) return new Set();
-  if (conditionIds.length > PAID_DEPOSIT_BATCH) throw new Error('finance.request_invalid');
-  return withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{ condition_id: string }>(
-      sql`SELECT p.condition_id::text
-            FROM finance.paid_deposit_conditions(${`{${conditionIds.join(',')}}`}::uuid[]) p`,
-    );
-    return new Set(result.rows.map((row) => row.condition_id));
-  });
+  const states = await readDepositInvoiceStates(db, context, conditionIds);
+  return new Set([...states].filter(([, state]) => state.paid).map(([id]) => id));
 }

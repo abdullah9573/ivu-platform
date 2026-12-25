@@ -320,7 +320,8 @@ $fn$;
 COMMENT ON FUNCTION admissions.meet_deposit_condition(uuid) IS
   'The worker marks a pending deposit condition met once its invoice is paid through hosted checkout (Milestone 2 task 5).';
 
--- Pending deposit conditions of offers accepted more than 30 days ago,
+-- Pending deposit conditions of offers accepted more than 30 days ago (the
+-- worker fails only those whose issued deposit invoice is due and unpaid),
 -- without an open HQ waiver (one requested and not yet approved or refused
 -- pauses the deadline, task 27b), leaving out p_skip (conditions whose step
 -- failed in this run, so they never block the rest), at most p_limit (1 to
@@ -353,8 +354,8 @@ $fn$;
 COMMENT ON FUNCTION admissions.overdue_deposit_conditions(uuid[], integer) IS
   'Deposits still pending 30 days after the offer was accepted (Milestone 2 task 5, for owner review).';
 
--- Fails one deposit the worker found unpaid in finance just before (method
--- `unpaid`), when it is still pending and overdue, so the counsellor may
+-- Fails one deposit whose issued invoice the worker found due and unpaid in
+-- finance just before (method `unpaid`), when it is still pending and overdue, so the counsellor may
 -- withdraw the offer with `conditions_cannot_be_met`. Returns the
 -- application's id when this call failed it, NULL otherwise. A payment that
 -- still lands while the offer stays accepted is honoured:
@@ -421,7 +422,7 @@ CREATE TRIGGER guard_withdrawal BEFORE UPDATE OF status ON admissions.offers
   FOR EACH ROW EXECUTE FUNCTION admissions.guard_offer_withdrawal();
 
 -- Deposit conditions whose offer ended (declined, expired or withdrawn) in
--- the last 30 days and were never met by payment, at most p_limit (1 to
+-- the last 180 days and were never met by payment, at most p_limit (1 to
 -- 500): the worker asks finance whether any was paid anyway (a checkout
 -- opened before the offer ended) and raises an alert, so finance refunds it
 -- (task 54); a payment is never kept for a lost offer.
@@ -437,12 +438,12 @@ AS $fn$
     JOIN admissions.offers o ON o.id = c.offer_id
    WHERE c.code = 'deposit' AND c.method IS DISTINCT FROM 'payment'
      AND o.status IN ('declined', 'expired', 'withdrawn')
-     AND o.decided_at > pg_catalog.now() - interval '30 days'
+     AND o.decided_at > pg_catalog.now() - interval '180 days'
    ORDER BY o.decided_at DESC, c.id
    LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
 $fn$;
 COMMENT ON FUNCTION admissions.ended_deposit_conditions(integer) IS
-  'Deposit conditions of offers ended in the last 30 days and never met by payment, for the refund alert (Milestone 2 task 5).';
+  'Deposit conditions of offers ended in the last 180 days and never met by payment, for the refund alert (Milestone 2 task 5).';
 
 -- ---------------------------------------------------------------------------
 -- Grants (they must match apps/api/src/platform/db/checks/rls-manifest.ts)

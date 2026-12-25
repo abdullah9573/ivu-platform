@@ -2,7 +2,7 @@
 -- (database design D3 "SECURITY DEFINER rules"; Q-8, Decisions 55):
 --
 -- - fn_finance_deposits: the owner of finance.intake_deposit() and
---   finance.paid_deposit_conditions(), whose only policies see HQ default
+--   finance.deposit_invoice_states(), whose only policies see HQ default
 --   deposit fees, applicant deposit invoices, their allocations and
 --   hosted-checkout payments: admissions learns whether an intake asks for a
 --   deposit and which deposit conditions are paid, without any other

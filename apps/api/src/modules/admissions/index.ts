@@ -194,6 +194,7 @@ export type {
 } from './leads/application/offboarding-leads.js';
 // The deposit condition (Milestone 2 task 5): what finance needs to bill it.
 export {
+  alertPaidEndedDeposits,
   failOverdueDeposits,
   meetPaidDeposits,
   readDepositBillingFacts,

@@ -11,6 +11,7 @@ import {
 } from '../../../../platform/index.js';
 import {
   PAID_DEPOSIT_BATCH,
+  readDepositInvoiceStates,
   readIntakeDeposit,
   readPaidDepositConditions,
 } from '../../../finance/index.js';
@@ -204,13 +205,15 @@ async function failOne(tx: ContextTransaction, conditionId: string): Promise<boo
 
 /**
  * Fails, unpaid, the deposits still pending 30 days after their offer was
- * accepted (decision log 2026-12-26, for owner review), so the counsellor
- * may withdraw the offer: the overdue ids, then finance asked about exactly
- * those (its own transaction), then the paid ones met and only the others
- * failed, each in its own transaction with its audit event. A payment
- * posted between the steps is met, never failed; one that lands after the
- * failure is still met while the offer stays accepted. Returns how many
- * failed.
+ * accepted whose issued deposit invoice is due and not paid (decision log
+ * 2026-12-26, for owner review), so the counsellor may withdraw the offer:
+ * the overdue ids, then finance asked about exactly those (its own
+ * transaction), then the paid ones met and only the due, unpaid ones
+ * failed, each in its own transaction with its audit event. A deposit never
+ * billed, or billed and not yet due, stays pending (an unbilled one raises
+ * one alert, so HQ finance bills it). A payment posted between the steps is
+ * met, never failed; one that lands after the failure is still met while
+ * the offer stays accepted. Returns how many failed.
  */
 export async function failOverdueDeposits(
   db: Database,
@@ -219,10 +222,11 @@ export async function failOverdueDeposits(
 ): Promise<number> {
   const met: StepCounts = { done: 0, failed: [] };
   const failed: StepCounts = { done: 0, failed: [] };
+  // Conditions left as they are this run (step failed, unbilled, not due),
+  // so they never hold up the rest.
+  const skip: string[] = [];
+  let unbilled = 0;
   for (let batch = 0; batch < MAX_DEPOSIT_BATCHES; batch += 1) {
-    // Conditions whose step threw this run are left out, so they never hold
-    // up the rest.
-    const skip = [...met.failed, ...failed.failed];
     const overdue = await withTransactionContext(db, WORKER_CONTEXT, async (tx) => {
       const result = await tx.execute<{ condition_id: string }>(
         sql`SELECT o.condition_id::text
@@ -231,28 +235,42 @@ export async function failOverdueDeposits(
       );
       return result.rows.map((row) => row.condition_id);
     });
-    const paid = await readPaidDepositConditions(db, WORKER_CONTEXT, overdue);
+    const states = await readDepositInvoiceStates(db, WORKER_CONTEXT, overdue);
+    const paid = overdue.filter((id) => states.get(id)?.paid === true);
+    const due = overdue.filter((id) => states.get(id)?.due === true && !paid.includes(id));
+    unbilled += overdue.filter((id) => !states.has(id)).length;
+    skip.push(...overdue.filter((id) => !paid.includes(id) && !due.includes(id)));
     await eachCondition(db, paid, meetOne, met);
-    await eachCondition(
-      db,
-      overdue.filter((id) => !paid.has(id)),
-      failOne,
-      failed,
-    );
+    await eachCondition(db, due, failOne, failed);
+    skip.push(...met.failed, ...failed.failed);
     if (overdue.length < batchSize) break;
   }
   alertFailedSteps(alert, met, 'deposit-meet-failed');
   alertFailedSteps(alert, failed, 'deposit-fail-failed');
+  if (unbilled > 0) {
+    alert?.({
+      source: 'admissions',
+      code: 'deposit-not-billed',
+      subject: String(unbilled),
+      message: 'accepted offers wait over 30 days for their deposit invoice; HQ finance bills them',
+    });
+  }
   return failed.done;
 }
 
 /**
- * Raises one alert (a count, never an id) when a deposit of an offer that
- * ended in the last 30 days was paid anyway, a checkout opened before the
- * offer ended: finance refunds it (task 54), so no payment is kept for a
- * lost offer. Returns how many it found.
+ * Raises one alert (a count, never an id) for the deposits of offers that
+ * ended in the last 180 days (declined, expired or withdrawn) that received
+ * a hosted-checkout payment anyway (in full or in part; a checkout opened
+ * before the offer ended): finance refunds them (task 54), so no payment is
+ * kept for a lost offer. `alerted` holds the conditions already raised by
+ * this process, so each is raised once. Returns how many new ones it found.
  */
-export async function alertPaidEndedDeposits(db: Database, alert: AlertSink): Promise<number> {
+export async function alertPaidEndedDeposits(
+  db: Database,
+  alert: AlertSink,
+  alerted: Set<string> = new Set(),
+): Promise<number> {
   const ended = await withTransactionContext(db, WORKER_CONTEXT, async (tx) => {
     const result = await tx.execute<{ condition_id: string }>(
       sql`SELECT e.condition_id::text
@@ -260,21 +278,26 @@ export async function alertPaidEndedDeposits(db: Database, alert: AlertSink): Pr
     );
     return result.rows.map((row) => row.condition_id);
   });
-  const paid = await readPaidDepositConditions(db, WORKER_CONTEXT, ended);
-  if (paid.size > 0) {
+  const states = await readDepositInvoiceStates(db, WORKER_CONTEXT, ended);
+  const fresh = [...states]
+    .filter(([id, state]) => state.received && !alerted.has(id))
+    .map(([id]) => id);
+  if (fresh.length > 0) {
+    for (const id of fresh) alerted.add(id);
     alert({
       source: 'admissions',
       code: 'deposit-paid-for-ended-offer',
-      subject: String(paid.size),
+      subject: String(fresh.length),
       message: 'deposits were paid for offers that ended; refund them through finance (task 54)',
     });
   }
-  return paid.size;
+  return fresh.length;
 }
 
 /** The scheduled task of the admissions job set (every five minutes): paid, then overdue. */
 export function depositConditionTask(context: Parameters<ModuleJobSet['build']>[0]): ScheduledTask {
   const cursor: DepositCursor = { after: null };
+  const alerted = new Set<string>();
   return {
     name: 'admissions-deposit-conditions',
     everyMs: 5 * 60 * 1000,
@@ -282,7 +305,7 @@ export function depositConditionTask(context: Parameters<ModuleJobSet['build']>[
       // Paid ones first, so a deposit paid on its last day is met, not failed.
       await meetPaidDeposits(context.db, cursor, context.alert);
       await failOverdueDeposits(context.db, context.alert);
-      await alertPaidEndedDeposits(context.db, context.alert);
+      await alertPaidEndedDeposits(context.db, context.alert, alerted);
     },
   };
 }

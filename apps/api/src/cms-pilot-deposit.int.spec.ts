@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { failOverdueDeposits, meetPaidDeposits } from './modules/admissions/index.js';
-import { HQ_TENANT_ID } from './platform/index.js';
+import {
+  alertPaidEndedDeposits,
+  failOverdueDeposits,
+  meetPaidDeposits,
+} from './modules/admissions/index.js';
+import { HQ_TENANT_ID, type OperationalAlert } from './platform/index.js';
 import { staffContext } from './platform/db/testing/identity-fixtures.js';
 import {
   acceptOffer,
@@ -25,12 +29,13 @@ import {
   refusalOf,
 } from './testing/cms-pilot/pilot-deposit.js';
 import {
+  bookDate,
   deliverWebhook,
   openCheckout,
   paymentEvent,
   type PilotBook,
 } from './testing/cms-pilot/pilot-finance.js';
-import { call, staffToken } from './testing/cms-pilot/pilot-people.js';
+import { call, expectCall, staffToken } from './testing/cms-pilot/pilot-people.js';
 import { pilotWorld, type PilotWorld } from './testing/cms-pilot/pilot-world.js';
 
 // The deposit offer condition over the API (Milestone 2 task 5; Q-8,
@@ -179,7 +184,7 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
                   ${HQ_TENANT_ID}::uuid, ${fees.versionId}::uuid, 'XTS', current_date,
                   'applicant', ${pending}::uuid)`,
     );
-    expect(franchiseInvoice).toBeDefined();
+    expect(franchiseInvoice).toContain('finance.deposit_invoice_invalid');
     const studentLine = await refusalOf(
       pilot,
       'api',
@@ -199,7 +204,8 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
             FROM draft d`,
     );
     expect(studentLine).toContain('finance.deposit_invoice_invalid');
-    // Only the worker's definer writes the `payment` method.
+    // The worker's role has no grant to write a condition at all: only its
+    // definer meets one (the guard below it is covered by the definers).
     const direct = await refusalOf(
       pilot,
       'worker',
@@ -210,15 +216,41 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
     expect(direct).toContain('permission denied');
   });
 
-  it('fails a deposit still unpaid 30 days after acceptance, so the offer can end', async () => {
+  it('fails a billed deposit still unpaid 30 days after acceptance, so the offer can end', async () => {
+    const unbilled = await offeredApplicant('deposit-unbilled');
+    const unbilledOffer = await counsellorOffer(pilot, world, unbilled.application);
+    await acceptOffer(
+      pilot,
+      unbilled.applicant,
+      unbilled.application,
+      unbilledOffer.id,
+      `t-${randomUUID()}`,
+    );
+    await backdateAcceptance(pilot, unbilledOffer.id, 31);
+
     const offered = await offeredApplicant('deposit-late');
     const offer = await counsellorOffer(pilot, world, offered.application);
     await acceptOffer(pilot, offered.applicant, offered.application, offer.id, `t-${randomUUID()}`);
+    const draft = await draftDepositInvoice(
+      pilot,
+      book,
+      offered.applicant.personId,
+      offer.conditions[0]!.id,
+      fees,
+    );
+    const invoice = await issueDraft(pilot, book, draft.body.id);
+    // A checkout opened before the offer ends; its payment lands after.
+    const session = await openCheckout(pilot, offered.applicant, invoice, world.authorizationId);
     expect(await failOverdueDeposits(pilot.worker.writer)).toBe(0);
     await backdateAcceptance(pilot, offer.id, 31);
 
-    expect(await failOverdueDeposits(pilot.worker.writer)).toBe(1);
+    const alerts: OperationalAlert[] = [];
+    expect(await failOverdueDeposits(pilot.worker.writer, (a) => alerts.push(a))).toBe(1);
     expect(await failOverdueDeposits(pilot.worker.writer)).toBe(0);
+    // Never billed: it stays pending and HQ finance is told (a count only).
+    const waiting = await counsellorOffer(pilot, world, unbilled.application);
+    expect(waiting.conditions[0]).toMatchObject({ status: 'pending' });
+    expect(alerts).toEqual([expect.objectContaining({ code: 'deposit-not-billed', subject: '1' })]);
     const late = await counsellorOffer(pilot, world, offered.application);
     expect(late.conditions[0]).toMatchObject({ status: 'failed', method: 'unpaid' });
     const withdrawn = await call(
@@ -229,6 +261,57 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
       { body: { reasonCode: 'conditions_cannot_be_met' } },
     );
     expect(withdrawn.status).toBe(200);
+
+    // The payment lands for the lost offer: one refund alert, raised once.
+    expect(
+      await deliverWebhook(pilot, book, paymentEvent(session.sessionId, invoice.totalMinor)),
+    ).toBe(200);
+    const refunds: OperationalAlert[] = [];
+    const alerted = new Set<string>();
+    expect(await alertPaidEndedDeposits(pilot.worker.writer, (a) => refunds.push(a), alerted)).toBe(
+      1,
+    );
+    expect(await alertPaidEndedDeposits(pilot.worker.writer, (a) => refunds.push(a), alerted)).toBe(
+      0,
+    );
+    expect(refunds).toEqual([
+      expect.objectContaining({ code: 'deposit-paid-for-ended-offer', subject: '1' }),
+    ]);
+    expect(await meetPaidDeposits(pilot.worker.writer)).toBe(0);
+  });
+
+  it('meets a deposit paid in full after a partial credit note (CMS-FIN-03)', async () => {
+    const offered = await offeredApplicant('deposit-credit');
+    const offer = await counsellorOffer(pilot, world, offered.application);
+    await acceptOffer(pilot, offered.applicant, offered.application, offer.id, `t-${randomUUID()}`);
+    const draft = await draftDepositInvoice(
+      pilot,
+      book,
+      offered.applicant.personId,
+      offer.conditions[0]!.id,
+      fees,
+    );
+    const invoice = await issueDraft(pilot, book, draft.body.id);
+    const credit = await expectCall<{ id: string }>(
+      201,
+      pilot,
+      'POST',
+      `/v1/tenants/${HQ_TENANT_ID}/invoices/${invoice.id}/credit-notes`,
+      await staffToken(pilot, book.people.hqOfficer),
+      { body: { reasonCode: 'billing_error', lines: [{ invoiceLineNo: 1, amountMinor: '5000' }] } },
+    );
+    await expectCall(
+      200,
+      pilot,
+      'POST',
+      `/v1/tenants/${HQ_TENANT_ID}/credit-notes/${credit.id}/approve`,
+      await staffToken(pilot, book.people.hqApprover),
+      { body: { issuedOn: bookDate(pilot) } },
+    );
+    const open = { ...invoice, totalMinor: '10000' };
+    const session = await openCheckout(pilot, offered.applicant, open, world.authorizationId);
+    expect(await deliverWebhook(pilot, book, paymentEvent(session.sessionId, '10000'))).toBe(200);
+    expect(await meetPaidDeposits(pilot.worker.writer)).toBe(1);
   });
 
   it('honours a deposit paid after its deadline while the offer stands', async () => {

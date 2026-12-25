@@ -18,10 +18,10 @@
 -- and at most one live invoice per condition. A student invoice never
 -- carries a deposit line.
 --
--- Paid: finance.paid_deposit_conditions() (owner fn_finance_deposits) tells
--- the admissions worker which of its pending conditions have an issued
--- deposit invoice whose allocations from succeeded hosted-checkout payments
--- (posted only from the verified webhook, task 31) cover its total. Money
+-- Paid: finance.deposit_invoice_states() (owner fn_finance_deposits) tells
+-- the admissions worker, per condition, whether its issued deposit invoice
+-- is paid by succeeded hosted-checkout payments (posted only from the
+-- verified webhook, task 31), has received any, and is due. Money
 -- stays exact: integer minor units, no rounding.
 --
 -- migration-safety: allow AUDIT_SCHEMA -- reason: the text gate reads the functions' `SELECT ... INTO` as unqualified DML in a file whose functions set search_path; every table is schema-qualified and nothing touches the audit schema
@@ -189,8 +189,13 @@ GRANT SELECT (tenant_id, id, fee_schedule_id, status, effective_from, currency)
   ON finance.fee_schedule_versions TO fn_finance_deposits;
 GRANT SELECT (tenant_id, id, fee_schedule_version_id, kind, intake_id, amount_minor, created_at)
   ON finance.fee_items TO fn_finance_deposits;
-GRANT SELECT (tenant_id, id, bill_to_kind, status, deposit_condition_id)
+GRANT SELECT (tenant_id, id, bill_to_kind, status, deposit_condition_id, due_on)
   ON finance.invoices TO fn_finance_deposits;
+CREATE POLICY invoice_installments_deposit_select ON finance.invoice_installments FOR SELECT
+  TO fn_finance_deposits
+  USING (tenant_id = (SELECT app.hq_tenant_id()));
+GRANT SELECT (tenant_id, invoice_id, due_on) ON finance.invoice_installments
+  TO fn_finance_deposits;
 GRANT SELECT (tenant_id, invoice_id, fee_kind, amount_minor)
   ON finance.invoice_lines TO fn_finance_deposits;
 GRANT SELECT (tenant_id, invoice_id, tax_minor) ON finance.invoice_line_taxes TO fn_finance_deposits;
@@ -215,12 +220,15 @@ GRANT SELECT (tenant_id, credit_note_id, invoice_id, amount_minor)
 GRANT SELECT (tenant_id, credit_note_id, tax_minor) ON finance.credit_note_line_taxes
   TO fn_finance_deposits;
 
--- Of the given deposit conditions (at most 500), those with an issued
--- deposit invoice of HQ's book still owing something before payments (its
--- total less issued credit notes) that net allocations from succeeded
--- hosted-checkout payments cover. Condition ids only; exact minor units.
-CREATE FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[])
-  RETURNS TABLE (condition_id uuid)
+-- The state of the issued deposit invoice of each given deposit condition
+-- (at most 500; conditions without one have no row): `paid` when net
+-- allocations from succeeded hosted-checkout payments cover what it owes
+-- (its total less issued credit notes, more than zero); `received` when any
+-- such payment is allocated to it; `due` when its due date (or its last
+-- installment's) is today or past, by the database's clock. Exact minor
+-- units.
+CREATE FUNCTION finance.deposit_invoice_states(p_condition_ids uuid[])
+  RETURNS TABLE (condition_id uuid, paid boolean, received boolean, due boolean)
   LANGUAGE plpgsql
   STABLE
   SECURITY DEFINER
@@ -234,6 +242,9 @@ BEGIN
   RETURN QUERY
     WITH owed AS (
       SELECT i.tenant_id AS t_id, i.id AS i_id, i.deposit_condition_id AS c_id,
+             COALESCE(i.due_on,
+                      (SELECT max(n.due_on) FROM finance.invoice_installments n
+                        WHERE n.tenant_id = i.tenant_id AND n.invoice_id = i.id)) AS due_on,
              (SELECT coalesce(sum(l.amount_minor), 0) FROM finance.invoice_lines l
                WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id)
            + (SELECT coalesce(sum(t.tax_minor), 0) FROM finance.invoice_line_taxes t
@@ -247,22 +258,25 @@ BEGIN
                 FROM finance.credit_note_line_taxes ct
                 JOIN finance.credit_notes cn
                   ON cn.tenant_id = ct.tenant_id AND cn.id = ct.credit_note_id
-               WHERE ct.tenant_id = i.tenant_id AND cn.invoice_id = i.id) AS owed_minor
+               WHERE ct.tenant_id = i.tenant_id AND cn.invoice_id = i.id) AS owed_minor,
+             (SELECT coalesce(sum(a.amount_minor), 0)
+                FROM finance.payment_allocations a
+                JOIN finance.payments p ON p.tenant_id = a.tenant_id AND p.id = a.payment_id
+               WHERE a.tenant_id = i.tenant_id AND a.invoice_id = i.id) AS checkout_minor
         FROM finance.invoices i
        WHERE i.deposit_condition_id = ANY (p_condition_ids)
          AND i.bill_to_kind = 'applicant' AND i.status = 'issued'
     )
-    SELECT DISTINCT o.c_id
+    SELECT o.c_id,
+           pg_catalog.bool_or(o.owed_minor > 0 AND o.checkout_minor >= o.owed_minor),
+           pg_catalog.bool_or(o.checkout_minor > 0),
+           pg_catalog.bool_or(o.due_on <= (pg_catalog.now() AT TIME ZONE 'UTC')::date)
       FROM owed o
-     WHERE o.owed_minor > 0
-       AND (SELECT coalesce(sum(a.amount_minor), 0)
-              FROM finance.payment_allocations a
-              JOIN finance.payments p ON p.tenant_id = a.tenant_id AND p.id = a.payment_id
-             WHERE a.tenant_id = o.t_id AND a.invoice_id = o.i_id) >= o.owed_minor;
+     GROUP BY o.c_id;
 END
 $fn$;
-COMMENT ON FUNCTION finance.paid_deposit_conditions(uuid[]) IS
-  'The deposit conditions whose deposit invoice is paid in full through hosted checkout (Milestone 2 task 5).';
+COMMENT ON FUNCTION finance.deposit_invoice_states(uuid[]) IS
+  'Whether each deposit condition''s issued invoice is paid through hosted checkout, has received a payment, and is due (Milestone 2 task 5).';
 
 -- ---------------------------------------------------------------------------
 -- Grants (they must match apps/api/src/platform/db/checks/rls-manifest.ts)
@@ -272,14 +286,14 @@ REVOKE ALL ON FUNCTION
   finance.intake_deposit(uuid, date),
   finance.guard_deposit_invoice(),
   finance.guard_deposit_invoice_line(),
-  finance.paid_deposit_conditions(uuid[])
+  finance.deposit_invoice_states(uuid[])
   FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION finance.intake_deposit(uuid, date) TO app_api;
-GRANT EXECUTE ON FUNCTION finance.paid_deposit_conditions(uuid[]) TO app_worker;
+GRANT EXECUTE ON FUNCTION finance.deposit_invoice_states(uuid[]) TO app_worker;
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
 GRANT CREATE ON SCHEMA finance TO fn_finance_deposits;
 ALTER FUNCTION finance.intake_deposit(uuid, date) OWNER TO fn_finance_deposits;
-ALTER FUNCTION finance.paid_deposit_conditions(uuid[]) OWNER TO fn_finance_deposits;
+ALTER FUNCTION finance.deposit_invoice_states(uuid[]) OWNER TO fn_finance_deposits;
 REVOKE CREATE ON SCHEMA finance FROM fn_finance_deposits;
