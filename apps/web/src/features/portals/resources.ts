@@ -129,33 +129,6 @@ export const PAGES: Record<string, ResourceSpec> = {
     emptyTitle: 'No findings',
     emptyText: 'Nothing needs attention.',
   },
-  '/franchise/transfers': {
-    resource: 'franchise/transfers',
-    title: 'Student transfers',
-    intro:
-      'Moving a student to another centre changes who can see their record. The record itself is not copied.',
-    rule: 'The receiving centre accepts, then headquarters gives the final approval. You cannot accept a transfer you requested.',
-    filterField: 'status',
-    columns: [
-      { key: 'student', label: 'Student' },
-      { key: 'from', label: 'From' },
-      { key: 'to', label: 'To' },
-      { key: 'requested', label: 'Requested', kind: 'date' },
-      { key: 'status', label: 'Status', kind: 'status' },
-    ],
-    actions: [
-      {
-        id: 'accept',
-        label: 'Accept transfer',
-        done: 'Transfer accepted.',
-        title: 'Accept this transfer',
-        text: 'Headquarters gives the final approval. The student is told and keeps access to their records.',
-        primary: true,
-      },
-    ],
-    emptyTitle: 'No transfers',
-    emptyText: 'Requested transfers appear here.',
-  },
   '/franchise/centres/brand-assets': {
     resource: 'franchise/brand-assets',
     title: 'Brand assets',
@@ -168,35 +141,6 @@ export const PAGES: Record<string, ResourceSpec> = {
     ],
     emptyTitle: 'No brand assets yet',
     emptyText: 'Headquarters publishes them here.',
-  },
-  '/franchise/quality/safeguarding': {
-    resource: 'franchise/safeguarding',
-    title: 'Safeguarding concerns',
-    intro:
-      'Report anything that puts a student or a child at risk. In an emergency, call local emergency services first.',
-    create: {
-      needs: 'franchise.audit.respond',
-      button: 'Report a concern',
-      title: 'Report a safeguarding concern',
-      submit: 'Send report',
-      fields: [
-        { key: 'subject', label: 'What happened', type: 'area' },
-        {
-          key: 'centre',
-          label: 'Centre',
-          type: 'select',
-          optionsFrom: 'franchise/centre-names',
-        },
-      ],
-    },
-    columns: [
-      { key: 'subject', label: 'Concern' },
-      { key: 'centre', label: 'Centre' },
-      { key: 'opened', label: 'Reported', kind: 'date' },
-      { key: 'status', label: 'Status', kind: 'status' },
-    ],
-    emptyTitle: 'No concerns reported',
-    emptyText: 'Reports appear here.',
   },
   '/app/courses/discussions': {
     resource: 'discussions',

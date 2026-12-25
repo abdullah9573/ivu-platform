@@ -416,9 +416,9 @@ export const PORTALS: Record<PortalId, Portal> = {
       { href: '/franchise/applications', needs: 'admissions.application.review' },
       { href: '/franchise/settlements', needs: 'finance.settlement.read' },
       { href: '/franchise/transfers', needs: 'sis.transfer.accept' },
-      // Never opened by the Compliance item's audit read code: safeguarding concerns stay with the
-      // HQ case roles (OPS-09). Closed to every catalog role until task 47 gives it its own code.
-      { href: '/franchise/quality/safeguarding', needs: 'franchise.audit.respond' },
+      // Centre staff report a safeguarding concern with the catalog code of task 45; the case
+      // itself stays with the HQ safeguarding roles (OPS-09, REG-04).
+      { href: '/franchise/quality/safeguarding', needs: 'safeguarding.report.create' },
     ],
     openPaths: ['/franchise/search', '/franchise/help', '/franchise/notifications'],
   },

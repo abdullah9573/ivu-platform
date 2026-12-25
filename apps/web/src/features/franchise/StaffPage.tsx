@@ -1,6 +1,6 @@
 'use client';
 
-import type { CreatedInvitation, Membership as StaffMembership } from '@ivu/contracts';
+import type { Membership as StaffMembership, StaffCheck } from '@ivu/contracts';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import {
@@ -8,10 +8,8 @@ import {
   DataTable,
   Dialog,
   EmptyState,
-  RadioGroup,
   Select,
   StatusChip,
-  TextField,
   type DataTableColumn,
 } from '@/design-system';
 import { useAuth } from '@/features/auth/AuthContext';
@@ -20,7 +18,10 @@ import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { api } from '@/lib/api';
 import { formatDate } from '@/lib/format';
 import { useFranchiseLaterPhase, useStaffMemberships } from '@/lib/useApi';
+import { useStaffChecks } from './centre-queries';
+import { InviteDialog } from './InviteDialog';
 import type { StaffMember } from './model';
+import { CHECK_KIND, CHECK_OUTCOME, StaffCheckDialog } from './StaffCheckDialog';
 import {
   ComingLater,
   errorText,
@@ -38,112 +39,30 @@ const KIND: Record<StaffMembership['kind'], string> = {
   contractor: 'Contractor',
   owner: 'Owner',
 };
+/** The current check of one kind for a member, in words (or a dash when none counts). */
+function checkText(
+  checks: StaffCheck[] | undefined,
+  memberId: string,
+  kinds: StaffCheck['kind'][],
+) {
+  const found = (checks ?? []).filter(
+    (c) => c.current && c.membershipId === memberId && kinds.includes(c.kind),
+  );
+  if (found.length === 0) return <span className="muted">None recorded</span>;
+  return found
+    .map(
+      (c) =>
+        `${CHECK_KIND[c.kind]}: ${CHECK_OUTCOME[c.outcome]}${c.expiresOn ? ` until ${formatDate(c.expiresOn)}` : ''}`,
+    )
+    .join('; ');
+}
+
 /** Reason codes for ending access (task 3 contract: a code, never free text, AUD-5). */
 const END_REASONS = [
   { value: 'contract_ended', label: 'Their contract ended' },
   { value: 'left_organisation', label: 'They left the franchise' },
   { value: 'role_not_needed', label: 'The role is no longer needed' },
 ];
-
-function InviteDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const viewer = useViewer();
-  const [email, setEmail] = useState('');
-  const [kind, setKind] = useState<'staff' | 'contractor'>('staff');
-  const [title, setTitle] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState('');
-  const [created, setCreated] = useState<CreatedInvitation | null>(null);
-  const [key, afterError] = useWriteKey();
-
-  const send = async () => {
-    if (!/^\S+@\S+\.\S+$/.test(email.trim())) {
-      setError('Enter an email address, like name@example.com.');
-      return;
-    }
-    setError('');
-    setBusy(true);
-    setFailed('');
-    try {
-      const answer = await api.inviteStaff(
-        viewer,
-        { kind, email: email.trim(), ...(title.trim() ? { title: title.trim() } : {}) },
-        key,
-      );
-      setCreated(answer);
-      onDone();
-    } catch (e) {
-      afterError(e);
-      setFailed(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (created)
-    return (
-      <Dialog open title="Invitation created" onClose={onClose}>
-        {/* TODO(M1-7): the invitation is emailed once notifications exist; then no code is shown. */}
-        {created.token ? (
-          <>
-            <p>
-              Give this invitation code to the person yourself. It is shown only once, works only
-              for the email you entered, and ends on {formatDate(created.expiresAt)}.
-            </p>
-            <p>
-              <code className="invitation-code">{created.token}</code>
-            </p>
-          </>
-        ) : (
-          <p>
-            This invitation was already created, so its code is not shown again. If the code is
-            lost, ask support to revoke the invitation, then invite the person again.
-          </p>
-        )}
-        <p>After they accept, ask for their role. A second sign-in step is needed for staff.</p>
-        <div className="row">
-          <Button variant="primary" onClick={onClose}>
-            Close
-          </Button>
-        </div>
-      </Dialog>
-    );
-
-  return (
-    <Dialog open title="Invite a staff member" onClose={onClose}>
-      <TextField
-        label="Email"
-        type="email"
-        value={email}
-        error={error}
-        autoComplete="off"
-        onChange={(e) => setEmail(e.target.value)}
-      />
-      <RadioGroup
-        legend="They will work as"
-        options={[
-          { value: 'staff', label: KIND.staff },
-          { value: 'contractor', label: KIND.contractor },
-        ]}
-        value={kind}
-        onChange={(v) => setKind(v as 'staff' | 'contractor')}
-      />
-      <TextField
-        label="Job title (optional)"
-        value={title}
-        maxLength={200}
-        onChange={(e) => setTitle(e.target.value)}
-      />
-      {failed ? <Failed message={failed} /> : null}
-      <div className="row">
-        <Button variant="primary" onClick={() => void send()} disabled={busy}>
-          {busy ? 'Sending' : 'Send invitation'}
-        </Button>
-        <Button onClick={onClose}>Cancel</Button>
-      </div>
-    </Dialog>
-  );
-}
 
 function EndDialog({
   membership,
@@ -208,7 +127,8 @@ function EndDialog({
  * Staff of the centre (SRS OPS-05; task 3 contract), laid out as screen design 07 page 11: add a
  * person by invitation, see each person with their name and remove a person's access. Names are
  * shown only to same-tenant staff administrators (owner decision 2026-12-21); emails never are.
- * Training, background checks and reminders are later-phase.
+ * Training, background checks and certifications are recorded per person (staff checks, OPS-05,
+ * FMS-07); training reminders are later-phase.
  */
 export function StaffPage({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
   const q = useStaffMemberships();
@@ -218,6 +138,8 @@ export function StaffPage({ laterPhase = showLaterPhaseData() }: { laterPhase?: 
   const client = useQueryClient();
   const [inviting, setInviting] = useState(false);
   const [ending, setEnding] = useState<StaffMember | null>(null);
+  const [checking, setChecking] = useState<StaffMember | null>(null);
+  const checks = useStaffChecks();
   const [done, setDone] = useState('');
   const refresh = () =>
     client.invalidateQueries({ queryKey: ['franchise', viewer.tenantId, 'memberships'] });
@@ -243,12 +165,16 @@ export function StaffPage({ laterPhase = showLaterPhaseData() }: { laterPhase?: 
     {
       key: 'training',
       label: 'Training',
-      render: (m) => (m.status === 'ended' ? '' : <span className="muted">Coming later</span>),
+      render: (m) =>
+        m.status === 'ended'
+          ? ''
+          : checkText(checks.data?.items, m.id, ['training', 'certification']),
     },
     {
       key: 'checks',
       label: 'Checks',
-      render: (m) => (m.status === 'ended' ? '' : <span className="muted">Coming later</span>),
+      render: (m) =>
+        m.status === 'ended' ? '' : checkText(checks.data?.items, m.id, ['background_check']),
     },
     {
       key: 'validTo',
@@ -273,17 +199,29 @@ export function StaffPage({ laterPhase = showLaterPhaseData() }: { laterPhase?: 
       label: 'Action',
       // The API refuses to end the caller's own access; the button is hidden for it too.
       render: (m) =>
-        m.status !== 'ended' && m.personId !== viewer.personId ? (
-          <Button
-            onClick={() => {
-              setDone('');
-              setEnding(m);
-            }}
-          >
-            Remove access
-          </Button>
-        ) : (
+        m.status === 'ended' ? (
           '—'
+        ) : (
+          <div className="row">
+            <Button
+              onClick={() => {
+                setDone('');
+                setChecking(m);
+              }}
+            >
+              Record a check
+            </Button>
+            {m.personId !== viewer.personId ? (
+              <Button
+                onClick={() => {
+                  setDone('');
+                  setEnding(m);
+                }}
+              >
+                Remove access
+              </Button>
+            ) : null}
+          </div>
         ),
     },
   ];
@@ -311,6 +249,16 @@ export function StaffPage({ laterPhase = showLaterPhaseData() }: { laterPhase?: 
           onClose={() => setInviting(false)}
           onDone={() => {
             setDone('Invitation created.');
+          }}
+        />
+      ) : null}
+      {checking ? (
+        <StaffCheckDialog
+          member={checking}
+          onClose={() => setChecking(null)}
+          onDone={() => {
+            setChecking(null);
+            setDone('Check saved.');
           }}
         />
       ) : null}

@@ -186,7 +186,7 @@ Columns: **ID**, **screen and route**, **who** (role from the role catalog), **w
 | SUP-02 | Sensitive cases | `support_specialist` | Counselling and sensitive cases, assignment-only access | CMS-SVC-02 | None: design system + 07-12 | `/sensitive-cases*` | Ready |
 | SUP-03 | Accessibility request to accommodation | `support_specialist` | Record, end or replace accommodations from a case | CMS-SVC-02, CMS-SIS-01, NFR-06 | None: design system + 06-04 | `/accessibility-cases/{ticketId}/accommodations*` | Ready |
 | SUP-04 | Appointments and service-level timers | Centre support | Booking, timers, escalation to HQ | OPS-09 | 07-12 | None (Phase 4) | Hold: Phase 4 |
-| SAF-01 | Report a concern (centre staff) `/franchise/quality/safeguarding` | Centre staff | Report form and receipt | REG-04, OPS-09 | None: design system + 07-12 | `POST /tenants/{t}/safeguarding-reports`, `GET .../{reportId}` (no list route) | Ready (rewire) |
+| SAF-01 | Report a concern (centre staff) `/franchise/quality/safeguarding` | Centre staff | Report form and receipt | REG-04, OPS-09 | None: design system + 07-12 | `POST /tenants/{t}/safeguarding-reports`, `GET .../{reportId}` (no list route) | Done (FE-5a) |
 | SAF-02 | Designated officer queue (tab of `/hq/security`) | `safeguarding_officer` | Cases, notes, closure | REG-04, OPS-09 | 07-09 | `/safeguarding-cases*` | Done |
 | SAF-03 | Case assignment (tab of `/hq/security`) | `safeguarding_lead` | Grant case access to an eligible officer | REG-04 | 07-09 | `/safeguarding-case-assignments*` | Done |
 | SAF-04 | Designated officer and alternate | `safeguarding_lead` | See and set the designation | REG-04 | 07-09 | `GET /safeguarding-designations/current`, `POST /safeguarding-designations` | Ready |
@@ -203,13 +203,13 @@ Columns: **ID**, **screen and route**, **who** (role from the role catalog), **w
 |---|---|---|---|---|---|---|---|
 | CEN-01 | Dashboard `/franchise` | `franchise_admin`, `centre_manager` | Territory, contract, funnel, learners, compliance, tickets | OPS-01 | 07-01 | `GET /franchises/{t}/dashboard`; fees and royalties widgets M2-49 | Done |
 | CEN-02 | Leads and students `/franchise/leads` | `counsellor` | Capture with consent, progress, duplicate check, consent withdrawal | OPS-02 | 07-04 | `/tenants/{t}/leads*` | Done |
-| CEN-03 | Daily lead limit | `franchise_admin` | See and set the daily lead cap | OPS-02 | None: design system + 07-04 | `GET/PUT /tenants/{t}/lead-daily-cap` | Ready |
+| CEN-03 | Daily lead limit | `franchise_admin` | See and set the daily lead cap | OPS-02 | None: design system + 07-04 | `GET/PUT /tenants/{t}/lead-daily-cap` | Ready, but the routes check `franchise.lifecycle.activate` (HQ `franchise_director`) on the franchise tenant: no centre role can read or set it, so this belongs in the HQ console (owner question, FE-5a) |
 | CEN-04 | Applications `/franchise/applications`, `/[id]` | `admissions_officer`, `counsellor` | Documents, eligibility checks, exception request, decisions, offers, conditions, waiver requests, reassign | OPS-03, CMS-ADM-03, CMS-ADM-04 | 06-01, 02-18 | `/tenants/{t}/applications/{id}/eligibility*`, `/decisions`, `/offers*`, `/reassign`, `/documents/{d}/download` | Ready (rewire) |
-| CEN-05 | Staff `/franchise/staff` | `franchise_admin` | Invite, end membership, revoke invitation, set-up link | OPS-05 | 07-11 | `/tenants/{t}/memberships*`, `/invitations*` | Done (revoke invitation in FE-5) |
-| CEN-06 | Student transfers `/franchise/transfers` | `franchise_admin` | Accept, decline or comment on a transfer | OPS-06 | None: design system + 07-04 | `GET /tenants/{t}/transfers`, `.../{id}/acceptance`, `/decline`, `/comment` | Ready (rewire) |
+| CEN-05 | Staff `/franchise/staff` | `franchise_admin` | Invite, end membership, revoke invitation, set-up link | OPS-05 | 07-11 | `/tenants/{t}/memberships*`, `/invitations*` | Done (revoke invitation: FE-5a) |
+| CEN-06 | Student transfers `/franchise/transfers` | `franchise_admin` | Accept, decline or comment on a transfer | OPS-06 | None: design system + 07-04 | `GET /tenants/{t}/transfers`, `.../{id}/acceptance`, `/decline`, `/comment` | Done (FE-5a) |
 | CEN-07 | Support cases `/franchise/support` | `support_agent` | Tickets for this centre (shares SUP-01) | OPS-09, CMS-SVC-02 | 07-12 | `/tenants/{t}/support-tickets*` | Ready |
 | CEN-08 | Compliance and contract `/franchise/quality` | `franchise_admin` | Contract summary, renewal items, audit findings | FMS-06, FMS-10, REG-05 | 07-06 | No franchise-side read of the agreement or renewal (the code `franchise.agreement.read` has no route); audits Phase 4 | Wait: needs a backend task |
-| CEN-09 | Staff checks | `franchise_admin` | Record training and lawful background checks; expiry | OPS-05, FMS-07 | 07-11 | `GET/POST /tenants/{t}/staff-checks` | Ready |
+| CEN-09 | Staff checks | `franchise_admin` | Record training and lawful background checks; expiry | OPS-05, FMS-07 | 07-11 | `GET/POST /tenants/{t}/staff-checks` | Done (FE-5a; the evidence upload of a passed training or certification: FE-5b) |
 | CEN-10 | Centre and rooms `/franchise/centres` | `centre_manager` | Rooms, equipment, capacity, hours, bookings | OPS-04 | 07-10 | None (Phase 4) | Hold: Phase 4 |
 | CEN-11 | Brand assets `/franchise/centres/brand-assets` | `franchise_admin` | Approved logos and templates | OPS-10 | 07-16 | None (Phase 4) | Hold: Phase 4 |
 | CEN-12 | Exam sessions `/franchise/exams` | `invigilator`, `centre_manager` | Open a session, identity checks, incidents | HEF-08, LMS-EXAM-04 | 07-13 | None (Phase 3 and 4) | Hold: Phase 4 |
@@ -306,12 +306,12 @@ Screens marked Done need no package. Each package lists its screens and a done-w
 - [ ] Help, tickets and the safeguarding report use `/v1/me/tickets` and `/v1/me/safeguarding-reports` (students after PR #147 merges).
 - [ ] The later-phase widgets on the home page stay behind `showLaterPhaseData()`.
 
-**FE-5: Centre portal admissions and operations.** Screens: CEN-03, CEN-04, CEN-05 (revoke invitation), CEN-06, CEN-09, SAF-01.
+**FE-5: Centre portal admissions and operations.** Screens: CEN-03, CEN-04, CEN-05 (revoke invitation), CEN-06, CEN-09, SAF-01. Split (2026-12-25): **FE-5a** CEN-05 revoke, CEN-06, CEN-09, SAF-01; **FE-5b** CEN-04 (the application detail commands) and the staff-check evidence upload; CEN-03 moves to the HQ console (its routes need an HQ code).
 
 - [ ] The application detail page uses the real commands: eligibility checks and evaluate, exception request, decisions, offers with conditions, condition decisions, waiver requests, offer withdrawal, reassign. The proposal types in `src/features/franchise/model.ts` are replaced by `@ivu/contracts` types.
-- [ ] Transfers use `/v1/tenants/{t}/transfers` (not the mock `franchise/transfers`).
-- [ ] The safeguarding form posts to `/v1/tenants/{t}/safeguarding-reports` and shows the receipt; there is no list (no list route).
-- [ ] The daily lead limit and staff checks are editable only by holders of the right codes.
+- [x] Transfers use `/v1/tenants/{t}/transfers` (not the mock `franchise/transfers`). (FE-5a)
+- [x] The safeguarding form posts to `/v1/tenants/{t}/safeguarding-reports` and shows the receipt; there is no list (no list route). (FE-5a)
+- [ ] The daily lead limit and staff checks are editable only by holders of the right codes. (Staff checks: FE-5a, `core.membership.manage`; the daily lead limit: HQ console, see CEN-03.)
 
 **FE-6: HQ admissions, catalog and academic structure.** Screens: OFF-01, HQ-23..27, RGY-06, RGY-07.
 
