@@ -39,6 +39,14 @@
       "approver": "test_fixture",
       "pullRequest": 109,
       "dataSha256": "f2ed0396f6a9db05fe31cdd5ce37e45f018317fa0f6b77eff0639bad8b538915"
+    },
+    {
+      "id": "fixture-m2-14-course-content",
+      "summary": "Fake course content (licenses, a new EX101 version with outcomes, a unit, activities and assets with a language variant) for the content model tests (Milestone 2 task 14); development and test databases only.",
+      "preparedBy": "lead_agent",
+      "approver": "test_fixture",
+      "pullRequest": 151,
+      "dataSha256": "26a4ac6c56f9c202f8c9641fe2993df0e6ba32c4ecbd2cede422b2b68e7d0fba"
     }
   ],
   "creditTypes": [],
@@ -138,6 +146,124 @@
           "status": "approved",
           "approval": "fixture-pilot-test-data",
           "prerequisites": []
+        },
+        {
+          "id": "019b2a01-0000-7000-8000-000000000701",
+          "versionNo": 2,
+          "creditsX100": 750,
+          "creditType": "ects",
+          "gradeScheme": null,
+          "status": "approved",
+          "approval": "fixture-m2-14-course-content",
+          "prerequisites": [],
+          "outcomes": [
+            {
+              "code": "CLO1",
+              "position": 1,
+              "description": "Example outcome: plan a weekly study schedule.",
+              "cognitiveLevel": "apply",
+              "assessed": true,
+              "programOutcomes": [
+                {
+                  "program": {
+                    "code": "EX-CERT",
+                    "version": 2
+                  },
+                  "code": "PLO1"
+                }
+              ]
+            },
+            {
+              "code": "CLO2",
+              "position": 2,
+              "description": "Example outcome: describe active reading strategies.",
+              "cognitiveLevel": "understand",
+              "assessed": false,
+              "programOutcomes": []
+            }
+          ],
+          "units": [
+            {
+              "id": "019b2a01-0000-7000-8000-000000000710",
+              "weekNo": 1,
+              "position": 1,
+              "title": "Example week 1: Getting started",
+              "activities": [
+                {
+                  "id": "019b2a01-0000-7000-8000-000000000720",
+                  "kind": "video",
+                  "title": "Example welcome video",
+                  "position": 1
+                },
+                {
+                  "id": "019b2a01-0000-7000-8000-000000000721",
+                  "kind": "reading",
+                  "title": "Example reading on study plans",
+                  "position": 2
+                },
+                {
+                  "id": "019b2a01-0000-7000-8000-000000000722",
+                  "kind": "quiz",
+                  "title": "Example check-in quiz",
+                  "position": 3
+                }
+              ],
+              "assets": [
+                {
+                  "id": "019b2a01-0000-7000-8000-000000000730",
+                  "kind": "video",
+                  "classification": "learning",
+                  "license": "example-open",
+                  "language": "en",
+                  "title": "Example welcome video",
+                  "fileId": null,
+                  "muxAssetId": null,
+                  "hasCaptions": true,
+                  "hasTranscript": true,
+                  "variantOf": null
+                },
+                {
+                  "id": "019b2a01-0000-7000-8000-000000000731",
+                  "kind": "video",
+                  "classification": "learning",
+                  "license": "example-open",
+                  "language": "ar",
+                  "title": "Example welcome video (Arabic)",
+                  "fileId": null,
+                  "muxAssetId": null,
+                  "hasCaptions": true,
+                  "hasTranscript": true,
+                  "variantOf": "019b2a01-0000-7000-8000-000000000730"
+                },
+                {
+                  "id": "019b2a01-0000-7000-8000-000000000732",
+                  "kind": "ebook",
+                  "classification": "restricted",
+                  "license": "example-restricted",
+                  "language": "en",
+                  "title": "Example licensed reading",
+                  "fileId": null,
+                  "muxAssetId": null,
+                  "hasCaptions": false,
+                  "hasTranscript": false,
+                  "variantOf": null
+                },
+                {
+                  "id": "019b2a01-0000-7000-8000-000000000733",
+                  "kind": "text",
+                  "classification": "assessment",
+                  "license": "example-open",
+                  "language": "en",
+                  "title": "Example quiz questions",
+                  "fileId": null,
+                  "muxAssetId": null,
+                  "hasCaptions": false,
+                  "hasTranscript": false,
+                  "variantOf": null
+                }
+              ]
+            }
+          ]
         }
       ]
     },
@@ -331,27 +457,53 @@
   "eligibilityRules": [
     {
       "id": "019b2a01-0000-7000-8000-000000000501",
-      "programVersion": { "code": "EX-CERT", "version": 2 },
+      "programVersion": {
+        "code": "EX-CERT",
+        "version": 2
+      },
       "versionNo": 1,
       "status": "approved",
       "effectiveFrom": "2020-01-01",
       "approval": "fixture-m1-26-eligibility-rules",
       "checks": [
-        { "code": "academic_entry", "kind": "academic", "evidence": "transcript" },
-        { "code": "english_level", "kind": "language", "evidence": "english_test" }
+        {
+          "code": "academic_entry",
+          "kind": "academic",
+          "evidence": "transcript"
+        },
+        {
+          "code": "english_level",
+          "kind": "language",
+          "evidence": "english_test"
+        }
       ]
     },
     {
       "id": "019b2a01-0000-7000-8000-000000000502",
-      "programVersion": { "code": "EX-CERT", "version": 2 },
+      "programVersion": {
+        "code": "EX-CERT",
+        "version": 2
+      },
       "versionNo": 2,
       "status": "approved",
       "effectiveFrom": "2099-01-01",
       "approval": "fixture-m1-26-eligibility-rules",
       "checks": [
-        { "code": "academic_entry", "kind": "academic", "evidence": "transcript" },
-        { "code": "english_level", "kind": "language", "evidence": "english_test" },
-        { "code": "work_experience", "kind": "experience", "evidence": "other" }
+        {
+          "code": "academic_entry",
+          "kind": "academic",
+          "evidence": "transcript"
+        },
+        {
+          "code": "english_level",
+          "kind": "language",
+          "evidence": "english_test"
+        },
+        {
+          "code": "work_experience",
+          "kind": "experience",
+          "evidence": "other"
+        }
       ]
     }
   ],
@@ -382,7 +534,10 @@
       "id": "019b2a01-0000-7000-8000-000000000611",
       "sourceInstitution": "Example Foreign College",
       "sourceCourseCode": "FC-101",
-      "sourceFramework": { "creditType": "us_semester_hour", "version": 1 },
+      "sourceFramework": {
+        "creditType": "us_semester_hour",
+        "version": 1
+      },
       "minSourceCreditsX100": 300,
       "targetCourse": "EX101",
       "status": "approved",
@@ -394,7 +549,10 @@
       "id": "019b2a01-0000-7000-8000-000000000612",
       "sourceInstitution": "Example Foreign College",
       "sourceCourseCode": "FC-102",
-      "sourceFramework": { "creditType": "us_semester_hour", "version": 1 },
+      "sourceFramework": {
+        "creditType": "us_semester_hour",
+        "version": 1
+      },
       "minSourceCreditsX100": 300,
       "targetCourse": "EX102",
       "status": "retired",
@@ -406,13 +564,36 @@
       "id": "019b2a01-0000-7000-8000-000000000613",
       "sourceInstitution": "Example Foreign College",
       "sourceCourseCode": "FC-101",
-      "sourceFramework": { "creditType": "us_semester_hour", "version": 1 },
+      "sourceFramework": {
+        "creditType": "us_semester_hour",
+        "version": 1
+      },
       "minSourceCreditsX100": 300,
       "targetCourse": "EX101",
       "status": "approved",
       "validFrom": "2020-01-01",
       "validTo": "2021-01-01",
       "approval": "fixture-m1-56-equivalence"
+    }
+  ],
+  "licenses": [
+    {
+      "id": "019b2a01-0000-7000-8000-000000000740",
+      "code": "example-open",
+      "holder": "Example Open Content Collective",
+      "terms": "Example open terms: free to use with attribution (fake fixture).",
+      "restriction": "open",
+      "expiresOn": null,
+      "approval": "fixture-m2-14-course-content"
+    },
+    {
+      "id": "019b2a01-0000-7000-8000-000000000741",
+      "code": "example-restricted",
+      "holder": "Example Publisher Ltd",
+      "terms": "Example restricted terms: enrolled learners only, until the expiry date (fake fixture).",
+      "restriction": "restricted",
+      "expiresOn": "2027-06-30",
+      "approval": "fixture-m2-14-course-content"
     }
   ]
 }

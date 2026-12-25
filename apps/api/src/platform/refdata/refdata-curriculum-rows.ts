@@ -1,6 +1,7 @@
 import { RefdataFileError } from './refdata-files.js';
 import type { RefdataSet } from './refdata-schemas.js';
 import type { AddRow, ApprovalFields } from './refdata-rows.js';
+import { contentRows } from './refdata-content-rows.js';
 
 // The curriculum rows of a validated file set (03 §2.5; Milestone 1 tasks 1,
 // 22, 26 and 56), split from refdata-rows.ts: files name related rows by
@@ -291,6 +292,7 @@ export function curriculumRows(
   courseRows(curriculum, ids, add, approvedCurriculum);
   programRows(curriculum, ids, add, approvedCurriculum);
   admissionRuleRows(curriculum, ids, add, approvedCurriculum);
+  contentRows(curriculum, ids.programVersionId, add, approvedCurriculum);
   return { programVersionId: ids.programVersionId };
 }
 

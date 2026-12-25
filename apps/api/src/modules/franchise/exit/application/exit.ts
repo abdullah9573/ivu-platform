@@ -11,9 +11,14 @@ import {
   type IdempotentOutcome,
   type TransactionContext,
 } from '../../../../platform/index.js';
+import {
+  closeEndedFranchiseAdmissions,
+  EXIT_ACCEPTED_PAGE,
+  listExitAcceptedApplications,
+} from '../../../admissions/index.js';
 import { readExitRefundObligations } from '../../../finance/index.js';
 import { endFranchiseAccess } from '../../../identity/index.js';
-import { endFranchiseStudentLinks } from '../../../sis/index.js';
+import { endFranchiseStudentLinks, enrolledApplicationIds } from '../../../sis/index.js';
 import {
   auditStep,
   hqContext,
@@ -35,11 +40,13 @@ import {
 //                    ends the sessions (three core transactions, each safe
 //                    to repeat), then the case is stamped, which the guard
 //                    allows only when no membership is left live;
-//   move students    sis opens a `teach_out` link from each served student
-//                    to the successor (HQ), then closes every student link
-//                    of the franchise (academic rows and the student's own
-//                    access stay as they are); the case is stamped only
-//                    when no franchise link is open;
+//   move students    admissions withdraws the franchise's catalog entries
+//                    and moves its live applications to HQ (Milestone 2
+//                    task 10); sis opens a `teach_out` link from each
+//                    served student to the successor (HQ), then closes
+//                    every student link of the franchise (academic rows and
+//                    the student's own access stay as they are); the case
+//                    is stamped only when no franchise link is open;
 //   refunds          read from finance (task 54 rules), settled through the
 //                    task 54 routes;
 //   exit             the lifecycle's two-person `-> exited` step
@@ -153,10 +160,10 @@ async function mapped<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
-    // The sis definer's refusal has its own prefix (sis.permission_denied).
+    // The sis and admissions definers' refusals have their own prefixes.
     if (error instanceof Error) {
       const text = errorText(error);
-      if (/sis\.permission_denied:/.test(text)) {
+      if (/(?:sis|admissions)\.permission_denied:/.test(text)) {
         throw new ForbiddenException({ code: 'franchise.permission_denied' });
       }
       if (/sis\.(successor_invalid|teach_out_plan_required):/.test(text)) {
@@ -315,20 +322,58 @@ export function removeExitAccess(
 }
 
 /**
- * Moves every student out of the franchise (their links close; their
- * record, enrollments and own access stay; HQ, the successor, keeps the
- * record) and stamps the case once no link is open (FMS-10, REG-06).
+ * The franchise's accepted applications still waiting for their
+ * enrollment: every page of its accepted applications (admissions), less
+ * those sis says are enrolled (D9). The database trusts this list (it
+ * cannot read sis); the step is the exit operator's only.
+ */
+async function pendingAcceptedApplications(
+  db: Database,
+  context: TransactionContext,
+  tenantId: string,
+): Promise<string[]> {
+  const pending: string[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const page = await listExitAcceptedApplications(db, context, tenantId, after);
+    const enrolled = await enrolledApplicationIds(db, context, tenantId, page);
+    pending.push(...page.filter((id) => !enrolled.has(id)));
+    if (page.length < EXIT_ACCEPTED_PAGE) return pending;
+    after = page[page.length - 1]!;
+  }
+}
+
+/**
+ * Moves every applicant and student out of the franchise: its catalog
+ * entries are withdrawn and its live applications move to HQ (task M2-10);
+ * its student links close (their record, enrollments and own access stay;
+ * HQ, the successor, keeps the record). Stamps the case once no link is
+ * open and no live application is left (FMS-10, REG-06); else 409
+ * `franchise.exit_applications_left`, and the step is run again (after a
+ * hold's release). `changed` counts the student links ended.
  */
 export function moveExitStudents(
   db: Database,
   write: OnboardingWrite,
 ): Promise<ExitOutcome<ExitStepResult>> {
-  return stampStep(db, write, 'students', (context, row) =>
-    endFranchiseStudentLinks(db, context, {
+  return stampStep(db, write, 'students', async (context, row) => {
+    const admissions = await closeEndedFranchiseAdmissions(
+      db,
+      context,
+      write.tenantId,
+      await pendingAcceptedApplications(db, context, write.tenantId),
+    );
+    const moved = await endFranchiseStudentLinks(db, context, {
       tenantId: write.tenantId,
       successorTenantId: row.successor_tenant_id,
       teachOutPlanId: row.teach_out_plan_id,
       correlationId: getCorrelationId(),
-    }),
-  );
+    });
+    // Not stamped while an application is still with the franchise (a
+    // legal hold, SEC-08, or a later batch): HQ runs the step again.
+    if (admissions.applicationsLeft > 0) {
+      throw new ConflictException({ code: 'franchise.exit_applications_left' });
+    }
+    return moved;
+  });
 }
