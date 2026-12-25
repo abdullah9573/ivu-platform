@@ -1,5 +1,5 @@
 -- Post-deploy half of the deposit offer condition (Milestone 2 task 5;
--- database design D20; pre-deploy half 20270124000100): the narrower checks
+-- database design D20; pre-deploy half 20270134000100): the narrower checks
 -- give way to the wider ones added NOT VALID before the deploy, validated
 -- here. Every existing condition has a counsellor's code, a person's
 -- method and decider, so the validation finds nothing to refuse.

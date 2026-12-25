@@ -8,7 +8,7 @@ import {
 // The deposit of an intake and which deposits are paid (Milestone 2 task 5;
 // Q-8, Decisions 55; CMS-FIN-01, CMS-FIN-02): finance's module interface for
 // admissions, and the deposit invoice's own check. Both read through
-// definers owned by fn_finance_deposits (migration 20270124000200), each in
+// definers owned by fn_finance_deposits (migration 20270134000200), each in
 // a transaction of its own (D9). Money is exact: minor units as strings.
 
 /** The deposit an intake asks for: HQ's approved deposit fee item in force. */
