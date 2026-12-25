@@ -102,9 +102,10 @@ export interface DepositCursor {
 export async function meetPaidDeposits(
   db: Database,
   cursor: DepositCursor = { after: null },
+  alert?: AlertSink,
   batchSize = PAID_DEPOSIT_BATCH,
 ): Promise<number> {
-  let met = 0;
+  const counts: StepCounts = { done: 0, failed: [] };
   let after = cursor.after;
   for (let batch = 0; batch < MAX_DEPOSIT_BATCHES; batch += 1) {
     const pending: string[] = await withTransactionContext(db, WORKER_CONTEXT, async (tx) => {
@@ -115,7 +116,7 @@ export async function meetPaidDeposits(
       return result.rows.map((row) => row.condition_id);
     });
     const paid = await readPaidDepositConditions(db, WORKER_CONTEXT, pending);
-    met += (await eachCondition(db, paid, meetOne)).done;
+    await eachCondition(db, paid, meetOne, counts);
     if (pending.length < batchSize) {
       after = null;
       break;
@@ -123,25 +124,46 @@ export async function meetPaidDeposits(
     after = pending[pending.length - 1]!;
   }
   cursor.after = after;
-  return met;
+  alertFailedSteps(alert, counts, 'deposit-meet-failed');
+  return counts.done;
 }
 
-/** Runs one condition's step in its own transaction; a failure is counted, never stops the rest. */
+/** What a run's per-condition steps did; `failed` holds the ids whose step threw. */
+interface StepCounts {
+  done: number;
+  readonly failed: string[];
+}
+
+/**
+ * Runs one condition's step in its own transaction; a failure is recorded
+ * and never stops the rest (the run raises one alert for them).
+ */
 async function eachCondition(
   db: Database,
   ids: Iterable<string>,
   step: (tx: ContextTransaction, conditionId: string) => Promise<boolean>,
-): Promise<{ done: number; failed: number }> {
-  const counts = { done: 0, failed: 0 };
+  counts: StepCounts = { done: 0, failed: [] },
+): Promise<StepCounts> {
   for (const conditionId of ids) {
     try {
       const done = await withTransactionContext(db, WORKER_CONTEXT, (tx) => step(tx, conditionId));
       if (done) counts.done += 1;
     } catch {
-      counts.failed += 1;
+      counts.failed.push(conditionId);
     }
   }
   return counts;
+}
+
+/** One alert for the steps that failed in a run: a count and a code, never an id. */
+function alertFailedSteps(alert: AlertSink | undefined, counts: StepCounts, code: string): void {
+  if (counts.failed.length === 0) return;
+  alert?.({
+    source: 'admissions',
+    code,
+    subject: String(counts.failed.length),
+    message: 'deposit condition steps failed; the next run tries them again',
+  });
 }
 
 /** Meets one paid deposit with its audit event; false when it was not open any more. */
@@ -190,18 +212,38 @@ async function failOne(tx: ContextTransaction, conditionId: string): Promise<boo
  * failure is still met while the offer stays accepted. Returns how many
  * failed.
  */
-export async function failOverdueDeposits(db: Database, batchSize = 100): Promise<number> {
-  const overdue = await withTransactionContext(db, WORKER_CONTEXT, async (tx) => {
-    const result = await tx.execute<{ condition_id: string }>(
-      sql`SELECT o.condition_id::text
-            FROM admissions.overdue_deposit_conditions(${batchSize}::integer) o`,
+export async function failOverdueDeposits(
+  db: Database,
+  alert?: AlertSink,
+  batchSize = 100,
+): Promise<number> {
+  const met: StepCounts = { done: 0, failed: [] };
+  const failed: StepCounts = { done: 0, failed: [] };
+  for (let batch = 0; batch < MAX_DEPOSIT_BATCHES; batch += 1) {
+    // Conditions whose step threw this run are left out, so they never hold
+    // up the rest.
+    const skip = [...met.failed, ...failed.failed];
+    const overdue = await withTransactionContext(db, WORKER_CONTEXT, async (tx) => {
+      const result = await tx.execute<{ condition_id: string }>(
+        sql`SELECT o.condition_id::text
+              FROM admissions.overdue_deposit_conditions(${`{${skip.join(',')}}`}::uuid[],
+                                                         ${batchSize}::integer) o`,
+      );
+      return result.rows.map((row) => row.condition_id);
+    });
+    const paid = await readPaidDepositConditions(db, WORKER_CONTEXT, overdue);
+    await eachCondition(db, paid, meetOne, met);
+    await eachCondition(
+      db,
+      overdue.filter((id) => !paid.has(id)),
+      failOne,
+      failed,
     );
-    return result.rows.map((row) => row.condition_id);
-  });
-  const paid = await readPaidDepositConditions(db, WORKER_CONTEXT, overdue);
-  await eachCondition(db, paid, meetOne);
-  const unpaid = overdue.filter((id) => !paid.has(id));
-  return (await eachCondition(db, unpaid, failOne)).done;
+    if (overdue.length < batchSize) break;
+  }
+  alertFailedSteps(alert, met, 'deposit-meet-failed');
+  alertFailedSteps(alert, failed, 'deposit-fail-failed');
+  return failed.done;
 }
 
 /**
@@ -238,8 +280,8 @@ export function depositConditionTask(context: Parameters<ModuleJobSet['build']>[
     everyMs: 5 * 60 * 1000,
     run: async () => {
       // Paid ones first, so a deposit paid on its last day is met, not failed.
-      await meetPaidDeposits(context.db, cursor);
-      await failOverdueDeposits(context.db);
+      await meetPaidDeposits(context.db, cursor, context.alert);
+      await failOverdueDeposits(context.db, context.alert);
       await alertPaidEndedDeposits(context.db, context.alert);
     },
   };
