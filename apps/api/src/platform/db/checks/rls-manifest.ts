@@ -5353,7 +5353,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // The franchise view of the HQ book (Milestone 2 task 8b): the definer for
   // app_api, the student list and the caller check for its owner only.
   'finance.franchise_hq_invoices(uuid, date, date, integer)': ['app_api'],
-  'sis.franchise_billing_students(uuid, date, date)': [FRANCHISE_VIEW_OWNER],
+  'sis.franchise_billing_students(uuid, date)': [FRANCHISE_VIEW_OWNER],
   'core.caller_holds_finance_report_permission(uuid)': [FRANCHISE_VIEW_OWNER],
   // Billing follow-ups (Milestone 2 task 7): trigger functions.
   'finance.guard_invoice_award_text()': [],

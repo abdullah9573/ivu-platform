@@ -130,7 +130,7 @@ BEGIN
    WHERE i.tenant_id = app.hq_tenant_id() AND i.status = 'issued' AND i.issued_on <= p_to
      AND i.fee_tenant_id IN (app.hq_tenant_id(), p_franchise_id)
      AND EXISTS (SELECT 1
-                   FROM sis.franchise_billing_students(p_franchise_id, p_from, p_to) AS l
+                   FROM sis.franchise_billing_students(p_franchise_id, p_to) AS l
                   WHERE l.student_id = i.bill_to_person_id AND l.valid_from <= i.issued_at
                     AND (l.valid_to IS NULL OR i.issued_at < l.valid_to))
          ) v

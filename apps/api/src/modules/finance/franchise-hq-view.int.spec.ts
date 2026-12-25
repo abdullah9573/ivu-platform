@@ -20,6 +20,7 @@ import { connect, createTestClients } from '../../platform/db/testing/test-datab
 import { MIGRATOR_ROLE } from '../../platform/db/roles.js';
 import { makeTestStudent } from '../../platform/db/testing/student-fixtures.js';
 import { LocalKeyStore } from '../../platform/key-store/testing/local-key-store.js';
+import { MemoryCacheStore } from '../../platform/cache/testing/memory-cache-store.js';
 import { createCalendar, createIntake, createSession } from '../sis/index.js';
 import {
   createFeeSchedule,
@@ -29,6 +30,14 @@ import {
 import { decideCreditNote, requestCreditNote } from './invoices/application/credit-notes.js';
 import { draftInvoice, issueInvoice } from './invoices/application/invoices.js';
 import { openAccountingPeriod } from './ledger/application/ledger-writes.js';
+import { startCheckout } from './payments/application/checkout.js';
+import { openProviderAccount } from './payments/application/provider-accounts.js';
+import { WebhookRefusalAudit } from './payments/application/webhook-refusals.js';
+import { receiveWebhook } from './payments/application/webhooks.js';
+import {
+  FakePaymentProvider,
+  signedFakeWebhook,
+} from './payments/infrastructure/fake-payment-provider.js';
 import { readFranchiseHqView } from './reports/application/franchise-hq-view.js';
 import type { FinanceWriteRequest } from './shared/application/finance-access.js';
 
@@ -46,6 +55,8 @@ const XTS = 'XTS';
 const DAY = '2027-01-10';
 const CLOCK = new Date(`${DAY}T09:00:00Z`);
 const YEAR = { periodFrom: '2027-01-01', periodTo: '2027-12-31' } as const;
+const SECRET = 'example-webhook-secret-for-tests-only-0000';
+const HQ_ACCOUNT = `acct_example_hq_${randomUUID().slice(0, 8)}`;
 
 async function problemOf(call: Promise<unknown>): Promise<{ status: number; code: unknown }> {
   try {
@@ -61,6 +72,12 @@ async function problemOf(call: Promise<unknown>): Promise<{ status: number; code
 
 describe('a franchise view of the HQ book (M2-8b, CMS-FIN-06, OPS-01)', () => {
   const keyStore = new LocalKeyStore({ nodeEnv: 'test' });
+  const provider = new FakePaymentProvider({
+    nodeEnv: 'test',
+    webhookSecret: SECRET,
+    toleranceSeconds: 300,
+    now: () => CLOCK,
+  });
   let api: DatabaseClients;
   let franchiseA: string;
   let franchiseB: string;
@@ -212,6 +229,19 @@ describe('a franchise view of the HQ book (M2-8b, CMS-FIN-06, OPS-01)', () => {
           periodEnd: '2027-12-31',
         }),
     );
+    await withTransactionContext(
+      api.writer,
+      { tenantIds: [HQ_TENANT_ID], personId: feeOfficer, scopeAll: false },
+      (tx) =>
+        openProviderAccount(tx, {
+          tenantId: HQ_TENANT_ID,
+          provider: 'fake',
+          accountRef: HQ_ACCOUNT,
+          currency: XTS,
+          timeZone: 'UTC',
+          configSecretRef: 'ivu/payments/fake/example',
+        }),
+    );
     const structure = () => {
       const key = `test-${randomUUID()}`;
       return {
@@ -306,13 +336,17 @@ describe('a franchise view of the HQ book (M2-8b, CMS-FIN-06, OPS-01)', () => {
     ).toEqual({ status: 422, code: 'finance.report_period_invalid' });
   });
 
-  /** Runs `sql` on sis links as the table owner (a transfer, as fn_sis_links writes it). */
+  /** Runs `sql` on sis links as the table owner, past its guards (test fixture only). */
   async function asLinkOwner(statements: readonly [string, unknown[]][]): Promise<void> {
     const client = await connect(MIGRATOR_ROLE, DB);
     try {
       await client.query('BEGIN');
       await client.query('ALTER TABLE sis.student_tenant_links NO FORCE ROW LEVEL SECURITY');
+      // A repair past the link guard (test fixture only): it lets the test
+      // move a link's start so that two franchises' eras meet exactly.
+      await client.query('ALTER TABLE sis.student_tenant_links DISABLE TRIGGER USER');
       for (const [text, values] of statements) await client.query(text, values);
+      await client.query('ALTER TABLE sis.student_tenant_links ENABLE TRIGGER USER');
       await client.query('ALTER TABLE sis.student_tenant_links FORCE ROW LEVEL SECURITY');
       await client.query('COMMIT');
     } finally {
@@ -328,18 +362,21 @@ describe('a franchise view of the HQ book (M2-8b, CMS-FIN-06, OPS-01)', () => {
     // At franchise A: HQ-default and A's local tuition.
     await hqInvoice(mover, HQ_TENANT_ID, hqDefault);
     await hqInvoice(mover, franchiseA, localA);
-    // The transfer: A's link closes, B's successor link opens.
+    // The move: A's link closes, then the student studies through B (its own
+    // enrollment and link, opened only now, so the eras never overlap).
     await asLinkOwner([
       [
         `UPDATE sis.student_tenant_links SET valid_to = now()
           WHERE student_id = $1 AND tenant_id = $2 AND valid_to IS NULL`,
         [mover, franchiseA],
       ],
+    ]);
+    await makeTestStudent(DB, { personId: mover, tenantId: franchiseB, intakeId });
+    await asLinkOwner([
       [
-        `INSERT INTO sis.student_tenant_links (student_id, tenant_id, valid_from, reason,
-                                               source_type, source_id)
-         VALUES ($1, $2, now() + interval '1 millisecond', 'successor', 'transfer', $3)`,
-        [mover, franchiseB, randomUUID()],
+        `UPDATE sis.student_tenant_links SET valid_from = now()
+          WHERE student_id = $1 AND tenant_id = $2 AND valid_to IS NULL`,
+        [mover, franchiseB],
       ],
     ]);
     // At franchise B: HQ-default tuition only.
@@ -410,5 +447,63 @@ describe('a franchise view of the HQ book (M2-8b, CMS-FIN-06, OPS-01)', () => {
         ),
       ),
     ).toEqual({ status: 422, code: 'finance.report_too_large' });
+  });
+
+  /** The student pays `amount` of an HQ-book invoice through checkout and the signed webhook. */
+  async function pay(student: string, invoiceId: string, amount: string): Promise<void> {
+    const key = `test-${randomUUID()}`;
+    const { start } = await startCheckout(
+      { db: api.writer, provider },
+      { personId: student },
+      {
+        key,
+        route: 'POST /v1/students/me/invoices/{invoiceId}/checkout-sessions',
+        requestHash: idempotencyRequestHash({ method: 'POST', route: '/pay', body: key }),
+      },
+      invoiceId,
+      { amountMinor: amount, disclosureId: '019b2a02-0000-7000-8000-000000000201' },
+    );
+    const { body, headers } = signedFakeWebhook(
+      SECRET,
+      {
+        id: `evt_${randomUUID()}`,
+        type: 'checkout.session.completed',
+        account: HQ_ACCOUNT,
+        data: {
+          session: `fake_cs_${start.sessionId.replaceAll('-', '')}`,
+          reference: start.sessionId,
+          payment: `fake_pi_${randomUUID().replaceAll('-', '')}`,
+          amount_minor: amount,
+          currency: XTS,
+          captured_at: String(Math.floor(CLOCK.getTime() / 1000) - 60),
+        },
+      },
+      CLOCK,
+    );
+    const counters = new MemoryCacheStore(() => CLOCK);
+    const deps = {
+      db: api.writer,
+      provider,
+      counters,
+      ratePerMinute: 10_000,
+      refusals: new WebhookRefusalAudit(api.writer, counters, () => CLOCK),
+      now: () => CLOCK,
+    };
+    expect(await receiveWebhook(deps, 'fake', body, headers)).toBe('posted');
+  }
+
+  it('shows the money HQ collected for the franchise`s students (CMS-FIN-06)', async () => {
+    const payer = randomUUID();
+    await makeTestStudent(DB, { personId: payer, tenantId: franchiseA, intakeId });
+    const invoiceId = await hqInvoice(payer, HQ_TENANT_ID, hqDefault);
+    const before = await view(officerA, [franchiseA], franchiseA, 'invoices_collected');
+    // Without a plan the whole invoice is the next installment (task 31).
+    await pay(payer, invoiceId, '100000');
+    const after = await view(officerA, [franchiseA], franchiseA, 'invoices_collected');
+    const collected = (report: typeof after) => BigInt(report.rows[0]?.[5] ?? '0');
+    expect(collected(after) - collected(before)).toBe(100000n);
+    const ageing = await view(officerA, [franchiseA], franchiseA, 'receivables_ageing');
+    // Paid in full: nothing of it is owed any more.
+    expect(ageing.rows.find((row) => row[0] === payer)).toBeUndefined();
   });
 });
