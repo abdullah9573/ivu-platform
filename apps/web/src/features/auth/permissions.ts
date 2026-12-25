@@ -260,6 +260,8 @@ export const PERMISSIONS = {
   ],
   hq: [
     'franchise.network.read',
+    'franchise.application.read',
+    'franchise.due_diligence.record',
     'franchise.application.decide',
     // Territories and contracts: the agreement routes of task 20 check this code (task 64).
     'franchise.agreement.approve',

@@ -32,6 +32,11 @@ export interface StoredApplication extends Omit<ApplicationDetail, 'allowedActio
   tenantId: string;
 }
 
+const CE_A_BSC = '00000000-0000-4000-8000-000000000ce1';
+const CE_A_MBA = '00000000-0000-4000-8000-000000000ce2';
+const CE_B_MBA = '00000000-0000-4000-8000-000000000ce9';
+const COUNSELLOR_ID = '00000000-0000-4000-8000-0000000000c1';
+
 const lead = (
   id: string,
   tenantId: string,
@@ -41,15 +46,16 @@ const lead = (
   id,
   tenantId,
   displayName,
-  programme: 'BSc Computer Science',
-  campaignSource: 'Website',
-  assignedTo: 'Counsellor',
+  catalogEntryId: CE_A_BSC,
+  campaignSource: 'website',
+  assignedMembershipId: COUNSELLOR_ID,
   status: 'new',
   consent: 'given',
   duplicateCheck: 'not_checked',
   disputeId: null,
   phoneMasked: '+10 00 ••• 0001',
-  contactAllowedBy: 'Email and phone',
+  firstContactAt: null,
+  firstContactMethod: null,
   createdAt: '2026-12-16T09:00:00Z',
   updatedAt: '2026-12-16T09:00:00Z',
   matchesElsewhere: false,
@@ -59,34 +65,45 @@ const lead = (
 
 /** Invented leads. */
 export const leads: StoredLead[] = [
-  lead('ld1', TENANT_A, 'Example Lead A', { assignedTo: null }),
+  lead('ld1', TENANT_A, 'Example Lead A', { assignedMembershipId: null }),
   lead('ld2', TENANT_A, 'Example Lead B', {
-    programme: 'MBA',
-    campaignSource: 'Open day',
+    catalogEntryId: CE_A_MBA,
+    campaignSource: 'open_day',
     status: 'contacted',
     duplicateCheck: 'none',
+    firstContactAt: '2026-12-15T13:30:00Z',
+    firstContactMethod: 'phone',
     updatedAt: '2026-12-15T13:30:00Z',
   }),
   lead('ld3', TENANT_A, 'Example Lead C', {
-    campaignSource: 'Referral',
+    campaignSource: 'referral',
     status: 'qualified',
+    firstContactAt: '2026-12-13T10:00:00Z',
+    firstContactMethod: 'email',
     matchesElsewhere: true,
     updatedAt: '2026-12-14T10:00:00Z',
   }),
   lead('ld4', TENANT_A, 'Example Lead D', {
-    programme: 'MBA',
+    catalogEntryId: CE_A_MBA,
     status: 'converted',
     duplicateCheck: 'none',
+    firstContactAt: '2026-12-11T09:00:00Z',
+    firstContactMethod: 'phone',
     updatedAt: '2026-12-12T08:15:00Z',
   }),
   lead('ld5', TENANT_A, 'Example Lead E', {
-    campaignSource: 'Social media',
-    status: 'disputed',
+    campaignSource: 'social_media',
+    status: 'qualified',
     duplicateCheck: 'duplicate',
     disputeId: 'dsp-0',
+    firstContactAt: '2026-12-09T11:45:00Z',
+    firstContactMethod: 'in_person',
     updatedAt: '2026-12-10T11:45:00Z',
   }),
-  lead('ld9', TENANT_B, 'Example Lead Other', { campaignSource: 'Website' }),
+  lead('ld9', TENANT_B, 'Example Lead Other', {
+    catalogEntryId: CE_B_MBA,
+    campaignSource: 'website',
+  }),
 ];
 
 /** Emails that stand for a lead another franchise already holds (blind-index match). */
@@ -497,10 +514,10 @@ export const sampleData: FranchiseSampleData = {
 /** Invented published catalog entries per franchise (data model 2.6 `catalog_entries`). */
 export const catalogEntries: Record<string, { id: string; title: string }[]> = {
   [TENANT_A]: [
-    { id: 'ce-1', title: 'BSc Computer Science' },
-    { id: 'ce-2', title: 'MBA' },
+    { id: CE_A_BSC, title: 'BSc Computer Science' },
+    { id: CE_A_MBA, title: 'MBA' },
   ],
-  [TENANT_B]: [{ id: 'ce-9', title: 'MBA' }],
+  [TENANT_B]: [{ id: CE_B_MBA, title: 'MBA' }],
 };
 
 /** The invented consent notice shown before a lead is added (data model 2.5 `notice_versions`). */
@@ -509,4 +526,5 @@ export const leadNotice = {
   purposeCode: 'recruitment_contact',
   title: 'How we contact people who ask about a programme',
   versionNo: 1,
+  locale: 'en',
 };

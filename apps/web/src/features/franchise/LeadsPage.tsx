@@ -5,12 +5,10 @@ import { useState } from 'react';
 import {
   Banner,
   Button,
-  Checkbox,
   DataTable,
   Dialog,
   EmptyState,
   Select,
-  TextField,
   type DataTableColumn,
 } from '@/design-system';
 import { useViewer } from '@/features/auth/useViewer';
@@ -18,13 +16,14 @@ import { api } from '@/lib/api';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { useQueryParams } from '@/lib/router';
 import { useLeadForm, useLeads } from '@/lib/useApi';
+import { AddLeadDialog, LEAD_SOURCES } from './AddLeadDialog';
 import {
+  CONTACT_METHOD,
   DUPLICATE_CHECK,
   LEAD_STATUS,
-  type ConsentMethod,
+  type ContactMethod,
   type Lead,
   type LeadCommand,
-  type NewLead,
 } from './model';
 import { CentreTabs, StudentsTab } from './CentreTabs';
 import {
@@ -36,7 +35,6 @@ import {
   Saved,
   Status,
   refusedOutright,
-  useWriteKey,
 } from './ui';
 
 /** How each lead command is offered. Whether it is offered is the server's decision. */
@@ -65,143 +63,16 @@ const COMMANDS: Record<LeadCommand, { label: string; title: string; text: string
 
 const ORDER: LeadCommand[] = ['contacted', 'qualified', 'check-duplicate', 'lost'];
 
-const SOURCES = ['Website', 'Open day', 'Referral', 'Social media', 'Event', 'Other'];
+const SOURCE_LABELS: Record<string, string> = Object.fromEntries(
+  LEAD_SOURCES.map((s) => [s.value, s.label]),
+);
 
-const blank = {
-  givenName: '',
-  familyName: '',
-  email: '',
-  catalogEntryId: '',
-  campaignSource: '',
-  method: '',
-};
-
-/** How the person agreed (data model 2.5 `consent_events.method`); `api` is for systems only. */
-const METHODS: { value: ConsentMethod; label: string }[] = [
-  { value: 'recorded_verbal', label: 'They said yes on a recorded call' },
-  { value: 'paper', label: 'They signed a paper form' },
-  { value: 'web', label: 'They agreed on a web form' },
+const CONTACT_METHODS: { value: ContactMethod; label: string }[] = [
+  { value: 'phone', label: CONTACT_METHOD.phone },
+  { value: 'email', label: CONTACT_METHOD.email },
+  { value: 'in_person', label: CONTACT_METHOD.in_person },
+  { value: 'message', label: CONTACT_METHOD.message },
 ];
-
-function AddLeadDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const viewer = useViewer();
-  const form = useLeadForm();
-  const [values, setValues] = useState(blank);
-  const [consent, setConsent] = useState(false);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState('');
-  const [key, afterError] = useWriteKey();
-  const set = (name: keyof typeof blank) => (v: string) => setValues((x) => ({ ...x, [name]: v }));
-
-  const send = async () => {
-    const found: Record<string, string> = {};
-    if (!values.givenName.trim()) found.givenName = 'Enter the given name.';
-    if (!values.familyName.trim()) found.familyName = 'Enter the family name.';
-    if (!/^\S+@\S+\.\S+$/.test(values.email.trim()))
-      found.email = 'Enter an email address, like name@example.com.';
-    if (!values.catalogEntryId) found.catalogEntryId = 'Choose a programme.';
-    if (!values.campaignSource) found.campaignSource = 'Choose where the person heard of us.';
-    // OPS-02: a lead is kept only with the person's consent to be contacted.
-    if (!consent) found.consent = 'Ask the person for consent first. Without it, do not add them.';
-    if (!values.method) found.method = 'Choose how they agreed.';
-    setErrors(found);
-    const notice = form.data?.notice;
-    if (Object.keys(found).length || !notice) return;
-    setBusy(true);
-    setFailed('');
-    try {
-      const body: NewLead = {
-        givenName: values.givenName.trim(),
-        familyName: values.familyName.trim(),
-        email: values.email.trim(),
-        catalogEntryId: values.catalogEntryId,
-        campaignSource: values.campaignSource,
-        consent: {
-          purposeCode: notice.purposeCode,
-          noticeVersionId: notice.noticeVersionId,
-          method: values.method as ConsentMethod,
-        },
-      };
-      await api.createLead(viewer, body, key);
-      onDone();
-    } catch (e) {
-      afterError(e);
-      setFailed(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Dialog open title="Add a lead" onClose={onClose}>
-      <TextField
-        label="Given name"
-        value={values.givenName}
-        error={errors.givenName}
-        autoComplete="off"
-        onChange={(e) => set('givenName')(e.target.value)}
-      />
-      <TextField
-        label="Family name"
-        value={values.familyName}
-        error={errors.familyName}
-        autoComplete="off"
-        onChange={(e) => set('familyName')(e.target.value)}
-      />
-      <TextField
-        label="Email"
-        type="email"
-        value={values.email}
-        error={errors.email}
-        autoComplete="off"
-        onChange={(e) => set('email')(e.target.value)}
-      />
-      <Select
-        label="Programme"
-        value={values.catalogEntryId}
-        error={errors.catalogEntryId}
-        onChange={set('catalogEntryId')}
-        options={(form.data?.catalogEntries ?? []).map((c) => ({ value: c.id, label: c.title }))}
-      />
-      <Select
-        label="Where they heard of us"
-        value={values.campaignSource}
-        error={errors.campaignSource}
-        onChange={set('campaignSource')}
-        options={SOURCES.map((s) => ({ value: s, label: s }))}
-      />
-      <Checkbox
-        label="The person agreed to be contacted by this franchise about IVU programmes"
-        hint={
-          form.data
-            ? `They were shown the notice "${form.data.notice.title}", version ${form.data.notice.versionNo}.`
-            : undefined
-        }
-        checked={consent}
-        error={errors.consent}
-        onChange={setConsent}
-      />
-      <Select
-        label="How they agreed"
-        value={values.method}
-        error={errors.method}
-        onChange={set('method')}
-        options={METHODS}
-      />
-      {form.error ? (
-        <Failed message="We could not load the programmes and the consent notice. Close this and try again." />
-      ) : null}
-      {failed ? <Failed message={failed} /> : null}
-      <div className="row">
-        <Button variant="primary" onClick={() => void send()} disabled={busy || !form.data}>
-          {busy ? 'Sending' : form.data ? 'Add lead' : 'Loading'}
-        </Button>
-        <Button onClick={onClose}>Cancel</Button>
-      </div>
-    </Dialog>
-  );
-}
 
 /** The message after a command, with the duplicate check's answer and nothing more (OPS-02). */
 const doneText = (command: LeadCommand, lead: Lead): { title: string; text?: string } => {
@@ -216,28 +87,54 @@ const doneText = (command: LeadCommand, lead: Lead): { title: string; text?: str
 };
 
 /** The detail of the selected lead, as the right column of screen design 07 page 04. */
-function LeadPanel({ lead, onCommand }: { lead: Lead; onCommand: (command: LeadCommand) => void }) {
+function LeadPanel({
+  lead,
+  programmeTitle,
+  onCommand,
+}: {
+  lead: Lead;
+  programmeTitle: string;
+  onCommand: (command: LeadCommand) => void;
+}) {
   const allowed = ORDER.filter((c) => lead.allowedActions.includes(c));
+  const consentLabel =
+    lead.consent === 'given' || lead.consent === 'renewed'
+      ? 'Consent given'
+      : lead.consent === 'withdrawn'
+        ? 'Consent withdrawn'
+        : lead.consent === 'refused'
+          ? 'Consent refused'
+          : lead.consent === 'expired'
+            ? 'Consent expired'
+            : 'No consent recorded';
   return (
     <aside className="detail-panel" aria-label="Selected lead">
       <span className="muted">
         {LEAD_STATUS[lead.status]} lead · {formatDateTime(lead.createdAt)}
       </span>
       <h2>{lead.displayName}</h2>
-      <span className="muted">Interested in {lead.programme}</span>
+      <span className="muted">Interested in {programmeTitle}</span>
       <dl className="facts">
         <div>
           <dt>Phone</dt>
           <dd>{lead.phoneMasked ?? 'Not given'}</dd>
         </div>
         <div>
-          <dt>Contact allowed by</dt>
-          <dd>{lead.consent === 'given' ? lead.contactAllowedBy : 'Consent withdrawn'}</dd>
+          <dt>Consent</dt>
+          <dd>{consentLabel}</dd>
         </div>
         <div>
           <dt>Came from</dt>
-          <dd>{lead.campaignSource}</dd>
+          <dd>{SOURCE_LABELS[lead.campaignSource] ?? lead.campaignSource}</dd>
         </div>
+        {lead.firstContactMethod && lead.firstContactAt ? (
+          <div>
+            <dt>First contact</dt>
+            <dd>
+              {CONTACT_METHOD[lead.firstContactMethod]} · {formatDateTime(lead.firstContactAt)}
+            </dd>
+          </div>
+        ) : null}
         <div>
           <dt>Duplicate check</dt>
           <dd>
@@ -277,7 +174,7 @@ function LeadPanel({ lead, onCommand }: { lead: Lead; onCommand: (command: LeadC
 }
 
 const sinceText = (l: Lead) =>
-  `Enquired ${formatDate(l.createdAt)} · ${l.campaignSource.toLowerCase()}`;
+  `Enquired ${formatDate(l.createdAt)} · ${(SOURCE_LABELS[l.campaignSource] ?? l.campaignSource).toLowerCase()}`;
 
 /**
  * Leads and students (SRS OPS-02, task 23), laid out as screen design 07 page 04: the tabs, the
@@ -286,6 +183,7 @@ const sinceText = (l: Lead) =>
  */
 export function LeadsPage() {
   const q = useLeads();
+  const form = useLeadForm();
   const viewer = useViewer();
   const client = useQueryClient();
   const tab = useQueryParams().get('tab') === 'students' ? 'students' : 'leads';
@@ -294,19 +192,39 @@ export function LeadsPage() {
   const [pending, setPending] = useState<{ lead: Lead; command: LeadCommand; key: string } | null>(
     null,
   );
+  const [contactMethod, setContactMethod] = useState<ContactMethod | ''>('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState<{ title: string; text?: string } | null>(null);
   const refresh = () => client.invalidateQueries({ queryKey: ['franchise', viewer.tenantId] });
+  const entryTitles = new Map(
+    (form.data?.catalogEntries ?? []).map((e) => [e.id, e.title] as const),
+  );
+  const programmeOf = (l: Lead) => entryTitles.get(l.catalogEntryId) ?? 'Programme';
 
   const confirm = async () => {
     if (!pending) return;
+    if (pending.command === 'contacted' && !contactMethod) {
+      setError('Choose how you first contacted this person.');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
-      const lead = await api.leadCommand(viewer, pending.lead.id, pending.command, pending.key);
+      const contact =
+        pending.command === 'contacted' && contactMethod
+          ? { method: contactMethod, contactedAt: new Date().toISOString() }
+          : undefined;
+      const lead = await api.leadCommand(
+        viewer,
+        pending.lead.id,
+        pending.command,
+        pending.key,
+        contact,
+      );
       setDone(doneText(pending.command, lead));
       setPending(null);
+      setContactMethod('');
       await refresh();
     } catch (e) {
       // A definite refusal gets a new key for the next try (see useWriteKey).
@@ -334,7 +252,7 @@ export function LeadsPage() {
           </Button>
         }
       />
-      <CentreTabs current={tab} leads={q.data?.length} />
+      <CentreTabs current={tab} leads={q.data?.items.length} />
       {done ? <Saved title={done.title}>{done.text}</Saved> : null}
       {adding ? (
         <AddLeadDialog
@@ -350,7 +268,8 @@ export function LeadsPage() {
         <StudentsTab />
       ) : (
         <Loaded q={q} back="/franchise" backLabel="Go to the dashboard">
-          {(leads) => {
+          {(page) => {
+            const leads = page.items;
             if (leads.length === 0)
               return <EmptyState title="No leads yet" text="New enquiries appear here." />;
             const current = leads.find((l) => l.id === selected) ?? leads[0];
@@ -373,11 +292,15 @@ export function LeadsPage() {
                   </>
                 ),
               },
-              { key: 'programme', label: 'Interested in' },
               {
-                key: 'assignedTo',
+                key: 'catalogEntryId',
+                label: 'Interested in',
+                render: (l) => programmeOf(l),
+              },
+              {
+                key: 'assignedMembershipId',
                 label: 'Counsellor',
-                render: (l) => l.assignedTo ?? 'Not assigned',
+                render: (l) => (l.assignedMembershipId ? 'Assigned' : 'Not assigned'),
               },
               {
                 key: 'status',
@@ -391,9 +314,11 @@ export function LeadsPage() {
                 {current ? (
                   <LeadPanel
                     lead={current}
+                    programmeTitle={programmeOf(current)}
                     onCommand={(c) => {
                       setDone(null);
                       setError('');
+                      setContactMethod('');
                       setPending({ lead: current, command: c, key: crypto.randomUUID() });
                     }}
                   />
@@ -409,6 +334,14 @@ export function LeadsPage() {
         onClose={() => setPending(null)}
       >
         <p>{pending ? COMMANDS[pending.command].text : null}</p>
+        {pending?.command === 'contacted' ? (
+          <Select
+            label="How you first contacted them"
+            value={contactMethod}
+            onChange={(v) => setContactMethod(v as ContactMethod)}
+            options={CONTACT_METHODS}
+          />
+        ) : null}
         {error ? <Failed message={error} /> : null}
         <div className="row">
           <Button variant="primary" onClick={() => void confirm()} disabled={busy}>

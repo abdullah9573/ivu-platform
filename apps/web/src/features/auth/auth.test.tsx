@@ -155,9 +155,9 @@ describe('auth and permission routes', () => {
   });
 });
 
-describe('deny by default in the staff and HQ portals (ASVS V4.1.3)', () => {
+describe('deny by default in the student, staff and HQ portals (ASVS V4.1.3)', () => {
   // Every code a staff or HQ menu item, page rule or page needs, so only the missing rule refuses.
-  const everyCode = (portal: 'staff' | 'hq') => [
+  const everyCode = (portal: 'student' | 'staff' | 'hq') => [
     ...new Set(
       [...PORTALS[portal].nav, ...(PORTALS[portal].pages ?? [])].flatMap((n) =>
         typeof n.needs === 'string' ? [n.needs] : [...n.needs],
@@ -165,7 +165,7 @@ describe('deny by default in the staff and HQ portals (ASVS V4.1.3)', () => {
     ),
   ];
 
-  it.each(['staff', 'hq'] as const)(
+  it.each(['student', 'staff', 'hq'] as const)(
     '%s: refuses a page with no menu item or page rule, even with every code',
     (portal) => {
       const base = PORTALS[portal].base;
@@ -186,6 +186,32 @@ describe('deny by default in the staff and HQ portals (ASVS V4.1.3)', () => {
       }
     },
   );
+
+  it('opens every built student page, and its search and notifications, to a student', () => {
+    const student = everyCode('student');
+    for (const page of [
+      '/app',
+      '/app/timetable',
+      '/app/courses',
+      '/app/courses/c1/lessons/l1',
+      '/app/courses/library',
+      '/app/tutor',
+      '/app/assignments',
+      '/app/grades',
+      '/app/fees/inv1',
+      '/app/fees/return',
+      '/app/help',
+      '/app/requests',
+      '/app/enrolment',
+      '/app/holds',
+      '/app/profile',
+      '/app/programme',
+      '/app/search',
+      '/app/notifications',
+    ]) {
+      expect(canOpen(page, 'student', student), page).toBe(true);
+    }
+  });
 
   it('still opens every built staff and HQ page for a person who holds its code', () => {
     const staff = everyCode('staff');

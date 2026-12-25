@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { ContextTransaction } from '../../../../platform/index.js';
 
 // The agreement half of the enrollment gate (Milestone 1 task 20; FMS-02,
-// FMS-03, FMS-06; the task 16 gate's TODO(M1-20)). The gate calls it, in a
+// FMS-03, FMS-06; the task 16 gate's follow-up). The gate calls it, in a
 // transaction of its own (D9), for the franchise whose agreement governs
 // the selling tenant (core.governing_franchise_id()). The definer
 // franchise.agreement_refusal() reads the agreement for any caller and

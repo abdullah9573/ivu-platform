@@ -51,7 +51,7 @@ import { settleWithProvider } from './refund-provider.js';
 // TODO(M1-29): take the withdrawal day from the student's withdrawal record
 // once course and program withdrawals exist; until then the finance officer
 // states it and the approver checks it.
-// Whose rules (Milestone 2 task 6, settling task 54's TODO(M1-51)): a
+// Whose rules (Milestone 2 task 6, settling task 54's follow-up on HQ rules): a
 // franchise book its own; on the HQ book, the franchise whose local tuition
 // was billed, and HQ's own rules for HQ default tuition (the exit work of
 // task 51 settles each franchise's obligations under its own rules).
