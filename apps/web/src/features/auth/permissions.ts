@@ -254,6 +254,8 @@ export const PERMISSIONS = {
     'sis.transfer.accept',
     // Role catalog: franchise_admin reports safeguarding concerns (task 45).
     'safeguarding.report.create',
+    // Role catalog: franchise_admin uploads staff-check certificates (task 6 purposes).
+    'core.file.upload',
     'franchise.audit.read',
     'franchise.audit.respond',
     // Role catalog: the counsellor reviews applications, verifies documents and issues offers to

@@ -296,15 +296,6 @@ export const useLeadForm = () => useFranchiseQuery(['lead-form'], (v) => api.lea
 /** The franchise's leads. */
 export const useLeads = (enabled = true) =>
   useFranchiseQuery(['leads'], (v) => api.leads(v), { enabled });
-/** Applications the franchise handles. */
-export const useFranchiseApplications = () =>
-  useFranchiseQuery(['applications'], (v) => api.franchiseApplications(v));
-/** One application. A 404 is final, so it is not retried. */
-export const useFranchiseApplication = (id: string) =>
-  useFranchiseQuery(['applications', id], (v) => api.franchiseApplication(v, id), {
-    enabled: Boolean(id),
-    retry: false,
-  });
 /** Staff memberships of the franchise, one keyset page after another. */
 export function useStaffMemberships() {
   const viewer = useViewer();

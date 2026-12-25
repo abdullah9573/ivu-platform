@@ -137,15 +137,31 @@ describe('staff checks (CEN-09, OPS-05)', () => {
     expect(await within(adviser).findByText(/Background check: Passed/)).toBeInTheDocument();
   });
 
-  it('holds a passed training until its evidence can be uploaded', async () => {
+  it('saves a passed training only with its uploaded, checked certificate', async () => {
     show('/franchise/staff', <StaffPage />, FRANCHISE_ADMIN);
     const row = (await screen.findByText('Example Adviser')).closest('tr') as HTMLElement;
     await userEvent.click(within(row).getByRole('button', { name: 'Record a check' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('radio', { name: 'Training' }));
-    expect(within(dialog).getByText('Evidence is needed')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Save check' })).toBeDisabled();
     expect(within(dialog).queryByRole('radio', { name: 'Not allowed here by law' })).toBeNull();
+    // A wrong type is refused before anything is sent.
+    const input = within(dialog).getByLabelText('Certificate');
+    await userEvent.upload(input, new File(['x'], 'notes.txt', { type: 'text/plain' }), {
+      applyAccept: false,
+    });
+    expect(await within(dialog).findByText('Choose a PDF, PNG or JPEG file.')).toBeInTheDocument();
+    const pdf = new File(['%PDF-1.4 example certificate'], 'certificate.pdf', {
+      type: 'application/pdf',
+    });
+    await userEvent.upload(within(dialog).getByLabelText('Certificate'), pdf);
+    expect(
+      await within(dialog).findByText(/certificate.pdf, checked and ready/),
+    ).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText('Date of the check'), '2026-12-01');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save check' }));
+    expect(await screen.findByText('Check saved.')).toBeInTheDocument();
+    expect(await within(row).findByText(/Training: Passed/)).toBeInTheDocument();
   });
 });
 
