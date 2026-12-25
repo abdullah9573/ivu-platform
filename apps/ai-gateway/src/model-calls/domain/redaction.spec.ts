@@ -3,6 +3,14 @@ import { foldCase, PLACEHOLDERS, redactMessages, redactText } from './redaction.
 // Redaction before the provider (Milestone 2 task 17 "redaction removes the
 // seeded personal data before the provider"). All values are fake.
 
+/**
+ * Time budget of the large-input tests (ReDoS guards). A catastrophic or
+ * quadratic pattern on these 500,000-character prompts takes minutes, so
+ * 5 seconds still catches one, while a slow shared CI runner (1.6 seconds
+ * seen on PR #169) no longer fails a linear run.
+ */
+const TIME_BUDGET_MS = 5_000;
+
 describe('redaction (SRS §19, SEC-11)', () => {
   it('removes seeded contact and identity values', () => {
     const text =
@@ -49,7 +57,7 @@ describe('redaction (SRS §19, SEC-11)', () => {
     );
     const started = performance.now();
     redactMessages(messages, terms);
-    expect(performance.now() - started).toBeLessThan(1_500);
+    expect(performance.now() - started).toBeLessThan(TIME_BUDGET_MS);
   });
 
   it('removes the caller terms case-insensitively, longest first', () => {
@@ -158,7 +166,7 @@ describe('redaction (SRS §19, SEC-11)', () => {
     }));
     const started = performance.now();
     redactMessages(messages, []);
-    expect(performance.now() - started).toBeLessThan(1_500);
+    expect(performance.now() - started).toBeLessThan(TIME_BUDGET_MS);
   });
 
   it.each([
