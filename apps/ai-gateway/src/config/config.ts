@@ -44,6 +44,37 @@ const schema = z.object({
   AUTH_ALGORITHMS: csvList(z.enum(['RS256', 'PS256', 'ES256', 'EdDSA'])).default(['RS256']),
   AUTH_CLOCK_TOLERANCE_SECONDS: z.coerce.number().int().min(0).max(60).default(10),
   AUTH_MAX_TOKEN_AGE_SECONDS: z.coerce.number().int().min(30).max(3600).default(300),
+  // The API's public keys for the signed per-request scope (task 18a): a
+  // JSON key set of 1 to 3 Ed25519 public keys, each with a kid (more than
+  // one only while a key rotates). A private key here is refused.
+  AI_CALL_SCOPE_JWKS: z
+    .string()
+    .max(4000)
+    .transform((value, ctx) => {
+      try {
+        return JSON.parse(value) as unknown;
+      } catch {
+        ctx.addIssue({ code: 'custom', message: 'must be JSON' });
+        return z.NEVER;
+      }
+    })
+    .pipe(
+      z.strictObject({
+        keys: z
+          .array(
+            z.strictObject({
+              kty: z.literal('OKP'),
+              crv: z.literal('Ed25519'),
+              x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+              kid: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+              alg: z.literal('EdDSA').optional(),
+              use: z.literal('sig').optional(),
+            }),
+          )
+          .min(1)
+          .max(3),
+      }),
+    ),
 
   // PostgreSQL as app_ai_gateway, the only login it holds (D17).
   DATABASE_HOST: host,

@@ -65,7 +65,7 @@ The `default` user is off. `valkey/start.sh` renders an ACL file from `.env` ont
 |---|---|---|
 | `api` | `ivu:api:*` | All except `@admin` and `@dangerous`, plus `INFO`, `CLIENT SETNAME/GETNAME/INFO` |
 | `worker` | `bull:*` (BullMQ's default prefix) | All except `@admin` and `@dangerous`, plus what BullMQ needs: `INFO` (version and `maxmemory-policy` checks), `CLIENT SETNAME/GETNAME/LIST/INFO` (connection names, worker discovery). Lua scripts (`EVAL`/`EVALSHA`), blocking and stream commands are in the allowed categories |
-| `ai_gateway` | `ivu:aigw:*` | `GET`, `SET`, `DEL`, `INCRBY`, `PEXPIRE` in `MULTI`/`EXEC`, `PING`, `INFO`: the AI gateway's tenant quotas and idempotency keys (Milestone 2 task 17). Created only when `VALKEY_AI_GATEWAY_PASSWORD` is set in `.env` |
+| `ai_gateway` | `ivu:aigw:*` | `GET`, `SET`, `DEL`, `INCRBY`, `PEXPIRE` in `MULTI`/`EXEC`, `PING`, `INFO`: the AI gateway's tenant quotas, idempotency keys and claimed scope token ids (Milestone 2 tasks 17, 18a). Created only when `VALKEY_AI_GATEWAY_PASSWORD` is set in `.env` |
 | `health` | none | `PING` only (container health check) |
 
 Connect: `REDISCLI_AUTH=<password> valkey-cli -h 127.0.0.1 --user api`.
@@ -78,7 +78,7 @@ The AI gateway (`apps/ai-gateway`, Milestone 2 task 17) is not started by `pnpm 
 2. Set the role's password as the superuser: `docker compose --env-file .env -f docker/compose.yaml exec postgres psql -U postgres -d ivu -c "ALTER ROLE app_ai_gateway PASSWORD '<DATABASE_AI_GATEWAY_PASSWORD from .env>'"`.
 3. Make sure `VALKEY_AI_GATEWAY_PASSWORD` is in `.env` and restart Valkey (`pnpm dev:up`), so the `ai_gateway` ACL user exists.
 
-Then `docker compose --env-file .env -f docker/compose.yaml --profile ai-gateway up -d --build ai-gateway`. It runs the fake model only; run payloads go to the emulated bucket `ivu-local-ai-payloads`. Callers need a token of the Keycloak client `ivu-ai-gateway-caller` (audience `ivu-ai-gateway`; secret in the admin console). Until the agent registry (task 18) exists, every call is refused with `agent_config_not_approved` and recorded.
+Then `docker compose --env-file .env -f docker/compose.yaml --profile ai-gateway up -d --build ai-gateway`. It runs the fake model only; run payloads go to the emulated bucket `ivu-local-ai-payloads`. Callers need a token of the Keycloak client `ivu-ai-gateway-caller` (audience `ivu-ai-gateway`; secret in the admin console). Every call also needs a scope token signed by the API: make a local key pair with `node scripts/ai-call-scope-keys.js` and put `AI_CALL_SCOPE_SIGNING_JWK` and `AI_CALL_SCOPE_JWKS` in `.env`. Until an agent version is approved in the registry (HQ routes in task 18b), every call is refused with `agent_config_not_approved` and recorded.
 
 ### Keycloak
 
