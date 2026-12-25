@@ -7,8 +7,9 @@
 // never put in a URL), and the playback reference, which only plays it once
 // signed. Callers keep both (the recording and content tables of tasks 25
 // and 31) and give the provider only the playback reference to sign. Every
-// playback is a signed, short-lived URL made for one viewer; nothing
-// playable is stored.
+// playback is a signed, short-lived URL made for one allowed viewer; anyone
+// holding it can play it until it expires, so the caller's access decision
+// and the short lifetime are the control; nothing playable is stored.
 
 /** What a signed URL points at: a video or one of its caption tracks. */
 export type VideoMediaKind = 'video' | 'caption';
@@ -18,7 +19,7 @@ export interface SignedPlaybackRequest {
   readonly kind: VideoMediaKind;
   /** The provider's playback reference of the video or caption track. */
   readonly playbackRef: string;
-  /** The person the URL is made for (bound into the signature). */
+  /** The person the URL is made for (signed, for tracing; not an access check). */
   readonly viewerId: string;
   /** When the URL stops working. */
   readonly expiresAt: Date;

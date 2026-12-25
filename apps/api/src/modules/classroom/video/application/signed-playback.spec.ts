@@ -3,9 +3,9 @@ import { FakeVideoProvider } from '../infrastructure/fake-video-provider.js';
 import { signVideoPlayback } from './signed-playback.js';
 
 // Signed playback for an allowed viewer (Milestone 2 task 26, LMS-CLASS-02):
-// every URL expires, and a URL made for one viewer is refused to anyone
-// else (a non-member gets no URL of their own: the caller's access decision
-// refuses them first). Fake data only.
+// every URL expires and its viewer cannot be changed (a non-member gets no
+// URL of their own: the caller's access decision refuses them first; a
+// leaked URL works only until it expires). Fake data only.
 
 const SECRET = 'example-video-signing-secret-for-tests-00';
 const NOW = new Date('2027-02-02T09:00:00Z');
@@ -32,11 +32,17 @@ describe('signed video playback (M2-26)', () => {
     }
   });
 
-  it('refuses a member URL handed to a non-member', async () => {
+  it('refuses a URL whose viewer was changed', async () => {
     const playback = await signVideoPlayback(fake, 300, { viewerId: MEMBER, now: NOW }, VIDEO);
     const handed = new URL(playback.url);
     handed.searchParams.set('viewer', NON_MEMBER);
     expect(fake.verify(handed.toString(), NOW)).toBe('invalid');
+  });
+
+  it('refuses a lifetime outside 60 to 900 seconds', async () => {
+    await expect(
+      signVideoPlayback(fake, 3600, { viewerId: MEMBER, now: NOW }, VIDEO),
+    ).rejects.toThrow(RangeError);
   });
 
   it('answers 503 without a provider', async () => {

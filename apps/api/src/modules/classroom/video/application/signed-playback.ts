@@ -5,9 +5,11 @@ import type { VideoProvider } from '../domain/video-provider.js';
 // SRS LMS-CLASS-02). The caller decides first who may watch (the recording
 // rules of task 31, the asset access decision of task 15 for course videos)
 // and calls this only for an allowed viewer; this step signs the video and
-// every caption track for that viewer alone, each expiring after the
-// configured time, so a URL that leaks stops working within minutes and
-// another viewer's URL is refused by the provider.
+// every caption track, each expiring after the configured time. The viewer
+// is recorded in the signature for tracing and cannot be changed, but
+// anyone holding the URL can play it until it expires (security review):
+// the access decision before signing and the short lifetime (60-900 s) are
+// the whole control, so a leaked URL stops working within minutes.
 
 /** A video's playback references, as its owning table keeps them. */
 export interface PlayableVideo {
@@ -40,6 +42,10 @@ export async function signVideoPlayback(
   viewer: { readonly viewerId: string; readonly now: Date },
   video: PlayableVideo,
 ): Promise<SignedVideoPlayback> {
+  // Short-lived only, whatever a caller passes (the config bounds the setting).
+  if (!Number.isInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 900) {
+    throw new RangeError('playback lifetime must be 60 to 900 seconds');
+  }
   if (provider === null) {
     throw new ServiceUnavailableException({ code: 'classroom.video_provider_unavailable' });
   }
