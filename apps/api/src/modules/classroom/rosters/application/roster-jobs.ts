@@ -17,10 +17,10 @@ import {
 // 16; database design D9, D13; threat model OBX-4; migrations 20270112000100
 // and 20270112000200). For every job, as app_worker:
 //
-// 1. load (the job's transaction, scoped to the job's tenant only): re-read
-//    the state through the sis definer; a record outside that tenant is not
-//    returned, so TenantJobWorker refuses the job (a forged or stale job
-//    never acts on another tenant's data);
+// 1. load (the job's transaction, scoped to the job's tenant only): every
+//    campus event runs on HQ's stream, and the sis definer returns nothing
+//    without HQ in scope, so TenantJobWorker refuses a job of any other
+//    tenant (a forged or stale job never acts outside HQ's record);
 // 2. afterCommit, in a classroom transaction of its own (never sis and
 //    classroom in one transaction, D9): apply the state through the
 //    classroom definer, which keeps only a version newer than the one it
