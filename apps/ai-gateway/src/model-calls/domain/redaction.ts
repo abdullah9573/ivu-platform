@@ -49,6 +49,13 @@ const PATTERNS: readonly (readonly [RegExp, string, ((match: string) => boolean)
   // letter (abc123456789) is still found (commit review of task 17).
   // A Pakistani CNIC (12345-1234567-1) and similar grouped identity numbers.
   [/(?<!\d)\d{5}-\d{7}-\d(?!\d)/g, PLACEHOLDERS.nationalId],
+  // An international number (+ or 00 and a country code) before the card
+  // rule, which would otherwise take a long one such as 00971 50 1234567.
+  [
+    /(?:\+|(?<!\d)00)\(?\d{1,4}\)?(?:[ .-]\(?\d{2,8}\)?){1,5}(?!\d)/g,
+    PLACEHOLDERS.phone,
+    (match) => digitCount(match) >= 9 && digitCount(match) <= 17,
+  ],
   [/(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g, PLACEHOLDERS.card],
   [/(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)/g, PLACEHOLDERS.ip],
   // Grouped phone numbers (0300-1234567, +92 300 123 4567, (021) 555-0100):
