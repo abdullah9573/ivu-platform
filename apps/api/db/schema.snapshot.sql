@@ -10266,6 +10266,23 @@ ALTER FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) OWNER TO fn_core_i
 COMMENT ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) IS 'The signed-in caller may change the tenant''s daily lead limit: HQ''s franchise permission on a tenant in scope (Milestone 1 task 23b).';
 
 --
+-- Name: caller_reads_staff_names(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = 'core.membership.manage'::text)))) WHERE ((g.tenant_id = caller_reads_staff_names.p_tenant_id) AND (m.person_id = app.person_id()) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(app.person_id())))))));
+
+ALTER FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_reads_staff_names(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) IS 'The signed-in caller is current staff of the tenant and holds core.membership.manage on it: the staff list shows names (Milestone 2 task 4).';
+
+--
 -- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -10626,6 +10643,65 @@ ALTER FUNCTION core.check_lifecycle_preconditions() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.check_lifecycle_preconditions() IS 'Row trigger: contracting needs a signed agreement; activation needs every franchise precondition and four eyes (task 21).';
+
+--
+-- Name: clear_invitation_email(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_dek uuid;
+BEGIN
+  SELECT i.email_dek_id INTO v_dek
+    FROM core.invitations i
+   WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id AND i.email_dek_id IS NOT NULL
+     AND (i.status <> 'pending' OR i.expires_at <= pg_catalog.now())
+     FOR UPDATE;
+  IF v_dek IS NULL THEN
+    RETURN NULL;
+  END IF;
+  UPDATE core.invitations i
+     SET email_enc = NULL, email_dek_id = NULL, row_version = i.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id;
+  RETURN v_dek;
+END
+$$;
+
+ALTER FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) IS 'Clears an ended invitation''s encrypted address and returns its key id to destroy (Milestone 2 task 3).';
+
+--
+-- Name: clear_invitation_email_on_erasure(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.clear_invitation_email_on_erasure() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.email_hmac IS DISTINCT FROM OLD.email_hmac THEN
+    NEW.email_enc := NULL;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.clear_invitation_email_on_erasure() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION clear_invitation_email_on_erasure(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.clear_invitation_email_on_erasure() IS 'Row trigger: clears the encrypted address when an erasure replaces the email blind index (Milestone 2 task 3).';
 
 --
 -- Name: confirm_privileged_removal_suspension(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -12544,6 +12620,54 @@ ALTER FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea
 COMMENT ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) IS 'Sets the signed-in applicant''s identity HMAC at submission (task 25, D14, D23): active persons with a live application only.';
 
 --
+-- Name: invitation_email_facts(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.invitation_email_facts(p_invitation_id uuid) RETURNS TABLE(tenant_id_out uuid, live_out boolean, email_enc_out bytea, email_dek_id_out uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT i.tenant_id,
+         i.status = 'pending' AND i.expires_at > pg_catalog.now() AND i.email_enc IS NOT NULL,
+         i.email_enc, i.email_dek_id
+    FROM core.invitations i
+   WHERE i.id = p_invitation_id AND i.tenant_id = ANY (app.tenant_ids())
+$$;
+
+ALTER FUNCTION core.invitation_email_facts(p_invitation_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION invitation_email_facts(p_invitation_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.invitation_email_facts(p_invitation_id uuid) IS 'Whether an invitation in the job''s tenant is still live, and its encrypted address (Milestone 2 task 3).';
+
+--
+-- Name: invitation_emails_to_clear(uuid, uuid, integer); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) RETURNS TABLE(tenant_id uuid, invitation_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT i.tenant_id, i.id
+    FROM core.invitations i
+   WHERE i.email_dek_id IS NOT NULL
+     AND (i.status <> 'pending' OR i.expires_at <= pg_catalog.now())
+     AND (p_after_tenant IS NULL OR (i.tenant_id, i.id) > (p_after_tenant, p_after_id))
+   ORDER BY i.tenant_id, i.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
+$$;
+
+ALTER FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) IS 'Ended invitations that still hold an encrypted address, in key order (Milestone 2 task 3).';
+
+--
 -- Name: invite_member(uuid, text, text, bytea, integer, bytea); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
 --
 
@@ -12585,6 +12709,76 @@ ALTER FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p
 --
 
 COMMENT ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) IS 'Creates an invitation (core.membership.manage); stores only the token hash (IDN-12).';
+
+--
+-- Name: invite_member_v2(uuid, text, text, bytea, integer, bytea, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_id uuid := app.uuidv7();
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT core.has_permission(v_me, p_tenant_id, 'core.membership.manage')
+     OR (p_kind = 'owner'
+         AND NOT core.has_permission(v_me, app.hq_tenant_id(), 'core.membership.manage')) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not invite members here'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The address is required now: every new invitation is emailed (the row
+  -- trigger refuses it too; checked here for a clear error first).
+  IF p_email_enc IS NULL OR pg_catalog.length(p_email_enc) = 0 OR p_email_dek_id IS NULL THEN
+    RAISE EXCEPTION 'core.invitation_invalid: an invitation needs its encrypted address'
+      USING ERRCODE = '22023';
+  END IF;
+  -- Every invitation now sends a mandatory email to an address the caller
+  -- types in, so it is limited per day (security review finding 2, OWASP
+  -- API4): per inviter, per tenant, and per address in the tenant. The
+  -- lock makes concurrent invitations of one inviter count each other.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('core.invite_member:' || v_me::text, 0));
+  IF (SELECT pg_catalog.count(*) FROM core.invitations i
+       WHERE i.invited_by = v_me AND i.created_at > pg_catalog.now() - interval '1 day') >= 50
+     OR (SELECT pg_catalog.count(*) FROM core.invitations i
+          WHERE i.tenant_id = p_tenant_id
+            AND i.created_at > pg_catalog.now() - interval '1 day') >= 200
+     OR (SELECT pg_catalog.count(*) FROM core.invitations i
+          WHERE i.tenant_id = p_tenant_id AND i.email_hmac = p_email_hmac
+            AND i.created_at > pg_catalog.now() - interval '1 day') >= 3 THEN
+    RAISE EXCEPTION 'core.invitation_rate_limited: too many invitations today'
+      USING ERRCODE = '54000';
+  END IF;
+  INSERT INTO core.invitations (tenant_id, id, kind, title, email_hmac, email_hmac_key_version,
+                                token_sha256, invited_by, expires_at, email_enc, email_dek_id)
+  VALUES (p_tenant_id, v_id, p_kind, p_title, p_email_hmac, p_email_hmac_key_version,
+          -- A token hash nobody knows: the email job replaces it with the
+          -- hash of the token it sends, so the caller never picks a token.
+          pg_catalog.sha256(pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                            || pg_catalog.uuid_send(pg_catalog.gen_random_uuid())),
+          v_me, pg_catalog.now() + interval '7 days', p_email_enc,
+          p_email_dek_id);
+  PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.created',
+                                    'core.invitation', v_id, NULL, NULL);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) IS 'Creates an invitation (core.membership.manage, limited per day) with its encrypted address for the invitation email; its token is made only by the email job (IDN-12; Milestone 2 task 3).';
 
 --
 -- Name: is_eligible_removal_approver(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -12680,6 +12874,39 @@ ALTER FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text,
 --
 
 COMMENT ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) IS 'Session denylist and per-account cut-off by last sign-in, auth_time (task 3 review B1, IDN-4).';
+
+--
+-- Name: issue_invitation_token(uuid, bytea, integer); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_token_sha256 IS NULL OR pg_catalog.length(p_token_sha256) <> 32 THEN
+    RAISE EXCEPTION 'core.invitation_invalid: a token hash is 32 bytes' USING ERRCODE = '22023';
+  END IF;
+  IF p_attempt IS NULL OR p_attempt < 1 THEN
+    RAISE EXCEPTION 'core.invitation_invalid: an attempt number is positive' USING ERRCODE = '22023';
+  END IF;
+  UPDATE core.invitations i
+     SET token_sha256 = p_token_sha256, token_attempt = p_attempt,
+         row_version = i.row_version + 1, updated_at = pg_catalog.now()
+   WHERE i.id = p_invitation_id AND i.tenant_id = ANY (app.tenant_ids())
+     AND i.status = 'pending' AND i.expires_at > pg_catalog.now() AND i.email_enc IS NOT NULL
+     AND i.token_attempt < p_attempt;
+  RETURN FOUND;
+END
+$$;
+
+ALTER FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) IS 'Stores the SHA-256 of a fresh one-time token for a live invitation in the job''s tenant (Milestone 2 task 3).';
 
 --
 -- Name: issue_offboarding_export_link(uuid, bytea); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -15673,6 +15900,31 @@ ALTER FUNCTION core.refuse_exited_checkout() OWNER TO fn_core_tenancy;
 --
 
 COMMENT ON FUNCTION core.refuse_exited_checkout() IS 'Row trigger: refuses a new checkout under an exited franchise (task 52).';
+
+--
+-- Name: refuse_invitation_without_address(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.refuse_invitation_without_address() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.email_enc IS NULL OR NEW.email_dek_id IS NULL THEN
+    RAISE EXCEPTION 'core.invitation_invalid: an invitation needs its encrypted address'
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.refuse_invitation_without_address() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refuse_invitation_without_address(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.refuse_invitation_without_address() IS 'Row trigger: refuses an invitation without its encrypted address (Milestone 2 task 3).';
 
 --
 -- Name: refuse_offboarded_resource(); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -46743,7 +46995,11 @@ CREATE TABLE core.invitations (
     row_version integer DEFAULT 1 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    email_enc bytea,
+    email_dek_id uuid,
+    token_attempt bigint DEFAULT 0 NOT NULL,
     CONSTRAINT invitations_accepted_fields CHECK ((((status = 'accepted'::text) = (accepted_at IS NOT NULL)) AND ((accepted_at IS NULL) = (accepted_person_id IS NULL)))),
+    CONSTRAINT invitations_email_enc_key CHECK (((email_enc IS NULL) OR (email_dek_id IS NOT NULL))),
     CONSTRAINT invitations_email_hmac_size CHECK ((length(email_hmac) = 32)),
     CONSTRAINT invitations_expiry CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
     CONSTRAINT invitations_key_version_positive CHECK ((email_hmac_key_version >= 1)),
@@ -46751,6 +47007,7 @@ CREATE TABLE core.invitations (
     CONSTRAINT invitations_row_version_positive CHECK ((row_version > 0)),
     CONSTRAINT invitations_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'revoked'::text, 'expired'::text]))),
     CONSTRAINT invitations_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 200)) AND (title !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT invitations_token_attempt_nonnegative CHECK ((token_attempt >= 0)),
     CONSTRAINT invitations_token_size CHECK ((length(token_sha256) = 32))
 );
 
@@ -46853,6 +47110,24 @@ COMMENT ON COLUMN core.invitations.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.invitations.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.email_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.email_enc IS 'class=confidential; the invitee''s email, encrypted under email_dek_id until the invitation ends';
+
+--
+-- Name: COLUMN invitations.email_dek_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.email_dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.token_attempt; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.token_attempt IS 'class=internal';
 
 --
 -- Name: offboarding_requests; Type: TABLE; Schema: core; Owner: app_migrator
@@ -63087,6 +63362,12 @@ CREATE TRIGGER check_file_change BEFORE INSERT OR UPDATE ON core.files FOR EACH 
 CREATE TRIGGER check_lifecycle_preconditions BEFORE INSERT OR UPDATE OF state ON core.tenant_status_changes FOR EACH ROW EXECUTE FUNCTION core.check_lifecycle_preconditions();
 
 --
+-- Name: invitations clear_email_on_erasure; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER clear_email_on_erasure BEFORE UPDATE OF email_hmac ON core.invitations FOR EACH ROW EXECUTE FUNCTION core.clear_invitation_email_on_erasure();
+
+--
 -- Name: accounts erased_account_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -63301,6 +63582,12 @@ CREATE TRIGGER refuse_under_ended_franchise BEFORE INSERT ON core.role_grants FO
 --
 
 CREATE TRIGGER refuse_unerase BEFORE UPDATE ON core.persons FOR EACH ROW EXECUTE FUNCTION core.refuse_person_unerase();
+
+--
+-- Name: invitations refuse_without_address; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_without_address BEFORE INSERT ON core.invitations FOR EACH ROW EXECUTE FUNCTION core.refuse_invitation_without_address();
 
 --
 -- Name: role_grants role_grants_catalog_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -75842,6 +76129,13 @@ REVOKE ALL ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) FROM PUBLI
 GRANT ALL ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) TO fn_admissions_lead_cap;
 
 --
+-- Name: FUNCTION caller_reads_staff_names(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) TO app_api;
+
+--
 -- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -75917,6 +76211,19 @@ REVOKE ALL ON FUNCTION core.check_file_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION core.check_lifecycle_preconditions() FROM PUBLIC;
+
+--
+-- Name: FUNCTION clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION clear_invitation_email_on_erasure(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.clear_invitation_email_on_erasure() FROM PUBLIC;
 
 --
 -- Name: FUNCTION confirm_privileged_removal_suspension(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -76203,12 +76510,34 @@ REVOKE ALL ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hm
 GRANT ALL ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) TO app_api;
 
 --
+-- Name: FUNCTION invitation_email_facts(p_invitation_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.invitation_email_facts(p_invitation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.invitation_email_facts(p_invitation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) TO app_worker;
+
+--
 -- Name: FUNCTION invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea); Type: ACL; Schema: core; Owner: fn_core_memberships
 --
 
 REVOKE ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api;
 GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api_hq;
+
+--
+-- Name: FUNCTION invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) TO app_api_hq;
 
 --
 -- Name: FUNCTION is_eligible_removal_approver(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
@@ -76239,6 +76568,13 @@ GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject t
 REVOKE ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) TO app_api;
 GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) TO app_api_hq;
+
+--
+-- Name: FUNCTION issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) TO app_worker;
 
 --
 -- Name: FUNCTION issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -77181,6 +77517,12 @@ REVOKE ALL ON FUNCTION core.refuse_access_under_ended_franchise() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION core.refuse_exited_checkout() FROM PUBLIC;
+
+--
+-- Name: FUNCTION refuse_invitation_without_address(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.refuse_invitation_without_address() FROM PUBLIC;
 
 --
 -- Name: FUNCTION refuse_offboarded_resource(); Type: ACL; Schema: core; Owner: fn_core_tenancy
@@ -85477,8 +85819,6 @@ GRANT INSERT(resource_id) ON TABLE core.idempotency_keys TO app_api_hq;
 -- Name: TABLE invitations; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE core.invitations TO app_api;
-GRANT SELECT ON TABLE core.invitations TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE core.invitations TO fn_core_memberships;
 
 --
@@ -85487,6 +85827,8 @@ GRANT SELECT,INSERT ON TABLE core.invitations TO fn_core_memberships;
 
 GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_person_links;
 GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(tenant_id) ON TABLE core.invitations TO app_api;
+GRANT SELECT(tenant_id) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.id; Type: ACL; Schema: core; Owner: app_migrator
@@ -85494,18 +85836,58 @@ GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_identity;
 
 GRANT SELECT(id) ON TABLE core.invitations TO fn_core_person_links;
 GRANT SELECT(id) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(id) ON TABLE core.invitations TO app_api;
+GRANT SELECT(id) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.kind; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(kind) ON TABLE core.invitations TO app_api;
+GRANT SELECT(kind) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.title; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(title) ON TABLE core.invitations TO app_api;
+GRANT SELECT(title) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT(email_hmac),UPDATE(email_hmac) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(email_hmac) ON TABLE core.invitations TO app_api;
+GRANT SELECT(email_hmac) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.email_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO app_api;
+GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.token_sha256; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(token_sha256) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.invited_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(invited_by) ON TABLE core.invitations TO app_api;
+GRANT SELECT(invited_by) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.expires_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(expires_at) ON TABLE core.invitations TO app_api;
+GRANT SELECT(expires_at) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.status; Type: ACL; Schema: core; Owner: app_migrator
@@ -85513,12 +85895,16 @@ GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO fn_core_identi
 
 GRANT UPDATE(status) ON TABLE core.invitations TO fn_core_memberships;
 GRANT SELECT(status),UPDATE(status) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(status) ON TABLE core.invitations TO app_api;
+GRANT SELECT(status) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.accepted_at; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(accepted_at) ON TABLE core.invitations TO fn_core_memberships;
+GRANT SELECT(accepted_at) ON TABLE core.invitations TO app_api;
+GRANT SELECT(accepted_at) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.accepted_person_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -85527,6 +85913,8 @@ GRANT UPDATE(accepted_at) ON TABLE core.invitations TO fn_core_memberships;
 GRANT UPDATE(accepted_person_id) ON TABLE core.invitations TO fn_core_memberships;
 GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_person_links;
 GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO app_api;
+GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.row_version; Type: ACL; Schema: core; Owner: app_migrator
@@ -85534,6 +85922,15 @@ GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_identity;
 
 GRANT UPDATE(row_version) ON TABLE core.invitations TO fn_core_memberships;
 GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(row_version) ON TABLE core.invitations TO app_api;
+GRANT SELECT(row_version) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.created_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(created_at) ON TABLE core.invitations TO app_api;
+GRANT SELECT(created_at) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.updated_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -85541,6 +85938,26 @@ GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.invitations TO fn_co
 
 GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_memberships;
 GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(updated_at) ON TABLE core.invitations TO app_api;
+GRANT SELECT(updated_at) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.email_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(email_enc) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.email_dek_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(email_dek_id) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.token_attempt; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(token_attempt) ON TABLE core.invitations TO fn_core_memberships;
 
 --
 -- Name: TABLE offboarding_requests; Type: ACL; Schema: core; Owner: app_migrator

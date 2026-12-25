@@ -208,7 +208,7 @@ export class EmailDeliveryJob {
 
     let providerRef: string;
     try {
-      const message = await this.compose(trigger, source, delivery, tenantId);
+      const message = await this.compose(trigger, source, delivery, tenantId, attempt);
       // The last check before the provider: this attempt still holds the
       // delivery with time to spare, else it stops without sending (S1/D2).
       const held = await this.inTenant(tenantId, (tx) =>
@@ -403,6 +403,7 @@ export class EmailDeliveryJob {
     source: Source,
     delivery: DeliveryRow,
     tenantId: string,
+    attempt: number,
   ): Promise<{ from: string; to: string; subject: string; text: string; templateCode: string }> {
     const template =
       this.templates[templateKey(delivery.templateCode, delivery.versionNo, delivery.locale)];
@@ -415,6 +416,13 @@ export class EmailDeliveryJob {
           {
             db: this.deps.db,
             deliveryId: delivery.id,
+            attempt,
+            assertLeaseHeld: async () => {
+              const held = await this.inTenant(tenantId, (tx) =>
+                this.store.leaseStillHeld(tx, tenantId, delivery.id, attempt),
+              );
+              if (!held) throw new LeaseLostError('notifications.lease_lost');
+            },
             // The key store only for a trigger that declares the need (N4).
             ...(trigger.decryptsRecipientAddress === true
               ? { decrypt: { keyStore: this.deps.keyStore, principal: EMAIL_JOB_PRINCIPAL } }
