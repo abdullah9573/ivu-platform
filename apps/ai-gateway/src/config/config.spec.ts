@@ -39,6 +39,25 @@ describe('gateway settings', () => {
     expect(message).not.toContain('not-a-secret');
   });
 
+  it('refuses a private key or a non-Ed25519 key for the call scope', () => {
+    const privateKey = {
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: 'A'.repeat(43),
+      d: 'B'.repeat(43),
+      kid: 'k',
+    };
+    const rsa = { kty: 'RSA', n: 'x', e: 'AQAB', kid: 'k' };
+    for (const key of [privateKey, rsa]) {
+      expect(() =>
+        loadGatewayConfig(gatewayEnv({ AI_CALL_SCOPE_JWKS: JSON.stringify({ keys: [key] }) })),
+      ).toThrow(/AI_CALL_SCOPE_JWKS/);
+    }
+    expect(() => loadGatewayConfig(gatewayEnv({ AI_CALL_SCOPE_JWKS: 'not json' }))).toThrow(
+      /AI_CALL_SCOPE_JWKS/,
+    );
+  });
+
   it('caps the provider attempts at three', () => {
     expect(() => loadGatewayConfig(gatewayEnv({ AI_PROVIDER_MAX_ATTEMPTS: '4' }))).toThrow(
       /AI_PROVIDER_MAX_ATTEMPTS/,

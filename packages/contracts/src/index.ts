@@ -1468,6 +1468,15 @@ export {
   type WithdrawTicketRequest,
 } from './services/helpdesk.js';
 export {
+  CALL_SCOPE_HEADER,
+  CALL_SCOPE_TOKEN_TYPE,
+  CallScopeClaimsSchema,
+  canonicalJson,
+  CallScopeSchema,
+  ModelCallBodySchema,
+  type CallScope,
+  type CallScopeClaims,
+  type ModelCallBody,
   IDEMPOTENCY_KEY_PATTERN,
   MAX_MESSAGE_LENGTH,
   MODEL_CALL_ERROR_STATUS,
