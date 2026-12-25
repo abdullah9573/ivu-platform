@@ -23,6 +23,10 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql
       - ./init:/docker-entrypoint-initdb.d:ro
+      # The Unix socket directory, shared with the one-shot cms-db-init, which
+      # logs in as the superuser through the socket (peer), since the superuser
+      # has no TCP login (init/03-hba.sh).
+      - postgres-socket:/var/run/postgresql
     healthcheck:
       # TCP on purpose: during first-time init the server listens only on the
       # Unix socket, so this check stays red until the init scripts are done.
@@ -35,3 +39,4 @@ services:
 
 volumes:
   postgres-data:
+  postgres-socket:

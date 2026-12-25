@@ -1,7 +1,7 @@
 import { Module, type DynamicModule } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
-import { AdmissionsModule } from './modules/admissions/index.js';
+import { AdmissionsModule, readDepositBillingFacts } from './modules/admissions/index.js';
 import {
   FilesModule,
   S3ObjectStorage,
@@ -250,6 +250,9 @@ function identityAndAdmissionsModules(
     // awards, invoices and credit notes (task 18).
     FinanceModule.forRoot({
       accountingExport: createAccountingExport(config),
+      // Admissions answers what a deposit invoice may bill (Milestone 2
+      // task 5); the shell wires it so finance never imports admissions.
+      depositFacts: readDepositBillingFacts,
       keyStore,
       ...(options.financeClock === undefined ? {} : { now: options.financeClock }),
       // Hosted checkout and signed webhooks (task 31): never the fake in

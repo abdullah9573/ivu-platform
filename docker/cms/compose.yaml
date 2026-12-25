@@ -12,16 +12,27 @@
 services:
   cms-db-init:
     image: ivu-local/postgres:18.7
+    # Not started by `up --wait`, which fails on any container that exits:
+    # scripts/dev-stack.sh runs it once after the stack is healthy
+    # (`compose run --rm cms-db-init`).
+    profiles: ['cms-db-init']
     entrypoint: ['bash', '/cms/init-cms-db.sh']
+    # The superuser may not log in over TCP (postgres/init/03-hba.sh), so this
+    # one-shot logs in through the shared Unix socket as the OS user postgres
+    # (peer authentication), the same way as `docker compose exec postgres psql`.
+    user: postgres
     environment:
-      PGHOST: postgres
+      PGHOST: /var/run/postgresql
       PGUSER: postgres
-      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in .env}
       CMS_MIGRATOR_PASSWORD: ${CMS_MIGRATOR_PASSWORD:?set CMS_MIGRATOR_PASSWORD in .env}
       CMS_APP_PASSWORD: ${CMS_APP_PASSWORD:?set CMS_APP_PASSWORD in .env}
     volumes:
       - ./init-cms-db.sh:/cms/init-cms-db.sh:ro
+      - postgres-socket:/var/run/postgresql
     depends_on:
       postgres:
         condition: service_healthy
     restart: 'no'
+
+volumes:
+  postgres-socket:
