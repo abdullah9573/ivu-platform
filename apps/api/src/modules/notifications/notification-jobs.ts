@@ -52,9 +52,9 @@ export const NOTIFICATION_JOB_ATTEMPTS = 10;
 
 /**
  * Every trigger of this release.
- * TODO(M1-7): add the invitation trigger, which creates the one-time token
+ * TODO(M2-3): add the invitation trigger, which creates the one-time token
  * in prepareSend() so it exists only in the email, in its own pull request
- * before task 41 (decision log 2026-12-20, review DN3).
+ * before Milestone 1 task 41 (decision log 2026-12-20, review DN3).
  */
 export const NOTIFICATION_TRIGGERS: readonly NotificationTrigger[] = [
   ROLE_GRANTED_TRIGGER,
