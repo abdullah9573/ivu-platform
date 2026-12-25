@@ -51,65 +51,6 @@ export const REMOVAL_REASONS: readonly { code: string; label: string }[] = [
 ];
 
 // ---------------------------------------------------------------------------
-// Eligibility exceptions (task 26)
-// ---------------------------------------------------------------------------
-
-// TODO(M1-43): switch to the contract when task 26 lands.
-/** An exception request on an applicant the eligibility rule did not pass (CMS-ADM-03, Q-16). */
-export interface EligibilityException {
-  id: string;
-  /** The tenant handling the application; a decision is sent under it (data model 4.3). */
-  tenantId: string;
-  applicationId: string;
-  applicationNumber: string;
-  programTitle: string;
-  /** The eligibility rule version that decided first (append-only `eligibility_decisions`). */
-  ruleVersion: string;
-  /** What the rule said: an exception exists only for a borderline or failed rule. */
-  ruleOutcome: 'not_eligible' | 'borderline';
-  /** The counsellor's reason for asking, as they wrote it. */
-  reason: string;
-  requestedBy: string;
-  requestedAt: string;
-  /**
-   * The latest append-only decision (data model 2.6): a refusal is a person-decided
-   * `not_eligible`, never an edit of the request.
-   */
-  status: 'exception_requested' | 'exception_approved' | 'not_eligible';
-  decidedBy: string | null;
-  decidedAt: string | null;
-}
-
-/** Body of an exception decision: every decision carries its reason (task 26). */
-export interface EligibilityDecisionBody {
-  reason: string;
-}
-
-// ---------------------------------------------------------------------------
-// Duplicate persons (task 25)
-// ---------------------------------------------------------------------------
-
-// TODO(M1-43): switch to the contract when task 25 lands.
-/** A possible duplicate flagged at submission: IDs only, never names (task 25). */
-export interface DuplicatePersonFlag {
-  id: string;
-  /** The person created by the new application. */
-  personId: string;
-  /** The existing person the keyed HMAC matched. */
-  matchedPersonId: string;
-  applicationNumber: string;
-  /** What matched: name and date of birth, or also the national ID. */
-  matchedOn: 'name_and_birth_date' | 'name_birth_date_and_national_id';
-  flaggedAt: string;
-  status: 'open' | 'kept_separate' | 'linked';
-  decidedBy: string | null;
-  decidedAt: string | null;
-}
-
-/** The two outcomes of a duplicate review (task 25). */
-export type DuplicateDecision = 'keep-separate' | 'link';
-
-// ---------------------------------------------------------------------------
 // Intakes and catalog (task 22)
 // ---------------------------------------------------------------------------
 

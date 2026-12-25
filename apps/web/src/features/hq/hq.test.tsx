@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { AuthProvider } from '@/features/auth/AuthContext';
@@ -173,36 +173,50 @@ describe('HQ privileged removal (task 4; two people)', () => {
   });
 });
 
-describe('eligibility exceptions (task 26; CMS-ADM-03, Q-16)', () => {
+describe('eligibility exceptions (HQ-24; task 26; CMS-ADM-03, Q-16)', () => {
   const codes = ['admissions.eligibility_exception.decide'];
 
-  it('asks for a reason and never offers the requester the decision', async () => {
+  it('decides with a reason code, needs two officers and never offers the requester', async () => {
     show('/hq/admissions/exceptions', <ExceptionsPage />, 'p-hq', codes);
     const own = await open('APP-SAMPLE-0002');
-    expect(within(own).queryByRole('button', { name: 'Approve exception' })).toBeNull();
+    expect(within(own).queryByRole('button', { name: /^Approve:/ })).toBeNull();
     const panel = await open('APP-SAMPLE-0001');
-    await userEvent.click(within(panel).getByRole('button', { name: 'Approve exception' }));
-    await userEvent.click(within(panel).getByRole('button', { name: 'Approve exception' }));
-    expect(await within(panel).findByText(/20 characters or more/)).toBeInTheDocument();
-    await userEvent.type(
-      within(panel).getByLabelText('Reason for approving'),
-      'Two years of relevant work make up for the one point.',
+    expect(within(panel).getByText('Borderline')).toBeInTheDocument();
+    expect(within(panel).getByText('Equivalent experience')).toBeInTheDocument();
+    await userEvent.click(
+      within(panel).getByRole('button', { name: 'Approve: equivalent experience' }),
     );
-    await userEvent.click(within(panel).getByRole('button', { name: 'Approve exception' }));
-    expect(await screen.findByText('Exception approved.')).toBeInTheDocument();
+    expect(await screen.findByText('Approval recorded.')).toBeInTheDocument();
+    expect(
+      await within(rowOf('APP-SAMPLE-0001')).findByText('Waiting for a second approval'),
+    ).toBeInTheDocument();
+    const again = await open('APP-SAMPLE-0001');
+    expect(within(again).queryByRole('button', { name: /^Approve:/ })).toBeNull();
   });
 });
 
-describe('duplicate persons (task 25)', () => {
+describe('duplicate persons (HQ-25; task 25)', () => {
+  const codes = ['admissions.duplicate_person.review'];
+
   it('shows references only and lets the reviewer keep the persons apart', async () => {
-    show('/hq/admissions/duplicates', <DuplicatesPage />, 'p-hq', [
-      'admissions.duplicate_person.review',
-    ]);
-    await screen.findByRole('button', { name: 'APP-SAMPLE-0003' });
-    expect(within(rowOf('APP-SAMPLE-0003')).getAllByText(/^person /)).toHaveLength(2);
-    const panel = await open('APP-SAMPLE-0003');
+    show('/hq/admissions/duplicates', <DuplicatesPage />, 'p-hq', codes);
+    await screen.findByRole('button', { name: 'Application 00005301' });
+    expect(within(rowOf('Application 00005301')).getAllByText(/^person /)).toHaveLength(2);
+    const panel = await open('Application 00005301');
     await userEvent.click(within(panel).getByRole('button', { name: 'Keep separate' }));
-    expect(await screen.findByText('Kept separate.')).toBeInTheDocument();
+    // The decided flag leaves the open queue; the saved message stays.
+    expect(await screen.findByRole('status')).toHaveTextContent('Kept separate.');
+  });
+
+  it('never lets the proposer approve their own link; another officer may', async () => {
+    show('/hq/admissions/duplicates', <DuplicatesPage />, 'p-hq', codes);
+    const own = await open('Application 00005302');
+    expect(within(own).queryByRole('button', { name: 'Approve the link' })).toBeNull();
+    cleanup();
+    show('/hq/admissions/duplicates', <DuplicatesPage />, 'p-hq-2', codes);
+    const panel = await open('Application 00005302');
+    await userEvent.click(within(panel).getByRole('button', { name: 'Approve the link' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Linked to the existing person.');
   });
 });
 
