@@ -138,11 +138,11 @@
     },
     {
       "id": "m2-12-milestone-2-catalog",
-      "summary": "Milestone 2 task 12: confirms 10 task 64 codes, adds 38 codes (curriculum, classroom, library, AI agents, kill switch, tutor, lesson review, AI governance, royalty rules, settlements, disputes, payouts, statements, arrears, financial aid, staff records, surveys, quality cases), 10 HQ roles (ai_governance_lead and settlement_approver privileged), their grantability, removability and 18 conflicts. Pending the owner's approval on the pull request.",
+      "summary": "Milestone 2 task 12: confirms 10 task 64 codes, adds 38 codes (curriculum, classroom, library, AI agents, kill switch, tutor, lesson review, AI governance, royalty rules, settlements, disputes, payouts, statements, arrears, financial aid, staff records, surveys, quality cases), 12 HQ roles (ai_governance_lead, settlement_approver and payout_officer privileged), their grantability, removability and 31 conflicts. Pending the owner's approval on the pull request.",
       "preparedBy": "lead_agent",
       "approver": "owner",
-      "pullRequest": 1,
-      "dataSha256": "1c3ac9f75c36df1a162edd334164f4a8a97ffed1c124904503c42bf003301ff7"
+      "pullRequest": 169,
+      "dataSha256": "6e009644ecb7dac5bf5e909e2956d950990e94c3c1b0fa1ee4a0dcb5206cdb90"
     }
   ],
   "permissions": [
@@ -608,7 +608,7 @@
     },
     {
       "code": "ai.agent.approve",
-      "description": "Approve an evaluated AI agent version; two different people, one academic reviewer and one AI governance lead, never its preparer (Milestone 2 task 18, Q-14; AI-TEACH-01, OPS-07).",
+      "description": "Approve an evaluated AI agent version; two different people, one AI academic reviewer (ai_academic_reviewer) and one AI governance lead, never its preparer (Milestone 2 task 18, Q-14; AI-TEACH-01, OPS-07).",
       "isSensitive": false
     },
     {
@@ -833,7 +833,7 @@
     },
     {
       "code": "finance.payout.manage",
-      "description": "Pay out posted settlements and reconcile payouts with provider statements (Milestone 2 task 48, FINF-05).",
+      "description": "Pay out posted settlements through the payout provider; reconciliation of payouts uses the task 32 reconciliation codes, never this one (Milestone 2 task 48, FINF-05).",
       "isSensitive": false
     },
     {
@@ -1190,7 +1190,8 @@
         "equivalence_approver",
         "course_author",
         "curriculum_reviewer",
-        "instructor"
+        "instructor",
+        "ai_academic_reviewer"
       ],
       "removes": []
     },
@@ -1205,16 +1206,11 @@
       "allowsGlobalScope": false,
       "requiresMfa": true,
       "isPrivileged": false,
-      "requiresApproval": true,
+      "requiresApproval": false,
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
-      "permissions": [
-        "curriculum.version.review",
-        "ai.agent.read",
-        "ai.agent.approve",
-        "ai.lesson.review"
-      ],
+      "permissions": ["curriculum.version.review", "ai.agent.read"],
       "grants": [],
       "removes": []
     },
@@ -1427,7 +1423,8 @@
         "financial_aid_officer",
         "procurement_approver",
         "quality_reviewer",
-        "instructor"
+        "instructor",
+        "ai_academic_reviewer"
       ]
     },
     {
@@ -1606,7 +1603,6 @@
         "finance.reconciliation.manage",
         "finance.royalty_rule.manage",
         "finance.dispute.manage",
-        "finance.payout.manage",
         "finance.statement.read",
         "finance.arrears.manage",
         "finance.procurement.submit"
@@ -1970,6 +1966,44 @@
       ],
       "grants": [],
       "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000012a",
+      "code": "ai_academic_reviewer",
+      "name": "AI academic reviewer",
+      "description": "HQ academic reviewer of AI: one of the two approvers of an agent version (Q-14) and the reviewer of AI-drafted lessons; granted with an approval from the start (Milestone 2 tasks 18, 40).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["ai.agent.read", "ai.agent.approve", "ai.lesson.review"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000012b",
+      "code": "payout_officer",
+      "name": "Payout officer",
+      "description": "HQ finance: pays out posted settlements and reconciles payouts; privileged, granted only through the bootstrap runbook (Milestone 2 task 48, FINF-05).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["finance.payout.manage", "finance.settlement.read", "finance.statement.read"],
+      "grants": [],
+      "removes": []
     }
   ],
   "conflicts": [
@@ -2226,14 +2260,6 @@
       "reason": "author_and_review_curriculum"
     },
     {
-      "roles": ["course_author", "academic_reviewer"],
-      "reason": "request_and_review_lessons"
-    },
-    {
-      "roles": ["ai_agent_author", "academic_reviewer"],
-      "reason": "prepare_and_approve_agent"
-    },
-    {
       "roles": ["ai_agent_author", "ai_governance_lead"],
       "reason": "prepare_and_approve_agent"
     },
@@ -2288,6 +2314,66 @@
     {
       "roles": ["hq_staff_admin", "instructor"],
       "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["course_author", "ai_academic_reviewer"],
+      "reason": "request_and_review_lessons"
+    },
+    {
+      "roles": ["ai_agent_author", "ai_academic_reviewer"],
+      "reason": "prepare_and_approve_agent"
+    },
+    {
+      "roles": ["hq_staff_admin", "ai_academic_reviewer"],
+      "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["settlement_preparer", "franchise_admin"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["settlement_preparer", "finance_officer"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["settlement_preparer", "finance_approver"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["hq_finance_officer", "franchise_admin"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["hq_finance_officer", "finance_officer"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["payout_officer", "franchise_admin"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["payout_officer", "finance_officer"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["payout_officer", "finance_approver"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["payout_officer", "hq_staff_admin"],
+      "reason": "staff_and_money"
+    },
+    {
+      "roles": ["payout_officer", "hq_network_admin"],
+      "reason": "network_and_money"
+    },
+    {
+      "roles": ["payout_officer", "franchise_director"],
+      "reason": "director_and_money"
+    },
+    {
+      "roles": ["course_author", "academic_reviewer"],
+      "reason": "author_and_review_curriculum"
     }
   ]
 }

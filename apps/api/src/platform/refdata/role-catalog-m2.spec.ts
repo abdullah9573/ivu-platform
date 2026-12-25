@@ -45,10 +45,12 @@ const NEW_ROLES = [
   'procurement_approver',
   'quality_reviewer',
   'instructor',
+  'ai_academic_reviewer',
+  'payout_officer',
 ];
 
 /** Its two privileged roles: their holders come from the bootstrap runbook (DM-5). */
-const PRIVILEGED_NEW_ROLES = ['ai_governance_lead', 'settlement_approver'];
+const PRIVILEGED_NEW_ROLES = ['ai_governance_lead', 'settlement_approver', 'payout_officer'];
 
 describe('Milestone 2 role catalog (task 12)', () => {
   it('keeps every new role HQ only, behind MFA, without all-tenant scope; the instructor on one section', () => {
@@ -90,7 +92,8 @@ describe('Milestone 2 role catalog (task 12)', () => {
     ['settlement_approver', 'hq_finance_officer'],
     ['course_author', 'curriculum_reviewer'],
     ['course_author', 'academic_reviewer'],
-    ['ai_agent_author', 'academic_reviewer'],
+    ['ai_agent_author', 'ai_academic_reviewer'],
+    ['course_author', 'ai_academic_reviewer'],
     ['ai_agent_author', 'ai_governance_lead'],
     ['procurement_approver', 'hq_finance_officer'],
   ])('keeps %s and %s apart (a preparer never approves; an author never reviews)', (a, b) => {
@@ -119,7 +122,8 @@ describe('Milestone 2 role catalog (task 12)', () => {
   });
 
   it('lets the two Q-14 approvers approve agent versions, and only HQ AI governance stop them', () => {
-    expect(holders('ai.agent.approve')).toEqual(['academic_reviewer', 'ai_governance_lead']);
+    expect(holders('ai.agent.approve')).toEqual(['ai_academic_reviewer', 'ai_governance_lead']);
+    expect(holders('ai.lesson.review')).toEqual(['ai_academic_reviewer']);
     expect(holders('ai.agent.manage')).toEqual(['ai_agent_author']);
     expect(holders('ai.kill_switch.manage')).toEqual(['ai_governance_lead']);
   });
@@ -157,7 +161,7 @@ describe('Milestone 2 role catalog (task 12)', () => {
 
   it('lets the registrar appoint academic staff and the staff admin remove them; no grantor for the privileged roles (DM-5)', () => {
     // Owner decision 2026-12-20: appointing academic staff stays with the registrar.
-    const academic = ['course_author', 'curriculum_reviewer', 'instructor'];
+    const academic = ['course_author', 'curriculum_reviewer', 'instructor', 'ai_academic_reviewer'];
     for (const code of NEW_ROLES) {
       const expectedGrantors = PRIVILEGED_NEW_ROLES.includes(code)
         ? []
@@ -176,10 +180,50 @@ describe('Milestone 2 role catalog (task 12)', () => {
   it('keeps academic appointees apart from the staff admin, as the academic reviewer is', () => {
     expect(inConflict('hq_staff_admin', 'curriculum_reviewer')).toBe(true);
     expect(inConflict('hq_staff_admin', 'instructor')).toBe(true);
+    expect(inConflict('hq_staff_admin', 'ai_academic_reviewer')).toBe(true);
   });
 
-  it('needs an approval to grant the academic reviewer, now an agent approver (Q-14)', () => {
-    expect(role('academic_reviewer').requiresApproval).toBe(true);
+  it('keeps agent approval on a new role that needs an approval to grant, not on the existing academic reviewer (Q-14)', () => {
+    expect(role('ai_academic_reviewer').requiresApproval).toBe(true);
+    expect(role('academic_reviewer').permissions).not.toContain('ai.agent.approve');
+    expect(role('academic_reviewer').requiresApproval).toBe(false);
+  });
+
+  it('puts payouts on a privileged role whose grant needs a second person (FINF-05)', () => {
+    expect(holders('finance.payout.manage')).toEqual(['payout_officer']);
+    for (const code of holders('finance.payout.manage')) {
+      expect([code, role(code).requiresApproval, role(code).isPrivileged]).toEqual([
+        code,
+        true,
+        true,
+      ]);
+    }
+  });
+
+  it('keeps every HQ role that writes settlement, payout, royalty, dispute or arrears data apart from every franchise money role', () => {
+    const writeCodes = [
+      'finance.settlement.prepare',
+      'finance.settlement.approve',
+      'finance.payout.manage',
+      'finance.payout_account.approve',
+      'finance.royalty_rule.manage',
+      'finance.royalty_rule.approve',
+      'finance.dispute.manage',
+      'finance.statement_dispute.decide',
+      'finance.arrears.manage',
+    ];
+    const franchiseMoney = ['franchise_admin', 'finance_officer', 'finance_approver'];
+    const writers = catalog.roles
+      .filter((entry) => entry.scopeLevel === 'hq')
+      .filter((entry) => entry.permissions.some((code) => writeCodes.includes(code)))
+      .map((entry) => entry.code);
+    expect(writers.length).toBeGreaterThan(0);
+    const open = writers.flatMap((hq) =>
+      franchiseMoney
+        .filter((franchise) => !inConflict(hq, franchise))
+        .map((franchise) => `${hq}/${franchise}`),
+    );
+    expect(open).toEqual([]);
   });
 
   it.each([

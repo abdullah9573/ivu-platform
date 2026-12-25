@@ -219,6 +219,8 @@ describe('reference-data sync (task 1, D2, D23)', () => {
         'procurement_approver',
         'quality_reviewer',
         'instructor',
+        'ai_academic_reviewer',
+        'payout_officer',
       ]);
     }
 

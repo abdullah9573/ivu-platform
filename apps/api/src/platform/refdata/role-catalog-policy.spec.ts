@@ -289,7 +289,6 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
       'finance.invoice.issue',
       'finance.invoice.read',
       'finance.ledger.read',
-      'finance.payout.manage',
       'finance.procurement.read',
       'finance.procurement.submit',
       // Task 32: imports statements, runs the matching, requests adjustments.
@@ -306,10 +305,13 @@ describe('role catalog: go-live roles and codes (task 65)', () => {
     );
     expect(conflictsOf('hq_finance_officer')).toEqual([
       'finance_approver',
+      // Milestone 2 task 12: the officer drafts royalty rules and works
+      // disputes and arrears, so never sits on the franchise side, and
+      // requests procurement, so never approves it or settlements.
+      'finance_officer',
+      'franchise_admin',
       'hq_finance_approver',
       'privacy_officer',
-      // Milestone 2 task 12: the officer requests procurement and prepares
-      // finance work, so never approves procurement or settlements.
       'procurement_approver',
       'security_auditor',
       'settlement_approver',

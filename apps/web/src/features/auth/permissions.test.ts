@@ -149,6 +149,8 @@ describe('permission codes and the role catalog (task 37, Decisions 17 and 22)',
       'procurement_approver',
       'quality_reviewer',
       'instructor',
+      'ai_academic_reviewer',
+      'payout_officer',
     ]);
     for (const role of catalog.roles) {
       if (withoutScreens.has(role.code)) continue;

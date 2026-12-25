@@ -179,8 +179,10 @@ describe('reference-data files (task 1, Q-13)', () => {
         'hq_finance_approver',
         'hq_network_admin',
         'security_auditor',
-        // Milestone 2 task 12: the settlement approver, like the other money approvers.
+        // Milestone 2 task 12: the settlement approver and the payout officer,
+        // like the other money approvers.
         'settlement_approver',
+        'payout_officer',
       ].sort(),
     );
     expect(conflictsOf('cms_editor')).toEqual(['cms_publisher']);
