@@ -11,7 +11,7 @@
 --    records the destruction (services.ticket_key_destructions) and returns
 --    the key id; the caller destroys the key and commits. Both ask privacy
 --    whether a privacy officer's approved erasure without a hold allows it
---    (privacy.erasure_allows_services(), 20270116000100). A ticket that is
+--    (privacy.erasure_allows_services(), 20270121000100). A ticket that is
 --    still open, or that an open appeal names, keeps the erasure's key step
 --    pending (`privacy.ticket_open`), as does a ticket a legal hold covers
 --    (services.helpdesk_ticket_held(), `privacy.legal_hold_active`) or an
@@ -21,7 +21,7 @@
 --    (privacy.person_erasure_started()), so no key is missed.
 -- 2. Retention: an accessibility case is the evidence behind the
 --    accommodations recorded from it, so its key is kept while one of them
---    still applies (sis.case_accommodation_applies(), 20270116000000). The
+--    still applies (sis.case_accommodation_applies(), 20270121000000). The
 --    retention steps get v2 copies with that one extra condition; the worker
 --    calls the v2 pair. Task 67c's functions stay (the migrator cannot
 --    revoke on a function another role owns) and no code calls them.

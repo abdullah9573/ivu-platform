@@ -9,7 +9,7 @@ import {
 
 // A person's own helpdesk ticket keys under the privacy module's approved
 // erasure (Milestone 1 task 67c follow-ups; SRS SEC-08; database design D9,
-// D14; migration 20270116000200). Each helpdesk ticket has its own data key,
+// D14; migration 20270121000200). Each helpdesk ticket has its own data key,
 // which the person's key does not cover; these steps destroy them, one per
 // services-only transaction (D9). Every definer asks privacy again whether
 // the request allows it. Safeguarding cases are never touched.
