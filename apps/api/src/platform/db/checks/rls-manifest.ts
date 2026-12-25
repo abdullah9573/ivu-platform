@@ -3178,6 +3178,8 @@ const FINANCE_PAYMENTS_OWNER = 'fn_finance_payments';
 
 /** The NOLOGIN owner of the refund notice definers (Milestone 2 task 6). */
 const FINANCE_NOTICES_OWNER = 'fn_finance_notices';
+/** Owner of the franchise view of the HQ book (Milestone 2 task 8b). */
+const FRANCHISE_VIEW_OWNER = 'fn_finance_franchise_view';
 
 /** The API reads finance documents in its tenant scope (Milestone 1 task 18). */
 const FINANCE_DOCUMENT_READERS = { app_api: ['SELECT'] } as const;
@@ -3309,8 +3311,23 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
     columnGrants: {
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'bill_to_person_id',
+        'fee_tenant_id',
+        'currency',
+        'status',
+        'issued_on',
+        'issued_at',
+        'due_on',
+      ]),
       ...apiInserts(
         [
           'tenant_id',
@@ -3370,67 +3387,107 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'invoice_id',
-      'line_no',
-      'fee_tenant_id',
-      'fee_schedule_version_id',
-      'fee_item_id',
-      'fee_kind',
-      'description',
-      'quantity',
-      'unit_amount_minor',
-      'discount_minor',
-      'student_award_id',
-      'amount_minor',
-      'tax_code_id',
-    ]),
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'invoice_id',
+        'line_no',
+        'fee_tenant_id',
+        'fee_schedule_version_id',
+        'fee_item_id',
+        'fee_kind',
+        'description',
+        'quantity',
+        'unit_amount_minor',
+        'discount_minor',
+        'student_award_id',
+        'amount_minor',
+        'tax_code_id',
+      ]),
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'invoice_id',
+        'amount_minor',
+        'fee_kind',
+        'intake_id',
+      ]),
+    },
   },
   {
     table: 'finance.invoice_line_taxes',
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'invoice_id',
-      'line_no',
-      'tax_rate_version_id',
-      'rate_bp',
-      'rounding_scope',
-      'rounding_mode',
-      'base_minor',
-      'tax_minor',
-    ]),
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'invoice_id',
+        'line_no',
+        'tax_rate_version_id',
+        'rate_bp',
+        'rounding_scope',
+        'rounding_mode',
+        'base_minor',
+        'tax_minor',
+      ]),
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', ['tenant_id', 'invoice_id', 'tax_minor']),
+    },
   },
   {
     table: 'finance.invoice_installments',
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the installments (task 31).
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'invoice_id',
-      'installment_no',
-      'due_on',
-      'amount_minor',
-    ]),
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      ...apiInserts(['tenant_id', 'invoice_id', 'installment_no', 'due_on', 'amount_minor']),
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'invoice_id',
+        'installment_no',
+        'due_on',
+        'amount_minor',
+      ]),
+    },
   },
   {
     table: 'finance.credit_notes',
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
     // refund_id: the withdrawal refund a note belongs to (Milestone 2 task 6).
-    columnGrants: apiInserts(
-      ['tenant_id', 'invoice_id', 'reason_code', 'refund_id'],
-      ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
-    ),
+    columnGrants: {
+      ...apiInserts(
+        ['tenant_id', 'invoice_id', 'reason_code', 'refund_id'],
+        ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
+      ),
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'invoice_id',
+        'status',
+        'issued_on',
+      ]),
+    },
   },
   {
     // A withdrawal's unpaid-rest note and its facts (Milestone 2 task 6
@@ -3453,30 +3510,49 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'credit_note_id',
-      'invoice_id',
-      'line_no',
-      'invoice_line_no',
-      'amount_minor',
-    ]),
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'credit_note_id',
+        'invoice_id',
+        'line_no',
+        'invoice_line_no',
+        'amount_minor',
+      ]),
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'credit_note_id',
+        'invoice_id',
+        'amount_minor',
+      ]),
+    },
   },
   {
     table: 'finance.credit_note_line_taxes',
     kind: 'T',
     scopeColumns: ['tenant_id'],
     // The payer's checkout definers read the open balance (task 31).
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'credit_note_id',
-      'line_no',
-      'tax_rate_version_id',
-      'base_minor',
-      'tax_minor',
-    ]),
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'credit_note_id',
+        'line_no',
+        'tax_rate_version_id',
+        'base_minor',
+        'tax_minor',
+      ]),
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', ['tenant_id', 'credit_note_id', 'tax_minor']),
+    },
   },
 ];
 
@@ -3562,8 +3638,13 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
     table: 'finance.payments',
     kind: 'T',
     scopeColumns: ['tenant_id', 'payer_person_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
     columnGrants: {
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', ['tenant_id', 'id', 'payment_date']),
       ...apiInserts([
         'tenant_id',
         'provider_account_id',
@@ -3587,16 +3668,28 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
     table: 'finance.payment_allocations',
     kind: 'T',
     scopeColumns: ['tenant_id'],
-    grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_PAYMENTS_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'payment_id',
-      'invoice_id',
-      'currency',
-      'amount_minor',
-      'reverses_allocation_id',
-      'journal_entry_id',
-    ]),
+    grants: {
+      ...FINANCE_DOCUMENT_READERS,
+      [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
+    },
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'payment_id',
+        'invoice_id',
+        'currency',
+        'amount_minor',
+        'reverses_allocation_id',
+        'journal_entry_id',
+      ]),
+      // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
+      [FRANCHISE_VIEW_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'payment_id',
+        'invoice_id',
+        'amount_minor',
+      ]),
+    },
   },
 ];
 
@@ -4814,6 +4907,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LINK_RELEASE_OWNER,
   ],
   'app.person_id()': [
+    FRANCHISE_VIEW_OWNER,
     ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
@@ -4853,6 +4947,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_ENROLLMENT_OWNER,
   ],
   'app.hq_tenant_id()': [
+    FRANCHISE_VIEW_OWNER,
     ...ALL_LOGIN_ROLES,
     AI_REGISTRY_OWNER,
     TENANCY_OWNER,
@@ -5278,7 +5373,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // fn_finance_ledger; the idempotency purge is owned by fn_finance_retention.
   'finance.divide_rounded(numeric, numeric, text)': ['app_api'],
   'finance.document_actor()': ['app_api'],
-  'finance.invoice_total_minor(uuid, uuid)': ['app_api', FINANCE_PAYMENTS_OWNER],
+  'finance.invoice_total_minor(uuid, uuid)': [
+    'app_api',
+    FINANCE_PAYMENTS_OWNER,
+    FRANCHISE_VIEW_OWNER,
+  ],
   'finance.check_invoice_issue(finance.invoices)': ['app_api'],
   'finance.check_credit_note_issue(finance.credit_notes)': ['app_api'],
   'finance.number_is_allocated(uuid, text, text, text, date)': ['app_api'],
@@ -5348,6 +5447,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.guard_reconciliation_run_refunds()': [],
   'finance.require_refund_sender(uuid, uuid)': ['app_api'],
   'core.caller_holds_refund_permission(uuid, text)': ['app_api'],
+  // The franchise view of the HQ book (Milestone 2 task 8b): the definer for
+  // app_api, the student list and the caller check for its owner only.
+  'finance.franchise_hq_invoices(uuid, date, date, integer)': ['app_api'],
+  'sis.franchise_billing_students(uuid, date)': [FRANCHISE_VIEW_OWNER],
+  'core.caller_holds_finance_report_permission(uuid)': [FRANCHISE_VIEW_OWNER],
   // Billing follow-ups (Milestone 2 task 7): trigger functions.
   'finance.guard_invoice_award_text()': [],
   'finance.match_checkout_award()': [],

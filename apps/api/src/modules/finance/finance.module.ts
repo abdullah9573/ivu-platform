@@ -35,6 +35,7 @@ import { StatementFilesController } from './reconciliation/api/statement-files.c
 import { RefundRulesController } from './refunds/api/refund-rules.controller.js';
 import { RefundsController } from './refunds/api/refunds.controller.js';
 import { ReportsController } from './reports/api/reports.controller.js';
+import { FranchiseHqViewController } from './reports/api/franchise-hq-view.controller.js';
 import type { StatementParser } from './reconciliation/domain/statement-parser.js';
 
 /** Injection token of the process's AccountingExport (FINF-06). */
@@ -92,6 +93,7 @@ export class FinanceModule {
         RefundsController,
         RefundRulesController,
         ReportsController,
+        FranchiseHqViewController,
       ],
       providers: [
         { provide: ACCOUNTING_EXPORT, useValue: options.accountingExport },
