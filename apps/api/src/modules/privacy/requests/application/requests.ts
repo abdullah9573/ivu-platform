@@ -411,6 +411,13 @@ export async function rejectRequest(
   return stepRequest(db, request, {
     action: 'privacy.dsr_request.rejected',
     reasonCode: request.body.refusalBasis,
+    // An approved erasure is closed only on its own step-up route
+    // (closeHeldErasure(); task 67c follow-ups).
+    expect: (row) => {
+      if (row.status === 'approved') {
+        throw new ConflictException({ code: 'privacy.request_status_invalid' });
+      }
+    },
     update: () => sql`status = 'rejected', refusal_basis = ${request.body.refusalBasis}`,
   });
 }
