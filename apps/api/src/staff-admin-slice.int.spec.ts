@@ -107,6 +107,7 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
   let auditorB: Member;
   let financeOfficer: Member;
   const logChunks: string[] = [];
+  let namesHqAdmin: Member;
 
   /** A staff access token at the real time; `stale` signs in an hour ago (no fresh step-up). */
   function staffToken(
@@ -243,6 +244,8 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
     auditorA = await hqHolder('security_auditor', 'auditor-a');
     auditorB = await hqHolder('security_auditor', 'auditor-b');
     financeOfficer = await hqHolder('hq_finance_officer', 'finance-officer');
+    // Milestone 2 task 4: an HQ staff administrator who also joins a franchise.
+    namesHqAdmin = await hqHolder('hq_staff_admin', 'names-hq-admin');
 
     // OpenFGA from core: the drift repair writes every expected tuple.
     await new AuthzTupleSync({
@@ -816,7 +819,7 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
     ).toBe(true);
   });
 
-  it('shows staff names only to the tenant’s own staff administrators, never in logs (M2-4)', async () => {
+  it('shows staff names only to the tenant’s own staff administrators, never in logs (M2-4, OPS-05, SEC-08)', async () => {
     const person = await member(franchiseA, 'named');
     const listOf = async (token: string) =>
       (await call('GET', `/v1/tenants/${franchiseA}/memberships?limit=100`, token)).json<{
@@ -843,6 +846,11 @@ describe('staff administration and provisioning (Milestone 1 task 3 "Done when")
     const hq = await listOf(await staffToken(otherStaffAdmin, { securityKey: true }));
     expect(hq.length).toBeGreaterThan(0);
     expect(hq.every((item) => item.displayName === null)).toBe(true);
+    // Not even once they also hold a role-less membership of the franchise:
+    // the code must come from a grant on the franchise itself.
+    await joinTenant(api, await operatorContext(), api, keyStore, namesHqAdmin, franchiseA);
+    const joined = await listOf(await staffToken(namesHqAdmin, { securityKey: true }));
+    expect(joined.every((item) => item.displayName === null)).toBe(true);
     // A member without the code: no list at all.
     const plain = await call(
       'GET',

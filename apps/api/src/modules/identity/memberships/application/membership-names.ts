@@ -6,15 +6,14 @@ import {
   type PersonalDataKeyStore,
 } from '../../../../platform/index.js';
 import { readPersonName } from '../../persons/application/persons.js';
-import { staffContext, type StaffCaller } from '../../staff-admin/application/staff-access.js';
+import type { StaffCaller } from '../../staff-admin/application/staff-access.js';
 
 // The staff list's display names (Milestone 2 task 4, the Milestone 1 task 3
 // follow-up; SRS OPS-05, SEC-08; migration 20270128000000). A name is
-// decrypted on the server only for a caller who is current staff of the
-// tenant and holds `core.membership.manage` on it
-// (core.caller_reads_staff_names()), and only for a person the tenant may
-// see (the person_pii policy: the caller's own record or a person linked to
-// one of the caller's tenants). Each decrypt is metered on the caller's
+// decrypted on the server only for a caller holding `core.membership.manage`
+// through a current grant on the tenant itself (core.caller_reads_staff_names()),
+// and only for a person with a current link to that tenant (the person_pii
+// policy, read in the path tenant's scope alone). Each decrypt is metered on the caller's
 // principal. Never an email; a name goes only into the answer, never into a
 // log line or an audit event.
 
@@ -31,7 +30,11 @@ export async function withDisplayNames(
   memberships: readonly Membership[],
 ): Promise<Membership[]> {
   if (memberships.length === 0) return [...memberships];
-  return withTransactionContext(db, staffContext(caller), async (tx) => {
+  // Scoped to the path tenant only: the person_pii policy then shows only
+  // persons with a current link to this tenant, never those reached through
+  // the caller's other tenants (domain and security review of task 4).
+  const context = { tenantIds: [tenantId], personId: caller.personId, scopeAll: false };
+  return withTransactionContext(db, context, async (tx) => {
     const allowed = await tx.execute<{ allowed: boolean }>(
       sql`SELECT core.caller_reads_staff_names(${tenantId}::uuid) AS allowed`,
     );
