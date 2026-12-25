@@ -182,9 +182,7 @@ export const OfferConditionSchema = z.strictObject({
   id: UUID,
   code: OfferConditionCodeSchema,
   status: z.enum(['pending', 'met', 'failed', 'waived']),
-  method: z
-    .enum(['document', 'video_call', 'post', 'waiver', 'payment', 'unpaid'])
-    .nullable(),
+  method: z.enum(['document', 'video_call', 'post', 'waiver', 'payment', 'unpaid']).nullable(),
   documentId: UUID.nullable(),
   decidedAt: z.iso.datetime().nullable(),
 });

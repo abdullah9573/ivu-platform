@@ -161,7 +161,10 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
       versionId: fees.versionId,
       depositItemId: randomUUID(),
     });
-    expect(wrongItem).toMatchObject({ status: 422, body: { code: 'finance.deposit_not_billable' } });
+    expect(wrongItem).toMatchObject({
+      status: 422,
+      body: { code: 'finance.deposit_not_billable' },
+    });
 
     // The database's own rules, below the API: no applicant invoice outside
     // HQ's book, no deposit line on a student invoice.
@@ -226,5 +229,51 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
       { body: { reasonCode: 'conditions_cannot_be_met' } },
     );
     expect(withdrawn.status).toBe(200);
+  });
+
+  it('honours a deposit paid after its deadline while the offer stands', async () => {
+    const offered = await offeredApplicant('deposit-late-paid');
+    const offer = await counsellorOffer(pilot, world, offered.application);
+    await acceptOffer(pilot, offered.applicant, offered.application, offer.id, `t-${randomUUID()}`);
+    const pending = offer.conditions[0]!.id;
+    const draft = await draftDepositInvoice(pilot, book, offered.applicant.personId, pending, fees);
+    const invoice = await issueDraft(pilot, book, draft.body.id);
+    await backdateAcceptance(pilot, offer.id, 31);
+    expect(await failOverdueDeposits(pilot.worker.writer)).toBe(1);
+
+    const session = await openCheckout(pilot, offered.applicant, invoice, world.authorizationId);
+    expect(
+      await deliverWebhook(pilot, book, paymentEvent(session.sessionId, invoice.totalMinor)),
+    ).toBe(200);
+    expect(await meetPaidDeposits(pilot.worker.writer)).toBe(1);
+    const paid = await counsellorOffer(pilot, world, offered.application);
+    expect(paid.conditions[0]).toMatchObject({ status: 'met', method: 'payment' });
+    // Nothing is failed any more: the offer cannot be withdrawn for it.
+    const withdrawn = await call(
+      pilot,
+      'POST',
+      `/v1/tenants/${world.franchise}/applications/${offered.application.id}/offers/${offer.id}/withdrawal`,
+      await staffToken(pilot, world.counsellor),
+      { body: { reasonCode: 'conditions_cannot_be_met' } },
+    );
+    expect(withdrawn.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('pauses the deadline while an HQ waiver of the deposit is open', async () => {
+    const offered = await offeredApplicant('deposit-waiver');
+    const offer = await counsellorOffer(pilot, world, offered.application);
+    await acceptOffer(pilot, offered.applicant, offered.application, offer.id, `t-${randomUUID()}`);
+    const requested = await call(
+      pilot,
+      'POST',
+      `/v1/tenants/${world.franchise}/applications/${offered.application.id}/offers/${offer.id}/conditions/${offer.conditions[0]!.id}/waiver-requests`,
+      await staffToken(pilot, world.counsellor),
+      { body: { reasonCode: 'exceptional_circumstances' } },
+    );
+    expect(requested.status).toBeLessThan(300);
+    await backdateAcceptance(pilot, offer.id, 31);
+    await failOverdueDeposits(pilot.worker.writer);
+    const paused = await counsellorOffer(pilot, world, offered.application);
+    expect(paused.conditions[0]).toMatchObject({ status: 'pending' });
   });
 });

@@ -5352,7 +5352,10 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // The deposit condition (Milestone 2 task 5).
   'admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)': ['app_api'],
   'admissions.deposit_billing_facts(uuid)': ['app_api'],
-  'admissions.fail_overdue_deposits(integer)': ['app_worker'],
+  'admissions.overdue_deposit_conditions(integer)': ['app_worker'],
+  'admissions.fail_unpaid_deposit(uuid)': ['app_worker'],
+  'admissions.ended_deposit_conditions(integer)': ['app_worker'],
+  'admissions.guard_offer_withdrawal()': [],
   'admissions.pending_deposit_conditions(uuid, integer)': ['app_worker'],
   'admissions.meet_deposit_condition(uuid)': ['app_worker'],
   'admissions.guard_deposit_condition()': [],
