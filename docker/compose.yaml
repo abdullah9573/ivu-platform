@@ -11,3 +11,4 @@ include:
   - path: openfga/compose.yaml
   - path: aws-emulator/compose.yaml
   - path: mailpit/compose.yaml
+  - path: cms/compose.yaml
