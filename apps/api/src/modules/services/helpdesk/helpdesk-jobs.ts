@@ -22,7 +22,7 @@ import {
 // `helpdesk_ticket` that no legal hold or open appeal keeps (migration
 // 20261231900400; runRowKeySweep()); its messages then read as null. An
 // accessibility case keeps its key while an accommodation recorded from it
-// still applies (the v2 pair, 20270121000200; task 67c follow-ups).
+// still applies (the v2 pair, 20270133000200; task 67c follow-ups).
 
 /** The tenant job queue of the helpdesk jobs (no event jobs). */
 export const HELPDESK_QUEUE = 'services-helpdesk';

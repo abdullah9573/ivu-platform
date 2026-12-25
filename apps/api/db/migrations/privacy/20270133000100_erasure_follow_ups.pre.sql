@@ -11,7 +11,7 @@
 --    counts as started (privacy.erasure_started()), so accommodations may be
 --    recorded again; pending tasks stay pending as the record of what was
 --    not done. The old trigger is dropped in the post-deploy file
---    20270121000110 (never CREATE OR REPLACE an existing function); until
+--    20270133000110 (never CREATE OR REPLACE an existing function); until
 --    then the old guard refuses the new step, so it fails closed.
 -- 2. privacy.erasure_allows_services(person, request): as
 --    privacy.erasure_allows_sis() of task 67c, for fn_services_helpdesk,
