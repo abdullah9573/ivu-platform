@@ -1,7 +1,7 @@
 import { UnprocessableEntityException } from '@nestjs/common';
 import type { FinanceReportQuery } from '@ivu/contracts';
 import type { ContextTransaction } from '../../../../platform/index.js';
-import { MAX_REPORT_DAYS, periodDays } from '../domain/report-csv.js';
+import { MAX_REPORT_DAYS, MAX_REPORT_ROWS, periodDays } from '../domain/report-csv.js';
 
 // What every pilot financial report shares (Milestone 1 task 66; CMS-FIN-06):
 // the computed shape, the refusals, the period check and the amount helpers.
@@ -38,9 +38,19 @@ export function side(value: bigint, positive: string, negative: string): string 
   return value < 0n ? negative : positive;
 }
 
-/** One report's computation in the caller's scope. */
+/** One report's computation in the caller's scope, reading at most `cap + 1` rows. */
 export type ReportComputation = (
   tx: ContextTransaction,
   tenantId: string,
   query: FinanceReportQuery,
+  cap: number,
 ) => Promise<ComputedReport>;
+
+/**
+ * Refuses a report of more than `cap` rows (10,000, task 66; every query
+ * reads `cap + 1` rows, so a larger result always reaches this check).
+ */
+export function capReport(report: ComputedReport, cap: number = MAX_REPORT_ROWS): ComputedReport {
+  if (report.rows.length > cap) throw reportRefusal('finance.report_too_large');
+  return report;
+}
