@@ -8,7 +8,7 @@ import {
 
 // The admissions side of a franchise's exit (Milestone 2 task 10; SRS
 // FMS-10, REG-06; decision log 2026-12-24, the task 51 and 52 follow-ups;
-// migration 20270133000100). The exit's "move students" step calls it for
+// migration 20270138000100). The exit's "move students" step calls it for
 // the HQ operator, in an admissions transaction of its own (D9): every
 // draft or published catalog entry of the franchise and its centres is
 // withdrawn and every live application they handle moves to HQ, the

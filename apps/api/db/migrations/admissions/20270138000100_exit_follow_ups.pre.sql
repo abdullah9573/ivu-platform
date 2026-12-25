@@ -34,9 +34,9 @@
 --    runs the core wrapper of the same check for this owner.
 --
 -- Both are owned by the dedicated NOLOGIN fn_admissions_exit
--- (20270133000000), with its own policies, grants and guard branch, so no
+-- (20270138000000), with its own policies, grants and guard branch, so no
 -- shared owner gains rights over applications with an offer (commit
--- review). The caller check is core.caller_exit_tenants() (20270133000050:
+-- review). The caller check is core.caller_exit_tenants() (20270138000050:
 -- franchise.exit.approve on HQ, the franchise terminated or expired), as
 -- every exit step's; the hold check is core.person_held_for_admissions().
 --
