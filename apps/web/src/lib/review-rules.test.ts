@@ -51,14 +51,18 @@ describe('server rules', () => {
     ).rejects.toMatchObject({ status: 409 });
   });
 
-  it('OPS-06: only the receiving centre is offered the transfer', async () => {
+  it('OPS-06: only an incoming transfer may be accepted, once', async () => {
     const who = { ...viewer('p-other', permissionsFor('franchise')), tenantId: 't-franchise' };
-    const list = await mockApi.rows('franchise/transfers', who);
-    expect(list.find((r) => r.id === 'tr1')?.allowedActions).toEqual(['accept']);
-    expect(list.find((r) => r.id === 'tr3')?.allowedActions).toEqual([]);
-    await expect(
-      mockApi.runAction('franchise/transfers', 'tr3', 'accept', {}, who, 'k'),
-    ).rejects.toMatchObject({ status: 403 });
+    const list = await mockApi.tenantTransfers(who);
+    const incoming = list.items.find((t) => t.direction === 'incoming' && t.status === 'requested');
+    const outgoing = list.items.find((t) => t.direction === 'outgoing');
+    await expect(mockApi.acceptTransfer(who, outgoing!.id, 'k1')).rejects.toMatchObject({
+      status: 409,
+    });
+    expect((await mockApi.acceptTransfer(who, incoming!.id, 'k2')).status).toBe('accepted');
+    await expect(mockApi.acceptTransfer(who, incoming!.id, 'k3')).rejects.toMatchObject({
+      status: 409,
+    });
   });
 
   it('CMS-ADM-05: sets the status of a new record itself and repeats nothing on retry', async () => {
