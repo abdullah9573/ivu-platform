@@ -7,6 +7,7 @@ import {
   LOCAL_ESIGNATURE_PROVIDERS,
   LOCAL_MALWARE_SCANNERS,
   LOCAL_PAYMENT_PROVIDERS,
+  LOCAL_VIDEO_PROVIDERS,
   workerConfigSchema,
 } from './config.js';
 
@@ -32,6 +33,7 @@ const LOCAL_VALUES: Readonly<Record<string, readonly string[]>> = {
   PAYMENT_PROVIDER: LOCAL_PAYMENT_PROVIDERS,
   ESIGNATURE_PROVIDER: LOCAL_ESIGNATURE_PROVIDERS,
   ACCOUNTING_EXPORT_PROVIDER: LOCAL_ACCOUNTING_EXPORT_PROVIDERS,
+  VIDEO_PROVIDER: LOCAL_VIDEO_PROVIDERS,
 };
 
 const STATUSES = ['in use', 'chosen, not in use', 'planned, not chosen', 'not used'];

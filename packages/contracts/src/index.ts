@@ -980,6 +980,8 @@ export {
 export {
   FinanceReportCodeSchema,
   FinanceReportParamsSchema,
+  FranchiseHqViewParamsSchema,
+  type FranchiseHqViewParams,
   FinanceReportQuerySchema,
   FinanceReportSchema,
   ReportExportTenantParamsSchema,

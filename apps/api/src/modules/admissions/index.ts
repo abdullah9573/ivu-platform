@@ -200,3 +200,11 @@ export {
   readDepositBillingFacts,
 } from './offers/application/deposit-conditions.js';
 export type { DepositBillingFacts } from './offers/application/deposit-conditions.js';
+// The admissions side of a franchise's exit (Milestone 2 task 10): its
+// catalog entries withdrawn, its live applications moved to HQ.
+export {
+  closeEndedFranchiseAdmissions,
+  EXIT_ACCEPTED_PAGE,
+  listExitAcceptedApplications,
+} from './applications/application/franchise-exit.js';
+export type { FranchiseAdmissionsClosed } from './applications/application/franchise-exit.js';
