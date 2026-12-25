@@ -11,6 +11,7 @@ import {
   type IdempotentOutcome,
   type TransactionContext,
 } from '../../../../platform/index.js';
+import { closeEndedFranchiseAdmissions } from '../../../admissions/index.js';
 import { readExitRefundObligations } from '../../../finance/index.js';
 import { endFranchiseAccess } from '../../../identity/index.js';
 import { endFranchiseStudentLinks } from '../../../sis/index.js';
@@ -35,11 +36,13 @@ import {
 //                    ends the sessions (three core transactions, each safe
 //                    to repeat), then the case is stamped, which the guard
 //                    allows only when no membership is left live;
-//   move students    sis opens a `teach_out` link from each served student
-//                    to the successor (HQ), then closes every student link
-//                    of the franchise (academic rows and the student's own
-//                    access stay as they are); the case is stamped only
-//                    when no franchise link is open;
+//   move students    admissions withdraws the franchise's catalog entries
+//                    and moves its live applications to HQ (Milestone 2
+//                    task 10); sis opens a `teach_out` link from each
+//                    served student to the successor (HQ), then closes
+//                    every student link of the franchise (academic rows and
+//                    the student's own access stay as they are); the case
+//                    is stamped only when no franchise link is open;
 //   refunds          read from finance (task 54 rules), settled through the
 //                    task 54 routes;
 //   exit             the lifecycle's two-person `-> exited` step
@@ -315,20 +318,23 @@ export function removeExitAccess(
 }
 
 /**
- * Moves every student out of the franchise (their links close; their
- * record, enrollments and own access stay; HQ, the successor, keeps the
- * record) and stamps the case once no link is open (FMS-10, REG-06).
+ * Moves every applicant and student out of the franchise: its catalog
+ * entries are withdrawn and its live applications move to HQ (task M2-10);
+ * its student links close (their record, enrollments and own access stay;
+ * HQ, the successor, keeps the record). Stamps the case once no link is
+ * open (FMS-10, REG-06). `changed` counts the student links ended.
  */
 export function moveExitStudents(
   db: Database,
   write: OnboardingWrite,
 ): Promise<ExitOutcome<ExitStepResult>> {
-  return stampStep(db, write, 'students', (context, row) =>
-    endFranchiseStudentLinks(db, context, {
+  return stampStep(db, write, 'students', async (context, row) => {
+    await closeEndedFranchiseAdmissions(db, context, write.tenantId);
+    return endFranchiseStudentLinks(db, context, {
       tenantId: write.tenantId,
       successorTenantId: row.successor_tenant_id,
       teachOutPlanId: row.teach_out_plan_id,
       correlationId: getCorrelationId(),
-    }),
-  );
+    });
+  });
 }
