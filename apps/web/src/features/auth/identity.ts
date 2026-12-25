@@ -129,6 +129,9 @@ export function parseMeResponse(value: unknown): MeResponse | null {
 export const isTenantType = (value: unknown): value is TenantType =>
   typeof value === 'string' && TENANT_TYPES.includes(value);
 
+/** What the screens call a person whose `GET /v1/me` answer has no name. */
+export const NO_NAME = 'Your account';
+
 /**
  * Builds the screens' view of the person from `GET /v1/me`. Every place of one tenant (the tenant,
  * its subtree, or one object of it) adds its codes to that tenant; object scopes are kept so a
@@ -150,7 +153,7 @@ export function meFromResponse(
   }
   return {
     personId: response.personId,
-    displayName: response.displayName?.trim() || 'Your account',
+    displayName: response.displayName?.trim() || NO_NAME,
     memberships: [...byTenant.entries()]
       .filter(([, entry]) => entry.codes.size > 0)
       .map(([tenantId, entry]) => ({

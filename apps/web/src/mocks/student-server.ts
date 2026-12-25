@@ -87,7 +87,7 @@ const before = (iso: string) => clock() <= Date.parse(iso);
 
 /** Total of an invoice's lines with their tax, in exact integers. */
 const totalOf = (inv: StoredInvoice): bigint =>
-  inv.lines.reduce((sum, l) => sum + BigInt(l.amountMinor) + BigInt(l.taxMinor), 0n);
+  inv.lines.reduce((sum, l) => sum + BigInt(l.amountMinor) + BigInt(l.taxMinor ?? '0'), 0n);
 
 const stateOf = (inv: StoredInvoice): InvoiceState => {
   const balance = totalOf(inv) - BigInt(inv.allocatedMinor);
