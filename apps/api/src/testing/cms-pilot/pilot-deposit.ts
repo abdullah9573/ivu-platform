@@ -209,6 +209,36 @@ export async function backdateAcceptance(
   }
 }
 
+/**
+ * Moves an issued invoice's due date back by `days` (test-only, as the
+ * table owner in one committed transaction, its guards off), so it is past
+ * due.
+ */
+export async function backdateInvoiceDue(
+  pilot: PilotApp,
+  invoiceId: string,
+  days: number,
+): Promise<void> {
+  const client = await connect(MIGRATOR_ROLE, pilot.db);
+  try {
+    await client.query('BEGIN');
+    await client.query('ALTER TABLE finance.invoices NO FORCE ROW LEVEL SECURITY');
+    await client.query('ALTER TABLE finance.invoices DISABLE TRIGGER USER');
+    await client.query(
+      `UPDATE finance.invoices SET due_on = due_on - $2::int WHERE id = $1::uuid`,
+      [invoiceId, days],
+    );
+    await client.query('ALTER TABLE finance.invoices ENABLE TRIGGER USER');
+    await client.query('ALTER TABLE finance.invoices FORCE ROW LEVEL SECURITY');
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
 /** The database's refusal of `statement` run as `role` in `context`, or `undefined` when it passed. */
 export async function refusalOf(
   pilot: PilotApp,

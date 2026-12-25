@@ -63,7 +63,7 @@ export interface DepositInvoiceState {
   readonly paid: boolean;
   /** Some hosted-checkout payment is allocated to it. */
   readonly received: boolean;
-  /** Its due date (or last installment's) is today or past. */
+  /** Its due date (or last installment's) has passed. */
   readonly due: boolean;
 }
 

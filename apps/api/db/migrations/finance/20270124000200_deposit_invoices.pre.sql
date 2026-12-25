@@ -227,7 +227,8 @@ GRANT SELECT (tenant_id, credit_note_id, tax_minor) ON finance.credit_note_line_
 -- allocations from succeeded hosted-checkout payments cover what it owes
 -- (its total less issued credit notes, more than zero); `received` when any
 -- such payment is allocated to it; `due` when its due date (or its last
--- installment's) is today or past, by the database's clock. Exact minor
+-- installment's) has passed (the due day itself is still the applicant's),
+-- by the database's clock. Exact minor
 -- units.
 CREATE FUNCTION finance.deposit_invoice_states(p_condition_ids uuid[])
   RETURNS TABLE (condition_id uuid, paid boolean, received boolean, due boolean)
@@ -272,7 +273,7 @@ BEGIN
     SELECT o.c_id,
            pg_catalog.bool_or(o.owed_minor > 0 AND o.checkout_minor >= o.owed_minor),
            pg_catalog.bool_or(o.checkout_minor > 0),
-           pg_catalog.bool_or(o.due_on <= (pg_catalog.now() AT TIME ZONE 'UTC')::date)
+           pg_catalog.bool_or(o.due_on < (pg_catalog.now() AT TIME ZONE 'UTC')::date)
       FROM owed o
      GROUP BY o.c_id;
 END

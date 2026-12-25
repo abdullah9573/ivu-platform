@@ -22,6 +22,7 @@ import {
   DEPOSIT_MINOR,
   approvedDeposit,
   backdateAcceptance,
+  backdateInvoiceDue,
   counsellorOffer,
   draftDepositInvoice,
   issueDraft,
@@ -243,6 +244,9 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
     const session = await openCheckout(pilot, offered.applicant, invoice, world.authorizationId);
     expect(await failOverdueDeposits(pilot.worker.writer)).toBe(0);
     await backdateAcceptance(pilot, offer.id, 31);
+    // Due today: still the applicant's day, nothing fails.
+    expect(await failOverdueDeposits(pilot.worker.writer)).toBe(0);
+    await backdateInvoiceDue(pilot, invoice.id, 1);
 
     const alerts: OperationalAlert[] = [];
     expect(await failOverdueDeposits(pilot.worker.writer, (a) => alerts.push(a))).toBe(1);
@@ -322,6 +326,7 @@ describe('CMS pilot journey: the deposit offer condition (M2-5)', () => {
     const draft = await draftDepositInvoice(pilot, book, offered.applicant.personId, pending, fees);
     const invoice = await issueDraft(pilot, book, draft.body.id);
     await backdateAcceptance(pilot, offer.id, 31);
+    await backdateInvoiceDue(pilot, invoice.id, 1);
     expect(await failOverdueDeposits(pilot.worker.writer)).toBe(1);
 
     const session = await openCheckout(pilot, offered.applicant, invoice, world.authorizationId);
