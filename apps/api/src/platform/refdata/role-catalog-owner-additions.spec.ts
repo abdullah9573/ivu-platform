@@ -52,6 +52,8 @@ describe('role catalog: owner additions of 2026-12-24', () => {
   it('records the additions under one owner approval', () => {
     const record = catalog.approvals.find((entry) => entry.id === 'm1-owner-role-additions');
     expect(record).toMatchObject({ approver: 'owner', preparedBy: 'lead_agent' });
-    expect(catalog.approvals.at(-1)?.id).toBe('m1-owner-role-additions');
+    // Later milestones append their own approvals after it (Milestone 2 task 12).
+    const ids = catalog.approvals.map((entry) => entry.id);
+    expect(ids.indexOf('m1-owner-role-additions')).toBeGreaterThan(-1);
   });
 });
