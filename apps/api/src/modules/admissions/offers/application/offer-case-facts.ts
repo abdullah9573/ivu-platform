@@ -91,8 +91,13 @@ export function offerFacts(rows: CaseRows) {
     expiresAt: new Date(offer.expires_at as string | Date),
     issuedBy: offer.issued_by,
     decidedBy: offer.decided_by,
+    // The counsellor decides every pending condition but a deposit, which
+    // only its payment or an HQ waiver meets (Milestone 2 task 5).
     pendingConditions: rows.conditions.filter(
-      (condition) => condition.offer_id === offer.id && condition.status === 'pending',
+      (condition) =>
+        condition.offer_id === offer.id &&
+        condition.status === 'pending' &&
+        condition.code !== 'deposit',
     ).length,
     failedConditions: rows.conditions.filter(
       (condition) => condition.offer_id === offer.id && condition.status === 'failed',

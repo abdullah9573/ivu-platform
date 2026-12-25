@@ -1,25 +1,12 @@
-// Preload file: `node --import ./dist/platform/tracing/register.js dist/main.js`.
+// Preload file of the API: `node --import ./dist/platform/tracing/register.js dist/main.js`.
 // It runs before any application module is loaded, which OpenTelemetry needs
 // to patch libraries (ESM and CommonJS). It also validates the configuration
-// first, so a bad setting stops the process before anything starts.
-import { register as registerAsyncHooks } from 'node:module';
-import {
-  register as registerSyncHooks,
-  supportsSyncHooks,
-} from 'import-in-the-middle/register-hooks.mjs';
+// first, so a bad setting stops the process before anything starts. The
+// worker has its own preload (`register-worker.ts`): this one parses the
+// API's settings, which removes the worker's secrets from the environment.
 import { exitOnConfigError, loadConfig } from '../config/config.js';
+import { registerEsmHook } from './esm-hook.js';
 import { startTracing } from './tracing.js';
-
-/** ESM loader hook (import-in-the-middle) so ES modules can be patched too. */
-function registerEsmHook(): void {
-  if (supportsSyncHooks()) {
-    // In-thread hooks (module.registerHooks); Node.js 24.11.1 and later.
-    registerSyncHooks();
-  } else {
-    // Older Node.js: the off-thread loader (module.register, deprecated in 26).
-    registerAsyncHooks('@opentelemetry/instrumentation/hook.mjs', import.meta.url);
-  }
-}
 
 try {
   const config = loadConfig();

@@ -100,12 +100,24 @@ export const ApplicationDecisionReasonSchema = z.union([
   ConditionsNotMetReasonSchema,
 ]);
 
-/** What must be shown for a conditional offer. */
-export const OfferConditionCodeSchema = z.enum([
+/** The conditions a counsellor may set on an offer. */
+export const CounsellorConditionCodeSchema = z.enum([
   'final_transcript',
   'english_test_result',
   'qualification_completion',
   'original_documents',
+]);
+
+/**
+ * What must be shown or done for a conditional offer: the counsellor's
+ * codes, and `deposit`, added by the server when the intake asks for a
+ * deposit (Milestone 2 task 5, Q-8); a deposit is met only by its payment
+ * through hosted checkout (method `payment`) or an approved HQ waiver, and
+ * fails unpaid 30 days after the offer was accepted (method `unpaid`).
+ */
+export const OfferConditionCodeSchema = z.enum([
+  ...CounsellorConditionCodeSchema.options,
+  'deposit',
 ]);
 
 /** Why the counsellor withdrew an offer. */
@@ -170,7 +182,7 @@ export const OfferConditionSchema = z.strictObject({
   id: UUID,
   code: OfferConditionCodeSchema,
   status: z.enum(['pending', 'met', 'failed', 'waived']),
-  method: z.enum(['document', 'video_call', 'post', 'waiver']).nullable(),
+  method: z.enum(['document', 'video_call', 'post', 'waiver', 'payment', 'unpaid']).nullable(),
   documentId: UUID.nullable(),
   decidedAt: z.iso.datetime().nullable(),
 });
@@ -333,7 +345,7 @@ export const IssueOfferRequestSchema = z.strictObject({
   responseDays: z.int().min(7).max(60),
   /** None for an unconditional offer. */
   conditions: z
-    .array(OfferConditionCodeSchema)
+    .array(CounsellorConditionCodeSchema)
     .max(4)
     .refine((codes) => new Set(codes).size === codes.length, { message: 'each condition once' })
     .default([]),
