@@ -8,7 +8,7 @@ import { createUuidV7 } from '../../shared/uuidv7.js';
 import type {
   AgentConfigRegistry,
   AgentRunStore,
-  ApprovedAgentVersion,
+  CallableAgentVersion,
   IdempotencyStore,
   ModelProvider,
   ModelResult,
@@ -171,8 +171,8 @@ export class ModelGateway {
     });
   }
 
-  /** The approved version that allows this purpose, or a refusal. */
-  private async approvedVersion(request: ModelCallRequest): Promise<ApprovedAgentVersion> {
+  /** The callable version (approved, or a draft for an HQ evaluation) that allows this purpose, or a refusal. */
+  private async approvedVersion(request: ModelCallRequest): Promise<CallableAgentVersion> {
     const version = await this.deps.registry.findCallable(
       request.agentConfigVersionId,
       request.purpose,
@@ -239,7 +239,7 @@ export class ModelGateway {
 
   /** The answer of a succeeded call. */
   private response(runId: string, progress: RunProgress): ModelCallResponse {
-    const version = progress.version as ApprovedAgentVersion;
+    const version = progress.version as CallableAgentVersion;
     const result = progress.result as ModelResult;
     return {
       runId,

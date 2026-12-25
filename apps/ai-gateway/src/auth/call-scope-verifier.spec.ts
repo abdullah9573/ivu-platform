@@ -1,4 +1,4 @@
-import { scopeTokenKit } from '../testing/scope-tokens.js';
+import { scopeTokenKit, testBodyDigest } from '../testing/scope-tokens.js';
 import { CallScopeVerifier, InvalidCallScopeError } from './call-scope-verifier.js';
 
 // The signed per-request scope (Milestone 2 task 18a): only a short-lived
@@ -25,7 +25,23 @@ describe('call scope verifier (task 18a)', () => {
   it('returns the scope of a token signed by the API key', async () => {
     const kit = await scopeTokenKit();
     const verifier = new CallScopeVerifier({ keys: kit.jwks, clockToleranceSeconds: 5 });
-    await expect(verifier.verify(await kit.sign(tutoring))).resolves.toEqual(tutoring);
+    const binding = {
+      callerClientId: 'ivu-ai-gateway-caller',
+      idempotencyKey: 'key-00000001',
+      body: { a: 1 },
+    };
+    const verified = await verifier.verify(
+      await kit.sign(tutoring, { binding, jti: 'token-id-0001' }),
+    );
+    expect(verified).toEqual({
+      scope: tutoring,
+      binding: {
+        callerClientId: 'ivu-ai-gateway-caller',
+        idempotencyKey: 'key-00000001',
+        bodyDigest: testBodyDigest({ a: 1 }),
+      },
+      tokenId: 'token-id-0001',
+    });
   });
 
   it('refuses a token signed by another key', async () => {

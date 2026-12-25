@@ -123,13 +123,39 @@ export const CALL_SCOPE_HEADER = 'x-ivu-call-scope';
 /** The JWS header `typ` of a scope token, so no other token can pass as one. */
 export const CALL_SCOPE_TOKEN_TYPE = 'ivu-call-scope+jwt';
 
-/** The scope claims of the token (short names keep the header small). */
+/**
+ * The claims of the token (short names keep the header small): the scope,
+ * and what binds the token to one request (commit review of task 18a): the
+ * calling service's client id, the request's idempotency key and the
+ * SHA-256 (base64url) of {@link canonicalJson} of the request body. The
+ * gateway also accepts each token id (`jti`) once.
+ */
 export const CallScopeClaimsSchema = z.object({
   tid: UuidSchema,
   pid: UuidSchema.nullable(),
   sid: UuidSchema.nullable(),
   pur: z.enum(MODEL_CALL_PURPOSES),
+  cli: z.string().regex(/^[a-z][a-z0-9-]{1,63}$/),
+  idk: z.string().regex(/^[A-Za-z0-9_.:-]{8,128}$/),
+  bsh: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
+
+/**
+ * The canonical JSON text of a request body, which the body digest of the
+ * scope token covers: object keys sorted at every level, no whitespace. The
+ * API hashes the body it sends, the gateway the body it parsed, so the
+ * digest does not depend on key order or spacing.
+ */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
 
 /** The scope token's claims. */
 export type CallScopeClaims = z.infer<typeof CallScopeClaimsSchema>;

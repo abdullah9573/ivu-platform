@@ -1459,6 +1459,7 @@ export {
   CALL_SCOPE_HEADER,
   CALL_SCOPE_TOKEN_TYPE,
   CallScopeClaimsSchema,
+  canonicalJson,
   CallScopeSchema,
   ModelCallBodySchema,
   type CallScope,

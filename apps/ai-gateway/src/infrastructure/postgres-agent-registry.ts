@@ -2,7 +2,7 @@ import type pg from 'pg';
 import type { ModelCallPurpose } from '@ivu/contracts';
 import type {
   AgentConfigRegistry,
-  ApprovedAgentVersion,
+  CallableAgentVersion,
 } from '../model-calls/application/ports.js';
 
 // The agent registry as the gateway sees it (Milestone 2 task 18a): one
@@ -22,7 +22,7 @@ export class PostgresAgentRegistry implements AgentConfigRegistry {
     versionId: string,
     purpose: ModelCallPurpose,
     tenantId: string,
-  ): Promise<ApprovedAgentVersion | null> {
+  ): Promise<CallableAgentVersion | null> {
     const { rows } = await this.pool.query<{
       provider: string;
       model_id: string;

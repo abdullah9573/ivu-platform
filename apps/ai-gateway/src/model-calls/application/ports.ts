@@ -7,7 +7,7 @@ import type { ModelCallPurpose, ModelMessage } from '@ivu/contracts';
 // S3 or Valkey.
 
 /** A callable agent configuration version: what pins the provider and the model (AI-TEACH-01). */
-export interface ApprovedAgentVersion {
+export interface CallableAgentVersion {
   readonly id: string;
   /** The provider code, for example `fake` or (later) `bedrock`. */
   readonly provider: string;
@@ -27,7 +27,7 @@ export interface AgentConfigRegistry {
     versionId: string,
     purpose: ModelCallPurpose,
     tenantId: string,
-  ): Promise<ApprovedAgentVersion | null>;
+  ): Promise<CallableAgentVersion | null>;
 }
 
 /** What the gateway sends a provider: the redacted messages only. */

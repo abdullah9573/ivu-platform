@@ -1,7 +1,14 @@
-import { CALL_SCOPE_TOKEN_TYPE, CallScopeSchema, type CallScope } from '@ivu/contracts';
-import { randomUUID } from 'node:crypto';
+import {
+  CALL_SCOPE_TOKEN_TYPE,
+  CallScopeSchema,
+  canonicalJson,
+  IDEMPOTENCY_KEY_PATTERN,
+  type CallScope,
+} from '@ivu/contracts';
+import { createHash, randomUUID } from 'node:crypto';
 import { importJWK, SignJWT, type JWK } from 'jose';
 import * as z from 'zod';
+import { HQ_TENANT_ID } from '../db/hq-tenant.js';
 
 // The API side of the signed per-request scope (Milestone 2 task 18a;
 // AGENTS.md section 4 "the tenant comes from verified identity"). A
@@ -9,7 +16,8 @@ import * as z from 'zod';
 // purpose of each call, taken from its own verified request context, with
 // its Ed25519 key; the gateway verifies the signature with the public key
 // and takes the scope only from the token. The tutor runtime (task 35) is
-// the first caller. The token lives 60 seconds and names one call.
+// the first caller. The token lives 60 seconds, is bound to one request
+// (caller, idempotency key, body digest) and is accepted once.
 
 /** The issuer and audience the gateway checks. */
 const ISSUER = 'ivu-api';
@@ -26,6 +34,18 @@ export const CallScopeSigningJwkSchema = z.strictObject({
   alg: z.literal('EdDSA').optional(),
   use: z.literal('sig').optional(),
 });
+
+/** What one token is bound to (commit review of task 18a). */
+export interface CallScopeBinding {
+  /** The Keycloak client id the caller signs in to the gateway with. */
+  readonly callerClientId: string;
+  /** The request's Idempotency-Key header. */
+  readonly idempotencyKey: string;
+  /** The request body exactly as sent. */
+  readonly body: unknown;
+}
+
+const CLIENT_ID = /^[a-z][a-z0-9-]{1,63}$/;
 
 /** Thrown for a scope the gateway would refuse: it is never signed. */
 export class CallScopeSigningError extends Error {
@@ -58,16 +78,34 @@ export class CallScopeSigner {
     return new CallScopeSigner(key, jwk.data.kid, now);
   }
 
-  /** The token for one call; refuses a scope that breaks the gateway's rules. */
-  async sign(scope: CallScope): Promise<string> {
+  /**
+   * The token for one call: the scope, bound to the calling service, the
+   * request's idempotency key and the exact body (its canonical JSON), so
+   * it cannot be reused for another request; the gateway also accepts its
+   * id once. Refuses a scope or binding the gateway would refuse.
+   */
+  async sign(scope: CallScope, binding: CallScopeBinding): Promise<string> {
     const checked = CallScopeSchema.safeParse(scope);
     if (!checked.success) throw new CallScopeSigningError('the scope breaks the call rules');
+    // An evaluation runs only on the HQ tenant (synthetic data, task 18a).
+    if (checked.data.purpose === 'evaluation' && checked.data.tenantId !== HQ_TENANT_ID) {
+      throw new CallScopeSigningError('an evaluation runs only on the HQ tenant');
+    }
+    if (
+      !CLIENT_ID.test(binding.callerClientId) ||
+      !IDEMPOTENCY_KEY_PATTERN.test(binding.idempotencyKey)
+    ) {
+      throw new CallScopeSigningError('the caller or idempotency key is malformed');
+    }
     const issuedAt = Math.floor(this.now().getTime() / 1000);
     return new SignJWT({
       tid: checked.data.tenantId,
       pid: checked.data.personId,
       sid: checked.data.studentId,
       pur: checked.data.purpose,
+      cli: binding.callerClientId,
+      idk: binding.idempotencyKey,
+      bsh: createHash('sha256').update(canonicalJson(binding.body), 'utf8').digest('base64url'),
     })
       .setProtectedHeader({ alg: 'EdDSA', kid: this.kid, typ: CALL_SCOPE_TOKEN_TYPE })
       .setIssuer(ISSUER)

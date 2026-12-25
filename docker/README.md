@@ -65,7 +65,7 @@ The `default` user is off. `valkey/start.sh` renders an ACL file from `.env` ont
 |---|---|---|
 | `api` | `ivu:api:*` | All except `@admin` and `@dangerous`, plus `INFO`, `CLIENT SETNAME/GETNAME/INFO` |
 | `worker` | `bull:*` (BullMQ's default prefix) | All except `@admin` and `@dangerous`, plus what BullMQ needs: `INFO` (version and `maxmemory-policy` checks), `CLIENT SETNAME/GETNAME/LIST/INFO` (connection names, worker discovery). Lua scripts (`EVAL`/`EVALSHA`), blocking and stream commands are in the allowed categories |
-| `ai_gateway` | `ivu:aigw:*` | `GET`, `SET`, `DEL`, `INCRBY`, `PEXPIRE` in `MULTI`/`EXEC`, `PING`, `INFO`: the AI gateway's tenant quotas and idempotency keys (Milestone 2 task 17). Created only when `VALKEY_AI_GATEWAY_PASSWORD` is set in `.env` |
+| `ai_gateway` | `ivu:aigw:*` | `GET`, `SET`, `DEL`, `INCRBY`, `PEXPIRE` in `MULTI`/`EXEC`, `PING`, `INFO`: the AI gateway's tenant quotas, idempotency keys and claimed scope token ids (Milestone 2 tasks 17, 18a). Created only when `VALKEY_AI_GATEWAY_PASSWORD` is set in `.env` |
 | `health` | none | `PING` only (container health check) |
 
 Connect: `REDISCLI_AUTH=<password> valkey-cli -h 127.0.0.1 --user api`.

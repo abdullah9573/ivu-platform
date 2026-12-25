@@ -14,6 +14,7 @@ import { createPayloadS3Client, S3PayloadStore } from './infrastructure/s3-paylo
 import { ValkeyConnection } from './infrastructure/valkey-connection.js';
 import { ValkeyIdempotencyStore } from './infrastructure/valkey-idempotency-store.js';
 import { ValkeyQuotaCounter } from './infrastructure/valkey-quota-counter.js';
+import { ValkeyScopeReplayGuard } from './infrastructure/valkey-scope-replay-guard.js';
 
 // Starts the AI gateway (Milestone 2 task 17): `node dist/main.js`. Fails
 // fast on any invalid setting; the fake model provider never starts in
@@ -65,7 +66,11 @@ function createGateway(config: GatewayConfig, logger: Logger) {
     },
     warn: (message) => logger.warn(message),
   });
-  return { gateway, close: () => Promise.all([runs.close(), valkey.close()]) };
+  return {
+    gateway,
+    replays: new ValkeyScopeReplayGuard(valkey),
+    close: () => Promise.all([runs.close(), valkey.close()]),
+  };
 }
 
 /** The Nest log levels each LOG_LEVEL turns on. */
@@ -85,7 +90,7 @@ async function bootstrap(): Promise<void> {
   });
   Logger.overrideLogger(consoleLogger);
   const logger = new Logger('Bootstrap');
-  const { gateway, close } = createGateway(config, new Logger('ModelGateway'));
+  const { gateway, replays, close } = createGateway(config, new Logger('ModelGateway'));
   const app = await createGatewayApp({
     gateway,
     verifier: createVerifier(config),
@@ -93,6 +98,7 @@ async function bootstrap(): Promise<void> {
       keys: config.AI_CALL_SCOPE_JWKS,
       clockToleranceSeconds: config.AUTH_CLOCK_TOLERANCE_SECONDS,
     }),
+    replays,
     onShutdown: close,
   });
   app.useLogger(consoleLogger);

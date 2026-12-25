@@ -152,6 +152,78 @@ describe('agent version lifecycle (task 18a, SRS 18)', () => {
     expect(states).toEqual(['42501', '42501', '42501', '42501']);
   });
 
+  it('counts only a passed evaluation of the current content (commit review)', async () => {
+    const version = await createDraftVersion(owner, await createAgentConfig(owner, 'tutor'));
+    await recordEvaluation(owner, version, true);
+    await owner.query(`UPDATE ai.agent_config_versions SET model_id = 'other' WHERE id = $1`, [
+      version,
+    ]);
+    expect(await sqlState(setStatus(owner, version, 'evaluated'))).toBe('42501');
+    await recordEvaluation(owner, version, true);
+    await owner.query(
+      `INSERT INTO ai.agent_config_tools (agent_config_version_id, tool_code, requires_approval)
+       VALUES ($1, 'escalate', true)`,
+      [version],
+    );
+    expect(await sqlState(setStatus(owner, version, 'evaluated'))).toBe('42501');
+    await recordEvaluation(owner, version, true);
+    await recordEvaluation(owner, version, false);
+    expect(await sqlState(setStatus(owner, version, 'evaluated'))).toBe('42501');
+    await recordEvaluation(owner, version, true);
+    expect(await sqlState(setStatus(owner, version, 'evaluated'))).toBe('accepted');
+  });
+
+  it('refuses an approval after a later failed evaluation', async () => {
+    const version = await createDraftVersion(owner, await createAgentConfig(owner, 'tutor'));
+    await recordEvaluation(owner, version, true);
+    await setStatus(owner, version, 'evaluated');
+    await approve(owner, version, 'academic_reviewer', REGISTRY_PEOPLE.academicReviewer);
+    await approve(owner, version, 'ai_governance_lead', REGISTRY_PEOPLE.governanceLead);
+    await recordEvaluation(owner, version, false);
+    expect(await sqlState(setStatus(owner, version, 'approved'))).toBe('42501');
+  });
+
+  it('never lets a writer move the content revision or the course itself', async () => {
+    const config = await createAgentConfig(owner, 'tutor');
+    const version = await createDraftVersion(owner, config);
+    const states = [
+      await sqlState(
+        owner.query(`UPDATE ai.agent_config_versions SET content_revision = 9 WHERE id = $1`, [
+          version,
+        ]),
+      ),
+      await sqlState(
+        owner.query(
+          `UPDATE ai.agent_configs SET course_version_id = '019b2a00-0000-7000-8000-00000000c0c0' WHERE id = $1`,
+          [config],
+        ),
+      ),
+      await sqlState(owner.query('TRUNCATE ai.agent_config_tools')),
+      await sqlState(owner.query('TRUNCATE ai.agent_config_sources')),
+    ];
+    expect(states).toEqual(['42501', '42501', '42501', '42501']);
+  });
+
+  it('gives franchise and API roles no write on the registry (OPS-07)', async () => {
+    for (const role of ['app_api', 'app_worker', 'app_api_hq'] as const) {
+      const client = await connect(role, DB);
+      try {
+        const states = [
+          await sqlState(
+            client.query(
+              `INSERT INTO ai.agent_configs (kind, name, created_by) VALUES ('tutor', 'x', $1)`,
+              [REGISTRY_PEOPLE.preparer],
+            ),
+          ),
+          await sqlState(client.query(`UPDATE ai.agent_config_versions SET model_id = 'x'`)),
+        ];
+        expect([role, states]).toEqual([role, ['42501', '42501']]);
+      } finally {
+        await client.end();
+      }
+    }
+  });
+
   it('lets tools and sources change while the version is a draft', async () => {
     const version = await createDraftVersion(owner, await createAgentConfig(owner, 'tutor'));
     await owner.query(
@@ -194,6 +266,16 @@ describe('the gateway read of the registry (task 18a)', () => {
     expect(
       await registry.findCallable('019b2a00-0000-7000-8000-00000000dead', 'tutoring', FRANCHISE),
     ).toBeNull();
+  });
+
+  it('never lets an approved version be called for an evaluation outside HQ', async () => {
+    const version = await approvedVersion(owner, 'tutor');
+    expect(await registry.findCallable(version, 'evaluation', FRANCHISE)).toMatchObject({
+      purposeAllowed: false,
+    });
+    expect(await registry.findCallable(version, 'evaluation', HQ_TENANT_ID)).toMatchObject({
+      purposeAllowed: true,
+    });
   });
 
   it('lets a draft be called for an evaluation run on the HQ tenant (task 43)', async () => {

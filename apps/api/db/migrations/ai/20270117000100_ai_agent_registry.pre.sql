@@ -38,6 +38,9 @@ CREATE TABLE ai.agent_configs (
   name text NOT NULL CONSTRAINT agent_configs_name_length
     CHECK (pg_catalog.length(name) BETWEEN 1 AND 200),
   created_by uuid NOT NULL,
+  -- Squawk: the D8 optimistic-lock counter, not a key.
+  -- squawk-ignore prefer-bigint-over-int
+  row_version integer NOT NULL DEFAULT 1 CONSTRAINT agent_configs_row_version_positive CHECK (row_version > 0),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now()
 );
 COMMENT ON TABLE ai.agent_configs IS
@@ -47,6 +50,7 @@ COMMENT ON COLUMN ai.agent_configs.kind IS 'class=internal';
 COMMENT ON COLUMN ai.agent_configs.course_version_id IS 'class=internal';
 COMMENT ON COLUMN ai.agent_configs.name IS 'class=internal';
 COMMENT ON COLUMN ai.agent_configs.created_by IS 'class=internal';
+COMMENT ON COLUMN ai.agent_configs.row_version IS 'class=internal';
 COMMENT ON COLUMN ai.agent_configs.created_at IS 'class=internal';
 
 CREATE TABLE ai.agent_config_versions (
@@ -67,9 +71,19 @@ CREATE TABLE ai.agent_config_versions (
   status text NOT NULL DEFAULT 'draft' CONSTRAINT agent_config_versions_status_known
     CHECK (status IN ('draft', 'evaluated', 'approved', 'retired')),
   prepared_by uuid NOT NULL,
+  -- Bumped by the triggers on every content change of a draft (its model,
+  -- prompt, tools or sources), so an evaluation names the exact content it
+  -- passed (commit review of task 18a).
+  -- squawk-ignore prefer-bigint-over-int
+  content_revision integer NOT NULL DEFAULT 1
+    CONSTRAINT agent_config_versions_revision_positive CHECK (content_revision > 0),
   evaluated_at timestamptz,
   approved_at timestamptz,
   retired_at timestamptz,
+  -- Squawk: the D8 optimistic-lock counter, not a key.
+  -- squawk-ignore prefer-bigint-over-int
+  row_version integer NOT NULL DEFAULT 1
+    CONSTRAINT agent_config_versions_row_version_positive CHECK (row_version > 0),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
   UNIQUE (agent_config_id, version_no),
   -- The lifecycle times, set only by ai.guard_version_update().
@@ -91,9 +105,11 @@ COMMENT ON COLUMN ai.agent_config_versions.prompt_template_file_id IS 'class=int
 COMMENT ON COLUMN ai.agent_config_versions.prompt_template_sha256 IS 'class=internal';
 COMMENT ON COLUMN ai.agent_config_versions.status IS 'class=internal';
 COMMENT ON COLUMN ai.agent_config_versions.prepared_by IS 'class=internal';
+COMMENT ON COLUMN ai.agent_config_versions.content_revision IS 'class=internal';
 COMMENT ON COLUMN ai.agent_config_versions.evaluated_at IS 'class=internal';
 COMMENT ON COLUMN ai.agent_config_versions.approved_at IS 'class=internal';
 COMMENT ON COLUMN ai.agent_config_versions.retired_at IS 'class=internal';
+COMMENT ON COLUMN ai.agent_config_versions.row_version IS 'class=internal';
 COMMENT ON COLUMN ai.agent_config_versions.created_at IS 'class=internal';
 
 CREATE TABLE ai.agent_config_tools (
@@ -133,6 +149,10 @@ CREATE TABLE ai.evaluations (
     CHECK (pg_catalog.jsonb_typeof(metrics) = 'object' AND pg_catalog.length(metrics::text) <= 20000),
   report_file_id uuid,
   passed boolean NOT NULL,
+  -- The content revision the evaluation ran on, set by the trigger from the
+  -- version, never by the writer.
+  -- squawk-ignore prefer-bigint-over-int
+  content_revision integer NOT NULL,
   recorded_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now()
 );
@@ -145,6 +165,7 @@ COMMENT ON COLUMN ai.evaluations.dataset_version IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.metrics IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.report_file_id IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.passed IS 'class=internal';
+COMMENT ON COLUMN ai.evaluations.content_revision IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.recorded_by IS 'class=internal';
 COMMENT ON COLUMN ai.evaluations.created_at IS 'class=internal';
 
@@ -170,8 +191,8 @@ COMMENT ON COLUMN ai.agent_version_approvals.approved_at IS 'class=internal';
 -- Lifecycle rules (triggers: they bind every writer, the owner included)
 -- ---------------------------------------------------------------------------
 
--- Agent configurations: the id and kind never change (the kind decides the
--- purposes of every version), and nothing is deleted.
+-- Agent configurations: the id, kind (it decides the purposes of every
+-- version), course and creator never change, and nothing is deleted.
 CREATE FUNCTION ai.guard_agent_config() RETURNS trigger
   LANGUAGE plpgsql
   SET search_path = pg_catalog, pg_temp
@@ -181,9 +202,12 @@ BEGIN
     RAISE EXCEPTION 'ai.registry_immutable: an agent configuration is never deleted'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
+  -- The course an agent serves is part of what its versions were approved
+  -- for, so it never changes either; the name is a label.
   IF NEW.id IS DISTINCT FROM OLD.id OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.course_version_id IS DISTINCT FROM OLD.course_version_id
      OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
-    RAISE EXCEPTION 'ai.registry_immutable: id, kind and creator never change'
+    RAISE EXCEPTION 'ai.registry_immutable: id, kind, course and creator never change'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   RETURN NEW;
@@ -204,6 +228,7 @@ BEGIN
     RAISE EXCEPTION 'ai.version_state: a version starts as a draft'
       USING ERRCODE = 'check_violation';
   END IF;
+  NEW.content_revision := 1;
   RETURN NEW;
 END
 $fn$;
@@ -236,6 +261,17 @@ BEGIN
     RAISE EXCEPTION 'ai.version_frozen: only a draft version changes its content'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
+  -- The revision moves only on a draft: with its own content change, or by
+  -- one when a tool or source changes (ai.guard_version_part()).
+  IF (NEW.provider, NEW.model_id, NEW.prompt_template_file_id, NEW.prompt_template_sha256)
+     IS DISTINCT FROM (OLD.provider, OLD.model_id, OLD.prompt_template_file_id, OLD.prompt_template_sha256) THEN
+    NEW.content_revision := OLD.content_revision + 1;
+  ELSIF NEW.content_revision IS DISTINCT FROM OLD.content_revision
+        AND NOT (OLD.status = 'draft' AND NEW.status = 'draft'
+                 AND NEW.content_revision = OLD.content_revision + 1) THEN
+    RAISE EXCEPTION 'ai.version_frozen: the content revision moves only with a draft change'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF NEW.status = OLD.status THEN
     IF (NEW.evaluated_at, NEW.approved_at, NEW.retired_at)
        IS DISTINCT FROM (OLD.evaluated_at, OLD.approved_at, OLD.retired_at) THEN
@@ -251,9 +287,15 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF NEW.status = 'evaluated' THEN
-    IF NOT EXISTS (SELECT 1 FROM ai.evaluations e
-                    WHERE e.agent_config_version_id = NEW.id AND e.passed) THEN
-      RAISE EXCEPTION 'ai.evaluation_missing: a version is evaluated only after a passed evaluation'
+    -- The latest evaluation of the current content must have passed: an
+    -- evaluation of an earlier draft, or a pass followed by a failure,
+    -- does not count.
+    IF NOT COALESCE((SELECT e.passed FROM ai.evaluations e
+                      WHERE e.agent_config_version_id = NEW.id
+                        AND e.content_revision = NEW.content_revision
+                      ORDER BY e.created_at DESC, e.id DESC
+                      LIMIT 1), false) THEN
+      RAISE EXCEPTION 'ai.evaluation_missing: the latest evaluation of the current content must have passed'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
     NEW.evaluated_at := pg_catalog.now();
@@ -261,6 +303,15 @@ BEGIN
     IF (SELECT pg_catalog.count(*) FROM ai.agent_version_approvals a
          WHERE a.agent_config_version_id = NEW.id) <> 2 THEN
       RAISE EXCEPTION 'ai.approval_missing: a version needs both approvals (Q-14)'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    -- A later failed evaluation (a regression run) blocks the approval too.
+    IF NOT COALESCE((SELECT e.passed FROM ai.evaluations e
+                      WHERE e.agent_config_version_id = NEW.id
+                        AND e.content_revision = NEW.content_revision
+                      ORDER BY e.created_at DESC, e.id DESC
+                      LIMIT 1), false) THEN
+      RAISE EXCEPTION 'ai.evaluation_missing: the latest evaluation of the current content must have passed'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
     NEW.approved_at := pg_catalog.now();
@@ -286,16 +337,22 @@ AS $fn$
 DECLARE
   v_version uuid := CASE WHEN TG_OP = 'DELETE' THEN OLD.agent_config_version_id
                          ELSE NEW.agent_config_version_id END;
+  v_status text;
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.agent_config_version_id IS DISTINCT FROM OLD.agent_config_version_id THEN
     RAISE EXCEPTION 'ai.version_frozen: a tool or source never moves to another version'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM ai.agent_config_versions v
-                  WHERE v.id = v_version AND v.status = 'draft') THEN
+  -- The version row is locked first, so a concurrent status change waits
+  -- (commit review of task 18a); then the change bumps its revision.
+  SELECT v.status INTO v_status FROM ai.agent_config_versions v
+   WHERE v.id = v_version FOR UPDATE;
+  IF v_status IS DISTINCT FROM 'draft' THEN
     RAISE EXCEPTION 'ai.version_frozen: tools and sources change only on a draft version'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
+  UPDATE ai.agent_config_versions SET content_revision = content_revision + 1
+   WHERE id = v_version;
   RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
 END
 $fn$;
@@ -314,14 +371,17 @@ AS $fn$
 DECLARE
   v_status text;
   v_preparer uuid;
+  v_revision integer;
 BEGIN
-  SELECT v.status, v.prepared_by INTO v_status, v_preparer
-    FROM ai.agent_config_versions v WHERE v.id = NEW.agent_config_version_id;
+  -- Locked against a concurrent status change (commit review of task 18a).
+  SELECT v.status, v.prepared_by, v.content_revision INTO v_status, v_preparer, v_revision
+    FROM ai.agent_config_versions v WHERE v.id = NEW.agent_config_version_id FOR SHARE;
   IF TG_TABLE_NAME = 'evaluations' THEN
-    IF v_status = 'retired' THEN
+    IF v_status IS NULL OR v_status = 'retired' THEN
       RAISE EXCEPTION 'ai.version_state: a retired version is not evaluated'
         USING ERRCODE = 'insufficient_privilege';
     END IF;
+    NEW.content_revision := v_revision;
   ELSE
     IF v_status IS DISTINCT FROM 'evaluated' THEN
       RAISE EXCEPTION 'ai.version_state: only an evaluated version is approved'
@@ -355,6 +415,10 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON ai.agent_configs
   FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 CREATE TRIGGER no_truncate BEFORE TRUNCATE ON ai.agent_config_versions
   FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON ai.agent_config_tools
+  FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+CREATE TRIGGER no_truncate BEFORE TRUNCATE ON ai.agent_config_sources
+  FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 -- ---------------------------------------------------------------------------
 -- The gateway's one read (owner fn_ai_registry)
@@ -365,7 +429,12 @@ CREATE TRIGGER no_truncate BEFORE TRUNCATE ON ai.agent_config_versions
 -- called at all (unknown, retired, or not approved outside an HQ
 -- evaluation). The purposes of each kind: tutor -> tutoring, adviser ->
 -- advising, admissions_summary -> admissions_summary, lesson_author ->
--- lesson_draft; lab and grader have no gateway purpose yet.
+-- lesson_draft; lab and grader have no gateway purpose yet. An evaluation
+-- runs only on the HQ tenant, whatever the status (synthetic data, never
+-- a franchise's students). The tenant is a parameter, not app.tenant_ids()
+-- (an exception to D3 rule 4, decision log 2026-12-25): the gateway passes
+-- the tenant of the verified scope token, the function only reads, and the
+-- answer reveals nothing about any tenant's data.
 CREATE FUNCTION ai.callable_agent_version(p_version_id uuid, p_purpose text, p_tenant_id uuid)
   RETURNS TABLE (provider text, model_id text, purpose_allowed boolean)
   LANGUAGE sql
@@ -375,7 +444,7 @@ CREATE FUNCTION ai.callable_agent_version(p_version_id uuid, p_purpose text, p_t
 AS $fn$
   SELECT v.provider, v.model_id,
          CASE p_purpose
-           WHEN 'evaluation' THEN c.kind <> 'grader'
+           WHEN 'evaluation' THEN c.kind <> 'grader' AND p_tenant_id = (SELECT app.hq_tenant_id())
            WHEN 'tutoring' THEN c.kind = 'tutor'
            WHEN 'advising' THEN c.kind = 'adviser'
            WHEN 'admissions_summary' THEN c.kind = 'admissions_summary'

@@ -3,7 +3,7 @@ import type {
   AgentConfigRegistry,
   AgentRunRecord,
   AgentRunStore,
-  ApprovedAgentVersion,
+  CallableAgentVersion,
   ModelProvider,
   ModelRequest,
   ModelResult,
@@ -44,7 +44,7 @@ export interface StaticAgentVersion {
 export class StaticAgentRegistry implements AgentConfigRegistry {
   constructor(private readonly versions: readonly StaticAgentVersion[]) {}
 
-  findCallable(versionId: string, purpose: ModelCallPurpose): Promise<ApprovedAgentVersion | null> {
+  findCallable(versionId: string, purpose: ModelCallPurpose): Promise<CallableAgentVersion | null> {
     const found = this.versions.find((version) => version.id === versionId);
     if (found === undefined) return Promise.resolve(null);
     return Promise.resolve({

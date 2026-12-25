@@ -8,7 +8,7 @@ export { ModelGateway, type ModelCall } from './model-calls/application/model-ga
 export type {
   AgentConfigRegistry,
   AgentRunRecord,
-  ApprovedAgentVersion,
+  CallableAgentVersion,
   IdempotencyClaim,
   IdempotencyStore,
   PayloadStore,
