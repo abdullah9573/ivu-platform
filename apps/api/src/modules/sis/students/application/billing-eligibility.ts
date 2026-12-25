@@ -78,9 +78,12 @@ export interface BillingEnrollment {
 /**
  * The student's program enrollments that `bookTenantId` bills against, in
  * the caller's scope (its own transaction, D9), active ones first, then the
- * latest started: for the HQ book only active ones (through `feeTenantId`
- * when that is a franchise), for a franchise book only those made through
- * it, in any status (a withdrawn student is still billed while the link is
+ * latest started: for the HQ book all of the student's enrollments in any
+ * status (so a resit or graduation fee of a completed program still finds
+ * its enrollment; billing itself still needs an active enrollment,
+ * isBillableStudent()), only those through `feeTenantId` when the HQ book
+ * bills a franchise's local tuition; for a franchise book only those made
+ * through it, in any status (a withdrawn student is still billed while the link is
  * current, task 28b). The book, never the caller's other tenants, decides
  * which enrollment counts (task 7 reviews, TEN-01). Finance matches them to an invoice's program through compliance
  * (Milestone 2 task 7).
@@ -99,7 +102,6 @@ export function listBillingEnrollments(
       sql`SELECT e.id::text, e.program_authorization_id::text
             FROM sis.program_enrollments e
            WHERE e.student_id = ${personId}::uuid
-             AND (NOT ${hqBook} OR e.status = 'active')
              AND (${via}::uuid IS NULL OR e.enrolled_via_tenant_id = ${via}::uuid)
            ORDER BY (e.status = 'active') DESC, e.started_on DESC, e.id
            LIMIT 20`,
@@ -108,5 +110,31 @@ export function listBillingEnrollments(
       id: row.id,
       programAuthorizationId: row.program_authorization_id,
     }));
+  });
+}
+
+/**
+ * The program authorizations of the signed-in student's own enrollments
+ * (any status, active first, then the latest started), read in the
+ * student's self scope (the academic policy shows a person their own
+ * enrollments). Finance shows the student the award text of the one that
+ * covers an invoice's program when the invoice recorded none (student fee
+ * reads; FINF-07: an issued invoice is always payable).
+ */
+export function listOwnEnrollmentAuthorizations(
+  db: Database,
+  context: TransactionContext,
+): Promise<string[]> {
+  if (context.personId === null) return Promise.resolve([]);
+  const personId = context.personId;
+  return withTransactionContext(db, context, async (tx) => {
+    const result = await tx.execute<{ program_authorization_id: string }>(
+      sql`SELECT e.program_authorization_id::text
+            FROM sis.program_enrollments e
+           WHERE e.student_id = ${personId}::uuid
+           ORDER BY (e.status = 'active') DESC, e.started_on DESC, e.id
+           LIMIT 20`,
+    );
+    return result.rows.map((row) => row.program_authorization_id);
   });
 }
