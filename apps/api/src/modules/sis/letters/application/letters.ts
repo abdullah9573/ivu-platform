@@ -24,6 +24,7 @@ import {
   type LetterOutcome,
   type LetterWrite,
 } from './letter-access.js';
+
 // Enrolment letters (Milestone 1 task 58; SRS CMS-SIS-06 "with approval and
 // audit"; migration 20261230300200). Every read and write is one call to a
 // definer of fn_sis_letters, which checks the caller again; the API writes

@@ -29,6 +29,7 @@ import {
 } from '../../academic-structure/application/structure-access.js';
 import { assertProgramEnrollmentOf } from './course-credits.js';
 import { mapped } from './course-errors.js';
+
 // Course registration (Milestone 1 task 29; SRS CMS-SIS-03, OPS-06,
 // FINF-07, FMS-08, REG-06; migrations 20261230400200 to 20261230400500;
 // decision log 2026-12-24, task 29). The HQ registrar adds, repeats, drops,

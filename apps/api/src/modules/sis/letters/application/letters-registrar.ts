@@ -215,7 +215,7 @@ export interface LetterIssueDeps {
 
 /**
  * A registrar approves a requested letter: the server generates it from
- * the record, stores it as a file and issues it (see the top of the file).
+ * the record, stores it as a file and issues it (see the top of letters.ts).
  */
 export async function approveLetter(
   db: Database,

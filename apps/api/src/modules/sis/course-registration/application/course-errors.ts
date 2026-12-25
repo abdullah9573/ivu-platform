@@ -10,12 +10,12 @@ import { EnrollmentRefusedError } from '../../../compliance/index.js';
 import { structureProblem } from '../../academic-structure/application/structure-access.js';
 import { COURSE_ERROR_STATUS, courseErrorOf, duplicateCodeOf } from '../domain/course-rules.js';
 
-/** The sis log channel. */
-export const logger = new Logger('Sis');
-
 // The fixed refusals of course registration (Milestone 1 task 29; PG-8),
 // split from course-registration.ts (size rule SIZE-1): a refusal is a
 // fixed code, never a database message.
+
+/** The sis log channel. */
+export const logger = new Logger('Sis');
 
 /** The SQLSTATE and constraint of a database error, if any. */
 export function sqlStateOf(error: unknown): { state?: string; constraint?: string } {
