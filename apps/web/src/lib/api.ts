@@ -467,8 +467,6 @@ export const liveApi = {
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify(body),
     }),
-  /** Public list of approved centres only. */
-  centres: () => http<sm.Centre[]>('/centres'),
   checkCertificate: (code: string) =>
     http<CertificateResult>(`/credentials/verify?code=${seg(code)}`),
   // The applicant journey (task 40). Every route is a self route: the person comes from the token

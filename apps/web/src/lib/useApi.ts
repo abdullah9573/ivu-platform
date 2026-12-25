@@ -234,8 +234,6 @@ export const useStaffSummary = (enabled = true) =>
 /** Numbers for the headquarters overview. */
 export const useHqSummary = (enabled = true) =>
   useTenantQuery(['hq-summary'], (tenantId) => api.hqSummary(tenantId), { enabled });
-/** Approved centres, public. */
-export const useCentres = () => useQuery({ queryKey: ['centres'], queryFn: () => api.centres() });
 /** A live class. */
 export const useLiveClass = (courseId: string) =>
   useTenantQuery(['live', courseId], () => api.liveClass(courseId), { retry: false });
