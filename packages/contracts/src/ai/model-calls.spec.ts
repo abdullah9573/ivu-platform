@@ -1,4 +1,4 @@
-import { ModelCallRequestSchema } from '../index.js';
+import { CallScopeSchema, ModelCallBodySchema, ModelCallRequestSchema } from '../index.js';
 
 // The AI gateway call contract (Milestone 2 task 17): strict body (no model
 // or provider field a caller could pick), bounded messages, and a student
@@ -51,5 +51,20 @@ describe('model call contract (Milestone 2 task 17)', () => {
     expect(ModelCallRequestSchema.safeParse({ ...tutoring, maxOutputTokens: 4097 }).success).toBe(
       false,
     );
+  });
+});
+
+describe('signed call scope and body (Milestone 2 task 18a)', () => {
+  it('keeps the scope out of the body', () => {
+    const body = { agentConfigVersionId: VERSION, messages: [{ role: 'user', content: 'Hi' }] };
+    expect(ModelCallBodySchema.safeParse(body).success).toBe(true);
+    expect(ModelCallBodySchema.safeParse({ ...body, tenantId: TENANT }).success).toBe(false);
+    expect(ModelCallBodySchema.safeParse({ ...body, purpose: 'tutoring' }).success).toBe(false);
+  });
+
+  it('runs an evaluation about no person', () => {
+    const evaluation = { tenantId: TENANT, personId: null, studentId: null, purpose: 'evaluation' };
+    expect(CallScopeSchema.safeParse(evaluation).success).toBe(true);
+    expect(CallScopeSchema.safeParse({ ...evaluation, personId: STUDENT }).success).toBe(false);
   });
 });

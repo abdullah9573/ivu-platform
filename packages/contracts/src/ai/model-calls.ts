@@ -13,9 +13,11 @@ import * as z from 'zod';
 //
 // What the caller cannot choose: the provider and the model (pinned by the
 // approved agent configuration version), the quotas, and the run record.
-// The scope fields (tenant, person, student) are the caller's verified
-// request scope, which the gateway binds into the database context; a
-// student run is accepted only for the student's own session.
+// The scope (tenant, person, student, purpose) comes only from a scope token
+// the API signs per request with a key the gateway can verify but not use
+// (task 18a); the gateway binds it into the database context, the quota and
+// the payload keys. A student run is accepted only for the student's own
+// session.
 
 /** Lower-case UUID text, the only form the database context accepts (D21). */
 const UuidSchema = z
@@ -52,44 +54,96 @@ export const ModelMessageSchema = z.strictObject({
 /** One message. */
 export type ModelMessage = z.infer<typeof ModelMessageSchema>;
 
-/** The body of `POST /v1/model-calls`. Strict: an unknown key (a model id, say) is refused. */
+/** The scope rules: a student run only in the student's own session; evaluations about no one. */
+function checkScope(
+  scope: { personId: string | null; studentId: string | null; purpose: ModelCallPurpose },
+  ctx: z.RefinementCtx,
+): void {
+  if (scope.studentId !== null && scope.studentId !== scope.personId) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['studentId'],
+      message: 'a student run is accepted only in the student session itself',
+    });
+  }
+  if (STUDENT_PURPOSES.includes(scope.purpose) && scope.studentId === null) {
+    ctx.addIssue({ code: 'custom', path: ['studentId'], message: 'this purpose needs a student' });
+  }
+  if (scope.purpose === 'evaluation' && (scope.studentId !== null || scope.personId !== null)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['purpose'],
+      message: 'an evaluation runs on synthetic data, about no person',
+    });
+  }
+}
+
+const scopeFields = {
+  /** The tenant the call acts for. */
+  tenantId: UuidSchema,
+  /** The person whose session caused the call; null for service work. */
+  personId: UuidSchema.nullable(),
+  /** The student the run is about; only the student's own session (personId). */
+  studentId: UuidSchema.nullable(),
+  purpose: z.enum(MODEL_CALL_PURPOSES),
+};
+
+const bodyFields = {
+  /** The agent configuration version that pins the provider and model. */
+  agentConfigVersionId: UuidSchema,
+  conversationId: UuidSchema.nullable().default(null),
+  messages: z.array(ModelMessageSchema).min(1).max(50),
+  /**
+   * Personal values the caller knows are in the messages (a name, say),
+   * removed before the provider together with the pattern matches. Never
+   * stored or logged.
+   */
+  redactTerms: z.array(z.string().min(2).max(200)).max(50).default([]),
+  maxOutputTokens: z.int().min(1).max(4096).default(1024),
+};
+
+/**
+ * The verified scope of one call (Milestone 2 task 18a): the tenant,
+ * person, student and purpose, taken only from the signed scope token the
+ * API sends in {@link CALL_SCOPE_HEADER}, never from the body.
+ */
+export const CallScopeSchema = z.strictObject(scopeFields).superRefine(checkScope);
+
+/** A verified call scope. */
+export type CallScope = z.infer<typeof CallScopeSchema>;
+
+/**
+ * The header that carries the scope token: a compact JWS (EdDSA) the API
+ * signs per request with its own key, `aud` `ivu-ai-gateway`, `iss`
+ * `ivu-api`, at most 60 seconds valid, with the claims of
+ * {@link CallScopeClaimsSchema}.
+ */
+export const CALL_SCOPE_HEADER = 'x-ivu-call-scope';
+
+/** The JWS header `typ` of a scope token, so no other token can pass as one. */
+export const CALL_SCOPE_TOKEN_TYPE = 'ivu-call-scope+jwt';
+
+/** The scope claims of the token (short names keep the header small). */
+export const CallScopeClaimsSchema = z.object({
+  tid: UuidSchema,
+  pid: UuidSchema.nullable(),
+  sid: UuidSchema.nullable(),
+  pur: z.enum(MODEL_CALL_PURPOSES),
+});
+
+/** The scope token's claims. */
+export type CallScopeClaims = z.infer<typeof CallScopeClaimsSchema>;
+
+/** The body of `POST /v1/model-calls`. Strict: no scope, model or provider field. */
+export const ModelCallBodySchema = z.strictObject(bodyFields);
+
+/** A parsed body. */
+export type ModelCallBody = z.infer<typeof ModelCallBodySchema>;
+
+/** One whole call inside the gateway: the verified scope and the body. */
 export const ModelCallRequestSchema = z
-  .strictObject({
-    /** The tenant the call acts for, from the caller's verified scope. */
-    tenantId: UuidSchema,
-    /** The person whose session caused the call; null for service work. */
-    personId: UuidSchema.nullable(),
-    /** The student the run is about; only the student's own session (personId). */
-    studentId: UuidSchema.nullable(),
-    purpose: z.enum(MODEL_CALL_PURPOSES),
-    /** The approved agent configuration version that pins the provider and model. */
-    agentConfigVersionId: UuidSchema,
-    conversationId: UuidSchema.nullable().default(null),
-    messages: z.array(ModelMessageSchema).min(1).max(50),
-    /**
-     * Personal values the caller knows are in the messages (a name, say),
-     * removed before the provider together with the pattern matches. Never
-     * stored or logged.
-     */
-    redactTerms: z.array(z.string().min(2).max(200)).max(50).default([]),
-    maxOutputTokens: z.int().min(1).max(4096).default(1024),
-  })
-  .superRefine((request, ctx) => {
-    if (request.studentId !== null && request.studentId !== request.personId) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['studentId'],
-        message: 'a student run is accepted only in the student session itself',
-      });
-    }
-    if (STUDENT_PURPOSES.includes(request.purpose) && request.studentId === null) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['studentId'],
-        message: 'this purpose needs a student',
-      });
-    }
-  });
+  .strictObject({ ...scopeFields, ...bodyFields })
+  .superRefine(checkScope);
 
 /** A parsed model call request. */
 export type ModelCallRequest = z.infer<typeof ModelCallRequestSchema>;

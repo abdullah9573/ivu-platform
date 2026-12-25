@@ -6,22 +6,28 @@ import type { ModelCallPurpose, ModelMessage } from '@ivu/contracts';
 // registry are ports too, so the call path is tested without PostgreSQL,
 // S3 or Valkey.
 
-/** An approved agent configuration version: what pins the provider and the model (AI-TEACH-01). */
+/** A callable agent configuration version: what pins the provider and the model (AI-TEACH-01). */
 export interface ApprovedAgentVersion {
   readonly id: string;
   /** The provider code, for example `fake` or (later) `bedrock`. */
   readonly provider: string;
   readonly modelId: string;
-  /** The purposes this agent may be called for. */
-  readonly purposes: readonly ModelCallPurpose[];
+  /** True when the requested purpose fits the version's agent. */
+  readonly purposeAllowed: boolean;
 }
 
 /**
- * Finds a version only when it is approved and not retired. Anything else
- * (draft, evaluated, retired, unknown) is null: the call is refused.
+ * Finds a version that may be called for this purpose and tenant: an
+ * approved one, or a draft or evaluated one for an evaluation run on the HQ
+ * tenant (task 18a). Anything else (retired, unknown, not approved) is
+ * null: the call is refused.
  */
 export interface AgentConfigRegistry {
-  findApproved(versionId: string): Promise<ApprovedAgentVersion | null>;
+  findCallable(
+    versionId: string,
+    purpose: ModelCallPurpose,
+    tenantId: string,
+  ): Promise<ApprovedAgentVersion | null>;
 }
 
 /** What the gateway sends a provider: the redacted messages only. */

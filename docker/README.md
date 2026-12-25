@@ -78,7 +78,7 @@ The AI gateway (`apps/ai-gateway`, Milestone 2 task 17) is not started by `pnpm 
 2. Set the role's password as the superuser: `docker compose --env-file .env -f docker/compose.yaml exec postgres psql -U postgres -d ivu -c "ALTER ROLE app_ai_gateway PASSWORD '<DATABASE_AI_GATEWAY_PASSWORD from .env>'"`.
 3. Make sure `VALKEY_AI_GATEWAY_PASSWORD` is in `.env` and restart Valkey (`pnpm dev:up`), so the `ai_gateway` ACL user exists.
 
-Then `docker compose --env-file .env -f docker/compose.yaml --profile ai-gateway up -d --build ai-gateway`. It runs the fake model only; run payloads go to the emulated bucket `ivu-local-ai-payloads`. Callers need a token of the Keycloak client `ivu-ai-gateway-caller` (audience `ivu-ai-gateway`; secret in the admin console). Until the agent registry (task 18) exists, every call is refused with `agent_config_not_approved` and recorded.
+Then `docker compose --env-file .env -f docker/compose.yaml --profile ai-gateway up -d --build ai-gateway`. It runs the fake model only; run payloads go to the emulated bucket `ivu-local-ai-payloads`. Callers need a token of the Keycloak client `ivu-ai-gateway-caller` (audience `ivu-ai-gateway`; secret in the admin console). Every call also needs a scope token signed by the API: make a local key pair with `node scripts/ai-call-scope-keys.js` and put `AI_CALL_SCOPE_SIGNING_JWK` and `AI_CALL_SCOPE_JWKS` in `.env`. Until an agent version is approved in the registry (HQ routes in task 18b), every call is refused with `agent_config_not_approved` and recorded.
 
 ### Keycloak
 

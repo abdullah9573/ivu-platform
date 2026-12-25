@@ -2,12 +2,13 @@ import 'reflect-metadata';
 import { ConsoleLogger, Logger, type LogLevel } from '@nestjs/common';
 import { createRemoteJWKSet } from 'jose';
 import { createGatewayApp } from './app.js';
+import { CallScopeVerifier } from './auth/call-scope-verifier.js';
 import { ServiceTokenVerifier } from './auth/service-token-verifier.js';
 import { GatewayConfigError, loadGatewayConfig, type GatewayConfig } from './config/config.js';
 import { ModelGateway } from './model-calls/application/model-gateway.js';
 import { TenantQuota } from './model-calls/domain/tenant-quota.js';
 import { createModelProviders } from './providers/model-providers.js';
-import { PendingAgentRegistry } from './infrastructure/pending-agent-registry.js';
+import { PostgresAgentRegistry } from './infrastructure/postgres-agent-registry.js';
 import { createGatewayPool, PostgresRunStore } from './infrastructure/postgres-run-store.js';
 import { createPayloadS3Client, S3PayloadStore } from './infrastructure/s3-payload-store.js';
 import { ValkeyConnection } from './infrastructure/valkey-connection.js';
@@ -45,11 +46,11 @@ function createVerifier(config: GatewayConfig): ServiceTokenVerifier {
 }
 
 function createGateway(config: GatewayConfig, logger: Logger) {
-  const runs = new PostgresRunStore(createGatewayPool(config));
+  const pool = createGatewayPool(config);
+  const runs = new PostgresRunStore(pool);
   const valkey = new ValkeyConnection(config);
   const gateway = new ModelGateway({
-    // TODO(M2-18): the database-backed agent registry.
-    registry: new PendingAgentRegistry(),
+    registry: new PostgresAgentRegistry(pool),
     providers: createModelProviders(config),
     quota: new TenantQuota(new ValkeyQuotaCounter(valkey), {
       callsPerMinute: config.AI_QUOTA_CALLS_PER_MINUTE,
@@ -88,6 +89,10 @@ async function bootstrap(): Promise<void> {
   const app = await createGatewayApp({
     gateway,
     verifier: createVerifier(config),
+    scopes: new CallScopeVerifier({
+      keys: config.AI_CALL_SCOPE_JWKS,
+      clockToleranceSeconds: config.AUTH_CLOCK_TOLERANCE_SECONDS,
+    }),
     onShutdown: close,
   });
   app.useLogger(consoleLogger);

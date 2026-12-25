@@ -16,6 +16,8 @@ services:
       AUTH_ISSUER: http://localhost:8180/realms/ivu
       AUTH_JWKS_URI: http://keycloak:8080/realms/ivu/protocol/openid-connect/certs
       AI_GATEWAY_CALLER_CLIENT_IDS: ivu-ai-gateway-caller
+      # The API's public scope key set (scripts/ai-call-scope-keys.js); required.
+      AI_CALL_SCOPE_JWKS: ${AI_CALL_SCOPE_JWKS:-}
       DATABASE_HOST: postgres
       DATABASE_NAME: ${IVU_APP_DB:?set IVU_APP_DB in .env}
       DATABASE_SSL: 'off'

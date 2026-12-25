@@ -169,9 +169,13 @@ export class ModelGateway {
 
   /** The approved version that allows this purpose, or a refusal. */
   private async approvedVersion(request: ModelCallRequest): Promise<ApprovedAgentVersion> {
-    const version = await this.deps.registry.findApproved(request.agentConfigVersionId);
+    const version = await this.deps.registry.findCallable(
+      request.agentConfigVersionId,
+      request.purpose,
+      request.tenantId,
+    );
     if (version === null) throw new ModelCallError('agent_config_not_approved');
-    if (!version.purposes.includes(request.purpose)) {
+    if (!version.purposeAllowed) {
       throw new ModelCallError('purpose_not_allowed');
     }
     return version;
