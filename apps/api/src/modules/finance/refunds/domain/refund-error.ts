@@ -39,6 +39,12 @@ export const REFUND_ERROR_STATUS = {
   'finance.refund_rule_below_floor': 422,
   // A withdrawal refund's credit note is requested with it (task 6).
   'finance.credit_note_refund_invalid': 409,
+  // A withdrawal's unpaid rest when nothing is refundable (task 6 follow-up).
+  'finance.invoice_not_found': 404,
+  'finance.withdrawal_refund_due': 409,
+  'finance.withdrawal_nothing_unpaid': 409,
+  'finance.credit_note_refund_open': 409,
+  'finance.withdrawal_rest_note_open': 409,
   'finance.refund_rule_pending': 409,
   'finance.refund_rule_decided': 409,
 } as const;
