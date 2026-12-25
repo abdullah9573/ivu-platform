@@ -35,12 +35,11 @@ import {
 import {
   createRemediationItem,
   decideRemediationItem,
-  decideRenewal,
-  openRenewalCase,
-  readFranchiseRenewal,
   submitRemediationEvidence,
-  type RenewalOutcome,
-} from '../application/renewal.js';
+} from '../application/remediation.js';
+import { readFranchiseRenewal } from '../application/renewal-reads.js';
+import { type RenewalOutcome } from '../application/renewal-steps.js';
+import { decideRenewal, openRenewalCase } from '../application/renewal.js';
 
 // Franchise renewal and remediation (Milestone 1 task 50, go-live gate (e);
 // SRS FMS-10, §27 `/v1/franchises/{id}`). HQ renewal managers
@@ -48,7 +47,8 @@ import {
 // the renewal of a franchise in their scope (404 outside it); the database
 // checks the code again. Accepting evidence and the renewal decision are
 // approvals and need a fresh second-factor sign-in. State-changing routes
-// need an Idempotency-Key.
+// need an Idempotency-Key. The franchise's own routes on its case are in
+// franchise-renewal.controller.ts (owner decision 2026-12-24).
 
 /** Path of the renewal routes. */
 export class RenewalParamsDto extends createZodDto(FranchiseParamsSchema) {}

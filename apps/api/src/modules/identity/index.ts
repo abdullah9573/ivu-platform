@@ -47,6 +47,7 @@ export type {
 export {
   currentStaffMembershipIds,
   findActiveMembershipId,
+  isCurrentMember,
   membershipBelongsTo,
 } from './memberships/application/membership-reads.js';
 // Ending an ended franchise's access at exit (Milestone 1 task 51).
