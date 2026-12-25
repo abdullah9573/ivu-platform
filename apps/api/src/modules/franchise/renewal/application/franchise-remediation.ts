@@ -33,7 +33,7 @@ import { execute, lockItem, written, type RenewalOutcome } from './renewal-steps
 // the evidence, as another person (four eyes), and decides the renewal.
 // Every read and write runs in the caller's scope narrowed to the franchise
 // in the path (TEN-01), and the database checks both codes again
-// (migrations 20270113000000 and 20270113000100): another franchise's case,
+// (migrations 20270120000000 and 20270120000100): another franchise's case,
 // an HQ-assigned item or a closed item is never written. The franchise's
 // view shows no HQ staff person id (owner decision 2026-12-25 on PR #140):
 // on an item assigned to the franchise, the owner and the evidence
