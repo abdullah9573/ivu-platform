@@ -19,14 +19,19 @@ import { refundRead, refundRefusalsMapped, refundWrite } from './refund-access.j
 
 // The credit note of a withdrawal's unpaid rest when nothing is refundable
 // (Milestone 2 task 6 follow-up; CMS-FIN-03, REG-06; Decisions 36;
-// migration 20270122000000). Task 6 requests that note with the
+// migration 20270132000000). Task 6 requests that note with the
 // withdrawal's refund; a student who paid no more than the earned part of
 // the term has no refund, so a finance officer (`finance.refund.request`)
 // requests the note on its own with the withdrawal day. The server reads
 // the term from the invoice's tuition intake (in sis, its own transaction,
 // D9); the database computes the rest (finance.withdrawal_rest_lines()) and
 // refuses it while a refund is due or in flight. A second person issues it
-// through the usual credit note decision.
+// through the usual credit note decision. The note is marked in
+// finance.withdrawal_rest_notes with the facts it was computed from (the
+// database sets the entitlement), which the approver reads on the note and
+// the database checks again when it is issued.
+// TODO(M1-29): take the withdrawal day from the student's withdrawal record
+// once one exists, as the withdrawal refund's (refunds.ts).
 
 /** The term of the invoice's tuition: its intake's session. */
 interface Term {
@@ -136,6 +141,12 @@ export async function requestWithdrawalRestCreditNote(
       );
       if (lines.rows.length === 0) throw new RefundError('finance.withdrawal_nothing_unpaid');
       const noteId = await insertRestNote(tx, request, invoiceId, lines.rows);
+      await tx.execute(
+        sql`INSERT INTO finance.withdrawal_rest_notes (tenant_id, credit_note_id, invoice_id,
+                                                       withdrawn_on, term_starts_on, term_ends_on)
+            VALUES (${request.tenantId}::uuid, ${noteId}::uuid, ${invoiceId}::uuid,
+                    ${body.withdrawnOn}::date, ${term.startsOn}::date, ${term.endsOn}::date)`,
+      );
       await auditFinanceWrite(tx, request, {
         action: 'finance.credit_note.requested',
         targetType: 'finance.credit_note',

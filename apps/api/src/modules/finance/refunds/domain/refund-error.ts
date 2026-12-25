@@ -44,6 +44,7 @@ export const REFUND_ERROR_STATUS = {
   'finance.withdrawal_refund_due': 409,
   'finance.withdrawal_nothing_unpaid': 409,
   'finance.credit_note_refund_open': 409,
+  'finance.withdrawal_rest_note_open': 409,
   'finance.refund_rule_pending': 409,
   'finance.refund_rule_decided': 409,
 } as const;

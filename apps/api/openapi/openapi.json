@@ -80176,6 +80176,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -80191,7 +80229,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -80404,6 +80443,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -80419,7 +80496,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -80623,6 +80701,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -80638,7 +80754,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -90376,6 +90493,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -90391,7 +90546,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
@@ -91098,6 +91254,44 @@
                     "totalMinor": {
                       "type": "string",
                       "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                    },
+                    "withdrawal": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "withdrawnOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termStartsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "termEndsOn": {
+                              "type": "string",
+                              "format": "date",
+                              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+                            },
+                            "entitlementMinor": {
+                              "type": "string",
+                              "pattern": "^(?:0|-?[1-9][0-9]{0,17})$"
+                            }
+                          },
+                          "required": [
+                            "withdrawnOn",
+                            "termStartsOn",
+                            "termEndsOn",
+                            "entitlementMinor"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
@@ -91113,7 +91307,8 @@
                     "issuedOn",
                     "journalEntryId",
                     "lines",
-                    "totalMinor"
+                    "totalMinor",
+                    "withdrawal"
                   ],
                   "additionalProperties": false
                 }
