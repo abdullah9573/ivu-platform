@@ -165,6 +165,10 @@ describe('reference-data sync (task 1, D2, D23)', () => {
       // Approval m1-30-transfer-accept (PR #132): the reserved code's
       // description once task 30 grants it.
       'sis.transfer.accept': ['description'],
+      // Reserved codes confirmed by their milestone (Decisions 22 and 25):
+      // approval m1-owner-role-additions (owner decision 2026-12-24).
+      'franchise.agreement.read': ['description'],
+      'sis.enrolment.change_own': ['description'],
     };
     const approved = (change: (typeof plan.changes)[number]): boolean => {
       const allowed =

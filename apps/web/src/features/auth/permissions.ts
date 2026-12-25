@@ -130,6 +130,8 @@ export const CATALOG_CODES = [
   'sis.transfer.accept',
   // Checking teach-out funding evidence, HQ finance only (owner decision 2026-12-23).
   'franchise.funding.check',
+  // Evidence for the franchise's own remediation items (owner decision 2026-12-24, PR #140).
+  'franchise.remediation_evidence.submit',
 ] as const;
 
 /**
@@ -191,6 +193,8 @@ export const FRANCHISE_LEVEL_CODES = {
     'services.ticket.read',
     // Granted to franchise_admin by task 30 (owner approval on PR #132).
     'sis.transfer.accept',
+    // Granted to franchise_admin by the owner decision of 2026-12-24 (PR #140).
+    'franchise.remediation_evidence.submit',
   ],
   pending: [],
 } as const;

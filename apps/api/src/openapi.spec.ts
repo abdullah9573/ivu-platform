@@ -140,6 +140,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchises/{tenantId}/reinstate/{changeId}/reject',
       '/v1/franchises/{tenantId}/renewal',
       '/v1/franchises/{tenantId}/renewal/decision',
+      // The franchise's own renewal case (owner decision 2026-12-24).
+      '/v1/franchises/{tenantId}/renewal/own',
+      '/v1/franchises/{tenantId}/renewal/own/remediation-items/{itemId}/evidence',
       '/v1/franchises/{tenantId}/renewal/remediation-items',
       '/v1/franchises/{tenantId}/renewal/remediation-items/{itemId}/decision',
       '/v1/franchises/{tenantId}/renewal/remediation-items/{itemId}/evidence',
@@ -271,6 +274,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/academic-history',
       '/v1/students/me/accommodations',
       '/v1/students/me/checkout-sessions/{sessionId}',
+      // A student's own course changes (Milestone 1 task 29b).
+      '/v1/students/me/course-enrollments',
+      '/v1/students/me/course-enrollments/{courseEnrollmentId}/drop',
+      '/v1/students/me/course-enrollments/{courseEnrollmentId}/withdrawal',
       // A student's own enrolment letters (Milestone 1 task 58).
       '/v1/students/me/enrolment-letters',
       '/v1/students/me/enrolment-letters/{letterId}/download',
@@ -279,6 +286,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/registration',
       // Student transfers (Milestone 1 task 30).
       '/v1/students/me/transfers',
+      '/v1/students/me/waitlist-entries',
+      '/v1/students/me/waitlist-entries/{waitlistEntryId}/withdrawal',
       // The student record for the HQ registrar (Milestone 1 task 67).
       '/v1/students/{studentId}/academic-history',
       '/v1/students/{studentId}/accommodations',

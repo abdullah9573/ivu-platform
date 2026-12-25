@@ -25,6 +25,7 @@ import {
 } from './onboarding/api/onboarding.controller.js';
 import type { DomainVerifier } from './onboarding/domain/domain-verifier.js';
 import { DnsDomainVerifier } from './onboarding/infrastructure/dns-domain-verifier.js';
+import { FranchiseRenewalController } from './renewal/api/franchise-renewal.controller.js';
 import { RenewalController } from './renewal/api/renewal.controller.js';
 
 /** Options of the franchise module. */
@@ -84,6 +85,7 @@ export class FranchiseModule {
         ExitCaseController,
         FranchiseDashboardController,
         RenewalController,
+        FranchiseRenewalController,
       ],
       providers: [
         { provide: PERSONAL_DATA_KEY_STORE, useValue: options.keyStore },
