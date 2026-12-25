@@ -4191,6 +4191,17 @@ const REFUND_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     grants: { ...FINANCE_DOCUMENT_READERS },
     columnGrants: {
+      // The payer's own refunds in their payment history (student fee reads).
+      [FINANCE_PAYMENTS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'invoice_id',
+        'payer_person_id',
+        'amount_minor',
+        'currency',
+        'status',
+        'refund_date',
+      ]),
       ...apiInserts(
         [
           'tenant_id',
@@ -5229,6 +5240,12 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'finance.open_checkout_session(uuid, bigint, uuid, uuid, text)': ['app_api'],
   'finance.record_checkout_opened(uuid, text, text, timestamp with time zone)': ['app_api'],
   'finance.payer_checkout_session(uuid)': ['app_api'],
+  // A student's own fee reads: invoices, one invoice, payments.
+  'finance.payer_invoices()': ['app_api'],
+  'finance.payer_invoice(uuid)': ['app_api'],
+  'finance.payer_payments()': ['app_api'],
+  'finance.payer_plans()': ['app_api'],
+  'finance.payer_invoice_credited_minor(uuid, uuid)': [],
   // Provider statement reconciliation (Milestone 1 task 32). Trigger
   // functions run without an EXECUTE check; the lock, the clearing balance,
   // the item status and the posting check run as the caller (app_api).

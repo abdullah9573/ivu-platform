@@ -1467,3 +1467,25 @@ export {
   type TicketTopic,
   type WithdrawTicketRequest,
 } from './services/helpdesk.js';
+
+// A student's own fee reads (follow-up of Milestone 1 tasks 18 and 31).
+export {
+  StudentInvoiceStateSchema,
+  InstallmentStateSchema,
+  StudentInvoiceSummarySchema,
+  StudentInstallmentSchema,
+  StudentInvoiceSchema,
+  StudentInvoiceListSchema,
+  CheckoutDisclosureSchema,
+  StudentPaymentPlanSchema,
+  StudentPaymentListSchema,
+  type StudentInvoiceState,
+  type InstallmentState,
+  type StudentInvoiceSummary,
+  type StudentInstallment,
+  type StudentInvoice,
+  type StudentInvoiceList,
+  type CheckoutDisclosure,
+  type StudentPaymentPlan,
+  type StudentPaymentList,
+} from './finance/student-fees.js';
