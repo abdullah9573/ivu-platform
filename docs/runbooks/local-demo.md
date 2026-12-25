@@ -93,10 +93,10 @@ Everything goes through the API as the demo people, except steps that have no ro
 
 In real-API mode these calls answer 404 (or the page shows its later-phase empty state). They need either new API routes or a change in the web app (the next steps of this work):
 
-- HQ console home: `GET /v1/tenants/{hq}/hq/summary` and `GET /v1/tenants/{hq}/franchise-applications` (the API route is `GET /v1/franchise-applications`); staff home `GET /v1/tenants/{t}/staff/summary`.
+- Staff home `GET /v1/tenants/{t}/staff/summary`.
 - Student portal: `GET /v1/students/me/record`, `courses`, `courses/{id}`, `grades`, `calendar`, `up-next`, `holds`, `program-enrollments`, `invoices`, `invoices/{id}`, `invoices/{id}/checkout-disclosure`, `payments`, `payment-plan`, `emergency-contact`, and staff `GET /v1/students/{id}/record`. The API has `GET /v1/students/me`, `/registration`, `/academic-history` and others instead.
 - Applicant pages: `POST /v1/me/applications/{id}/consent`, `/offer`, `/documents/{id}/complete`, `/documents/{id}/remove`, and `GET /v1/intakes/form`.
-- Others: `GET /v1/memberships`, `/v1/tenants/{t}/territories`, `/contracts/{id}`, `/appeals/{id}`, `/moderation/items`.
+- Others: `GET /v1/memberships`, `/appeals/{id}`, `/moderation/items`.
 - Students' and applicants' menus are empty: the web app reads only `access` from `GET /v1/me`, not `selfPermissions` (`TODO(M1-37b)` in `apps/web/src/features/auth/identity.ts`).
 - Staff lists show "staff member …" where the API returns no display name for the viewer.
 

@@ -134,10 +134,10 @@ headquarters approval screen is not built yet.
 
 | Screen                 | Endpoint (proposed)                                                   | Fields                                                                                              |
 | ---------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Overview               | `GET /v1/hq/summary`                                                  | `activeFranchises, onboarding, countriesApproved, countriesInReview, openFindings, overdueFindings` |
+| Overview               | `GET /v1/franchise-applications?status=` (summary waits for M2-57)    | waiting count of `submitted` and `due_diligence`                                                    |
 | Franchise applications | `GET /v1/franchise-applications`, `POST .../{id}/approve`, `/decline` | `applicant, country, model, checks, status`; decline sends `reason`                                 |
-| Territories            | `GET /v1/territories`                                                 | tree of `{ name, kind, status, children[] }`                                                        |
-| Contracts              | `GET /v1/hq/contracts`, `GET /v1/hq/contracts/{id}`                   | `franchise, signed, renews, royaltyBp, status`                                                      |
+| Territories            | `GET /v1/tenants/{id}`, `GET /v1/tenants?parentId=`                   | tree of `{ id, type, name, kind, status, children[] }` (`core.tenant.read`)                         |
+| Contracts              | the tenant tree; each row opens `/hq/contracts/{tenantId}`            | franchises and master franchises: `name, kind, status`                                              |
 | Settlements            | `GET /v1/hq/settlements`, `POST .../{id}/approve`                     | `franchise, period, royaltyMinor, currency, status`                                                 |
 | Country approvals      | `GET /v1/hq/authorizations`                                           | `country, programmes, status, note`                                                                 |
 | Quality and audits     | `GET /v1/hq/audit-findings`, `POST .../{id}/close`                    | same as franchise, across the network                                                               |

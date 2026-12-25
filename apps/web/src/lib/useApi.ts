@@ -1,5 +1,6 @@
 import type { CatalogDeliveryMode, CatalogProgramLevel } from '@ivu/contracts';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { loadTerritoryTree } from './territory-tree';
 import { useViewer } from '@/features/auth/useViewer';
 import { useLaterPhaseMode } from '@/features/later-phase/LaterPhaseMode';
 import {
@@ -20,7 +21,13 @@ const sampleNotFound = (): never => {
 function useTenantQuery<T, S = T>(
   key: unknown[],
   queryFn: (tenantId: string) => Promise<T>,
-  options: { enabled?: boolean; retry?: boolean; select?: (data: T) => S } = {},
+  options: {
+    enabled?: boolean;
+    retry?: boolean;
+    select?: (data: T) => S;
+    staleTime?: number;
+    refetchOnWindowFocus?: boolean;
+  } = {},
 ) {
   const { tenantId } = useViewer();
   return useQuery({ queryKey: [...key, tenantId], queryFn: () => queryFn(tenantId), ...options });
@@ -242,12 +249,15 @@ export const useLiveClass = (courseId: string) =>
 /** An exam's questions. */
 export const useExam = (id: string) =>
   useTenantQuery(['exam', id], () => api.exam(id), { retry: false });
-/** A franchise application or contract. */
-export const useDetail = (kind: 'application' | 'contract', id: string) =>
-  useTenantQuery([kind, id], (tenantId) => api.detail(kind, id, tenantId), { retry: false });
-/** The territory tree. */
-export const useTerritories = () =>
-  useTenantQuery(['territories'], (tenantId) => api.territories(tenantId));
+/** The territory tree under the session's HQ tenant, from the real child lists (FMS-01). */
+export const useTerritories = (enabled = true) =>
+  useTenantQuery(
+    ['territories'],
+    async (tenantId) => loadTerritoryTree(api.childTenants, await api.tenantRecord(tenantId)),
+    // One load sends up to MAX_REQUESTS reads, so it is kept for five minutes and not reloaded
+    // each time the window gets focus.
+    { enabled, staleTime: 5 * 60_000, refetchOnWindowFocus: false },
+  );
 
 /**
  * A later-phase page's query: outside mock mode it answers the static sample content and never

@@ -88,20 +88,6 @@ export const PAGES: Record<string, ResourceSpec> = {
     emptyTitle: 'No statements yet',
     emptyText: 'Statements appear after each month closes.',
   },
-  '/hq/contracts': {
-    resource: 'hq/contracts',
-    title: 'Contracts',
-    intro: 'Franchise agreements and when they renew.',
-    columns: [
-      { key: 'franchise', label: 'Franchise', href: '/hq/contracts/{id}' },
-      { key: 'signed', label: 'Signed' },
-      { key: 'renews', label: 'Renews' },
-      { key: 'royaltyBp', label: 'Royalty', kind: 'percent' },
-      { key: 'status', label: 'Status', kind: 'status' },
-    ],
-    emptyTitle: 'No contracts',
-    emptyText: 'Contracts appear after approval.',
-  },
   '/hq/quality': {
     resource: 'hq/audit-findings',
     title: 'Quality and audits',
