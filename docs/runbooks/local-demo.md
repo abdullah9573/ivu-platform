@@ -8,7 +8,7 @@ Needs Docker (Compose v2), Node.js 24 and pnpm (`corepack enable`), and `pnpm in
 
 ```sh
 pnpm demo:up        # containers, migrations, OpenFGA, reference data, then API, worker and web
-pnpm seed:demo      # the demo data (about 2 minutes the first time; safe to run again)
+pnpm seed:demo      # the demo data (about 2 minutes the first time; a rerun creates nothing new)
 pnpm demo:check     # optional: signs in as a few people and prints what their pages load
 pnpm demo:down      # stop the API, worker, web and containers (data kept)
 pnpm demo:reset --yes   # delete ALL local data and start clean (then demo:up and seed:demo)
@@ -86,7 +86,7 @@ Everything goes through the API as the demo people, except steps that have no ro
 - The first holders of HQ privileged roles: `docs/runbooks/hq-bootstrap-grants.md`, with `operator.a` requesting and `operator.b` approving each grant (no role may grant these in the application).
 - The demo country, its policy and authorization, as the reference-data sync role. They are not in `apps/api/refdata/fixtures/`, which approve no country (Q-14). So, after a seed, `pnpm demo:up` applies the reference data only when its files change. If they change, it asks you to run `pnpm demo:reset --yes`.
 - The franchise and centre tenants, and the franchise preconditions (approved application with its checks, a signed agreement, onboarding checklist, verified domain, staff training checks, funded teach-out plan). Domain verification needs real DNS, and the other steps need about twenty evidence uploads. The lifecycle steps themselves (contract, onboarding, activation by one director and approval by the other) use the API.
-- North's accounting periods, through the finance module's own function in the built API (HQ's book setup has no route).
+- North's accounting periods, through the finance module's own function in the built API (HQ's book setup has no route). It logs in as `app_api` with the demo finance officer as the acting person. This is a local-only exception to "never use the app_api credentials by hand" (`docs/runbooks/hq-bootstrap-grants.md`; decision log 2026-12-25): the audit event names that officer, although no request of theirs opened the periods.
 - Staff accounts: the API creates each staff person and the worker creates their Keycloak user. The seed then sets the demo password instead of the emailed setup link, and adds the demo factor once the worker's enrolment job has finished.
 
 ## Screens still on routes the API does not have

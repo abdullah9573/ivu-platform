@@ -21,6 +21,9 @@ ensure_from_example "$ROOT/.env.example" "$ENV_FILE"
 ensure_from_example "$ROOT/migrator.env.example" "$ROOT/.env.migrator"
 ensure_from_example "$ROOT/refdata-sync.env.example" "$ROOT/.env.refdata-sync"
 [[ "$(env_value NODE_ENV)" == "development" ]] || demo_fail "NODE_ENV in .env must be development."
+# Every database, sign-in and API address in the settings files must be on
+# this machine: the steps below migrate, write and start processes on them.
+node "$ROOT/scripts/local-demo/check-settings.js" || demo_fail "the settings files must point at the local stack only."
 
 # 2. Build the API and its packages (the CLIs below run from dist/).
 wait_for_low_load
@@ -85,7 +88,7 @@ checksum="$(pnpm --filter @ivu/api --silent refdata:apply --check --fixtures 2>/
 if [[ "$(cat "$RUN_DIR/refdata.sha" 2>/dev/null)" != "$checksum" ]]; then
   if ! pnpm --filter @ivu/api --silent refdata:apply --apply --fixtures >"$RUN_DIR/refdata.log" 2>&1; then
     grep -q '019b2a0d-' "$RUN_DIR/refdata.log" &&
-      demo_fail "the reference data files changed after pnpm seed:demo; start again with: pnpm demo:down && pnpm dev:reset --yes && pnpm demo:up && pnpm seed:demo"
+      demo_fail "the reference data files changed after pnpm seed:demo; start again with: pnpm demo:reset --yes && pnpm demo:up && pnpm seed:demo"
     demo_fail "reference data failed; see .local/demo/refdata.log"
   fi
   echo "$checksum" >"$RUN_DIR/refdata.sha"
@@ -112,7 +115,7 @@ start_process() {
   (
     cd "$dir" || exit 1
     nohup nice "$@" >"$RUN_DIR/$name.log" 2>&1 </dev/null &
-    echo $! >"$RUN_DIR/$name.pid"
+    write_pid "$RUN_DIR/$name.pid" $!
   )
 }
 api_env=(--env-file-if-exists=../../.env)

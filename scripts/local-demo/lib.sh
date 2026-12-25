@@ -86,7 +86,26 @@ wait_for_low_load() {
   done
 }
 
-# True when the process in the pid file is alive.
+# The start time of a process, as ps prints it (empty when it is gone).
+started_at() {
+  ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//'
+}
+
+# Writes a pid file: "<pid> <start time>", so a later check never mistakes
+# another process that got the same pid (after a crash or a reboot) for ours.
+write_pid() {
+  printf '%s %s\n' "$2" "$(started_at "$2")" >"$1"
+}
+
+# The pid in a pid file.
+pid_of() {
+  awk '{ print $1 }' "$1"
+}
+
+# True when the process in the pid file still runs and is the one we started.
 pid_alive() {
-  [[ -f "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null
+  [[ -f "$1" ]] || return 1
+  local pid started
+  read -r pid started <"$1"
+  [[ -n "$pid" && -n "$started" && "$(started_at "$pid")" == "$started" ]]
 }

@@ -136,7 +136,8 @@ export async function bootstrapHqGrants(ctx) {
   const operatorB = ctx.ids.operatorB;
   let written = 0;
   for (const holder of HQ_BOOTSTRAP) {
-    // One transaction per holder, so a second approver's grant is committed first.
+    // One transaction per holder (READ COMMITTED, as the runbook asks), so a
+    // failure leaves the earlier holders' grants in place for the next run.
     written += await inTransaction(ctx.env, 'app_migrator', async (client) => {
       const personId = ctx.ids[holder.key];
       const membershipId = await hqMembership(client, personId, operatorA);

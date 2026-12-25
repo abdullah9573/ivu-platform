@@ -78,19 +78,6 @@ export class DemoApi {
     const body = text === '' ? undefined : JSON.parse(text);
     const expected = options.expect ?? [200, 201, 202, 204];
     if (!expected.includes(response.status)) {
-      if (process.env.DEMO_DEBUG) {
-        const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
-        console.error(
-          'debug',
-          person.email,
-          kind,
-          claims.acr,
-          claims.amr,
-          claims.azp,
-          claims.auth_time,
-          Math.floor(Date.now() / 1000),
-        );
-      }
       throw new ApiError(
         `${method} ${path} as ${person.email}: HTTP ${response.status} ${text.slice(0, 400)}`,
         response.status,

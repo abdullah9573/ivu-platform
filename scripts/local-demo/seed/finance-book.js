@@ -4,6 +4,12 @@
 // module's own domain function from the built API (apps/api/dist), as the
 // app_api login with the finance officer as the acting person: the same
 // database function and checks an HQ setup screen will use.
+//
+// A recorded exception, for the local stack only, to "never use the app_api
+// credentials by hand" (docs/runbooks/hq-bootstrap-grants.md): the audit
+// event names the demo finance officer as the actor, although no request of
+// theirs opened the periods (decision log 2026-12-25, flagged for the owner).
+// Once HQ's book setup has a route, the seed calls that route instead.
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ROOT } from '../env.js';

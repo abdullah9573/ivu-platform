@@ -18,7 +18,7 @@ kill_tree() {
 stop_process() {
   local pid_file="$RUN_DIR/$1.pid"
   if pid_alive "$pid_file"; then
-    kill_tree "$(cat "$pid_file")"
+    kill_tree "$(pid_of "$pid_file")"
     demo_say "stopped $1"
   fi
   rm -f "$pid_file"
