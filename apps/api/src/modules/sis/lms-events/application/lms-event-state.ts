@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import type { ContextTransaction } from '../../../../platform/index.js';
 
 // The campus state behind the SRS §19 events (Milestone 2 task 16; migration
-// 20270112000100), for the classroom jobs. Events carry IDs only (OBX-2), so
+// 20270122000100), for the classroom jobs. Events carry IDs only (OBX-2), so
 // a consumer re-reads the state here, with HQ in scope only (the events run
 // on HQ's stream). `version` counts the record's queued changes in the same
 // snapshot, so the classroom keeps only the newest state it has seen.

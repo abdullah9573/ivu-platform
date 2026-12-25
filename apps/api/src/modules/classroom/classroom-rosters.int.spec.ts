@@ -30,7 +30,7 @@ import { applyOfferingState, applyRosterState } from './index.js';
 import { rosterSyncHandler } from './rosters/application/roster-jobs.js';
 
 // The SRS §19 campus events and the section roster (Milestone 2 task 16
-// "Done when"; migrations 20270112000100 and 20270112000200): a replayed
+// "Done when"; migrations 20270122000100 and 20270122000200): a replayed
 // event changes nothing; a withdrawn enrollment leaves the roster in one
 // step; the roster never crosses the section wall. The campus rows are
 // loaded by hand in a scratch database (foreign keys to the program

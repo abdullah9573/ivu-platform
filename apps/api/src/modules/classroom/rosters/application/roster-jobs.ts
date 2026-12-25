@@ -14,8 +14,8 @@ import {
 } from '../../../sis/index.js';
 
 // The idempotent consumers of the SRS §19 campus events (Milestone 2 task
-// 16; database design D9, D13; threat model OBX-4; migrations 20270112000100
-// and 20270112000200). For every job, as app_worker:
+// 16; database design D9, D13; threat model OBX-4; migrations 20270122000100
+// and 20270122000200). For every job, as app_worker:
 //
 // 1. load (the job's transaction, scoped to the job's tenant only): every
 //    campus event runs on HQ's stream, and the sis definer returns nothing

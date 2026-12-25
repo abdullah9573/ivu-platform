@@ -13,7 +13,7 @@
 --
 -- The worker reads the state through the sis definers and writes it here
 -- through two definers owned by the NOLOGIN fn_classroom_roster
--- (20270112000000), in a classroom transaction of its own. A roster row is
+-- (20270122000000), in a classroom transaction of its own. A roster row is
 -- kept while the enrollment is active and has a section now; a drop,
 -- withdrawal, deferral, completion or the end of the section membership
 -- removes it in the same transaction that records the version (one step).

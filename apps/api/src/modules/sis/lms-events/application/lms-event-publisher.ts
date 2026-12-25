@@ -9,7 +9,7 @@ import {
 } from '../../../../platform/index.js';
 
 // Publishing the campus-to-learning events of SRS §19 (Milestone 2 task 16;
-// migration 20270112000100). Triggers queue one sis.lms_events row per
+// migration 20270122000100). Triggers queue one sis.lms_events row per
 // change; the worker publishes each as a core outbox event on its tenant in
 // a core transaction on HQ's stream (D9), then marks it published. A crash
 // between the two publishes it again as a new outbox event (a new id), so
