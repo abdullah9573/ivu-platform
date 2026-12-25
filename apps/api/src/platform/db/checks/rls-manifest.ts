@@ -3202,6 +3202,9 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
 /** The NOLOGIN owner of finance.purge_expired_idempotency_keys() (Milestone 1 task 18). */
 const FINANCE_RETENTION_OWNER = 'fn_finance_retention';
 
+/** The NOLOGIN owner of the deposit readers (Milestone 2 task 5). */
+const FINANCE_DEPOSITS_OWNER = 'fn_finance_deposits';
+
 /** The NOLOGIN owner of finance.catalog_fee_items(), the public catalog's fee reader (task 22). */
 const FINANCE_CATALOG_OWNER = 'fn_finance_catalog';
 
@@ -3260,7 +3263,11 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       [FINANCE_CATALOG_OWNER]: ['SELECT'],
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
-    columnGrants: apiInserts(['tenant_id', 'code', 'name', 'program_id']),
+    columnGrants: {
+      ...apiInserts(['tenant_id', 'code', 'name', 'program_id']),
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'scope']),
+    },
   },
   {
     table: 'finance.fee_schedule_versions',
@@ -3273,10 +3280,21 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       [FINANCE_CATALOG_OWNER]: ['SELECT'],
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
-    columnGrants: apiInserts(
-      ['tenant_id', 'fee_schedule_id', 'version_no', 'effective_from', 'currency'],
-      ['status', 'decision_reason_code'],
-    ),
+    columnGrants: {
+      ...apiInserts(
+        ['tenant_id', 'fee_schedule_id', 'version_no', 'effective_from', 'currency'],
+        ['status', 'decision_reason_code'],
+      ),
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'fee_schedule_id',
+        'status',
+        'effective_from',
+        'currency',
+      ]),
+    },
   },
   {
     table: 'finance.fee_items',
@@ -3284,16 +3302,28 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     scopeColumns: ['tenant_id'],
     // The public catalog's fee reader (task 22): approved, student-facing rows only.
     grants: { ...FINANCE_DOCUMENT_READERS, [FINANCE_CATALOG_OWNER]: ['SELECT'] },
-    columnGrants: apiInserts([
-      'tenant_id',
-      'fee_schedule_version_id',
-      'code',
-      'description',
-      'kind',
-      'amount_minor',
-      'tax_code_id',
-      'intake_id',
-    ]),
+    columnGrants: {
+      ...apiInserts([
+        'tenant_id',
+        'fee_schedule_version_id',
+        'code',
+        'description',
+        'kind',
+        'amount_minor',
+        'tax_code_id',
+        'intake_id',
+      ]),
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'fee_schedule_version_id',
+        'kind',
+        'intake_id',
+        'amount_minor',
+        'created_at',
+      ]),
+    },
   },
   {
     table: 'finance.installment_plans',
@@ -3354,6 +3384,15 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'bill_to_kind',
+        'status',
+        'deposit_condition_id',
+        'due_on',
+      ]),
       // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
       [FRANCHISE_VIEW_OWNER]: columns('SELECT', [
         'tenant_id',
@@ -3375,6 +3414,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
           'currency',
           'installment_plan_id',
           'due_on',
+          'bill_to_kind',
+          'deposit_condition_id',
         ],
         [
           'status',
@@ -3430,6 +3471,13 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'invoice_id',
+        'fee_kind',
+        'amount_minor',
+      ]),
       ...apiInserts([
         'tenant_id',
         'invoice_id',
@@ -3466,6 +3514,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', ['tenant_id', 'invoice_id', 'tax_minor']),
       ...apiInserts([
         'tenant_id',
         'invoice_id',
@@ -3491,6 +3541,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', ['tenant_id', 'invoice_id', 'due_on']),
       ...apiInserts(['tenant_id', 'invoice_id', 'installment_no', 'due_on', 'amount_minor']),
       // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
       [FRANCHISE_VIEW_OWNER]: columns('SELECT', [
@@ -3513,6 +3565,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
     },
     // refund_id: the withdrawal refund a note belongs to (Milestone 2 task 6).
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', ['tenant_id', 'id', 'invoice_id', 'status']),
       ...apiInserts(
         ['tenant_id', 'invoice_id', 'reason_code', 'refund_id'],
         ['status', 'credit_note_number', 'issued_on', 'journal_entry_id'],
@@ -3553,6 +3607,13 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'credit_note_id',
+        'invoice_id',
+        'amount_minor',
+      ]),
       ...apiInserts([
         'tenant_id',
         'credit_note_id',
@@ -3580,6 +3641,8 @@ const FEES_INVOICES_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', ['tenant_id', 'credit_note_id', 'tax_minor']),
       ...apiInserts([
         'tenant_id',
         'credit_note_id',
@@ -3681,6 +3744,13 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'id',
+        'status',
+        'checkout_session_id',
+      ]),
       // The franchise view of the HQ book (task 8b): HQ-book rows, these columns only.
       [FRANCHISE_VIEW_OWNER]: columns('SELECT', ['tenant_id', 'id', 'payment_date']),
       ...apiInserts([
@@ -3711,6 +3781,13 @@ const PAYMENT_TABLES: readonly ManifestTable[] = [
       [FINANCE_PAYMENTS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The deposit reader (Milestone 2 task 5).
+      [FINANCE_DEPOSITS_OWNER]: columns('SELECT', [
+        'tenant_id',
+        'payment_id',
+        'invoice_id',
+        'amount_minor',
+      ]),
       ...apiInserts([
         'tenant_id',
         'payment_id',
@@ -5041,6 +5118,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
     FINANCE_CATALOG_OWNER,
+    FINANCE_DEPOSITS_OWNER,
     DEDUPE_OWNER,
     ADMISSIONS_HISTORY_OWNER,
     ADMISSIONS_SUBMIT_OWNER,
@@ -5758,6 +5836,20 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.application_gate_facts(uuid)': ['app_api'],
   'admissions.decide_application(uuid, text, text)': ['app_api'],
   'admissions.issue_offer(uuid, text[], integer, uuid)': ['app_api'],
+  // The deposit condition (Milestone 2 task 5).
+  'admissions.issue_offer_v2(uuid, text[], integer, uuid, boolean)': ['app_api'],
+  'admissions.deposit_billing_facts(uuid)': ['app_api'],
+  'admissions.overdue_deposit_conditions(uuid[], integer)': ['app_worker'],
+  'admissions.fail_unpaid_deposit(uuid)': ['app_worker'],
+  'admissions.ended_deposit_conditions(integer)': ['app_worker'],
+  'admissions.guard_offer_withdrawal()': [],
+  'admissions.pending_deposit_conditions(uuid, integer)': ['app_worker'],
+  'admissions.meet_deposit_condition(uuid)': ['app_worker'],
+  'admissions.guard_deposit_condition()': [],
+  'finance.intake_deposit(uuid, date)': ['app_api'],
+  'finance.deposit_invoice_states(uuid[])': ['app_worker'],
+  'finance.guard_deposit_invoice()': [],
+  'finance.guard_deposit_invoice_line()': [],
   'admissions.withdraw_offer(uuid, text)': ['app_api'],
   'admissions.decide_offer_condition(uuid, text, text, uuid)': ['app_api'],
   'admissions.respond_to_offer(uuid, boolean, uuid)': ['app_api'],
