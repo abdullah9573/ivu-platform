@@ -156,6 +156,11 @@ const SIS_COURSES_OWNER = 'fn_sis_courses';
  */
 const SIS_TRANSFERS_OWNER = 'fn_sis_transfers';
 /**
+ * Owner of the admissions exit follow-ups: the refusal trigger under an
+ * ended franchise and the exit's close step (Milestone 2 task 10).
+ */
+const ADMISSIONS_EXIT_OWNER = 'fn_admissions_exit';
+/**
  * Owner of the classroom roster definers, the only writer of the classroom
  * projections of offerings and rosters (Milestone 2 task 16).
  */
@@ -1041,6 +1046,13 @@ const REFDATA_TABLES: readonly ManifestTable[] = [
   // the course facts they check, as their owner.
   'curriculum.credit_framework_versions',
   'curriculum.equivalence_mappings',
+  // The course content model (Milestone 2 task 14, LMS-COURSE-01, -06).
+  'curriculum.licenses',
+  'curriculum.course_outcomes',
+  'curriculum.outcome_mappings',
+  'curriculum.units',
+  'curriculum.activities',
+  'curriculum.content_assets',
   'compliance.country_policies',
   'compliance.program_authorizations',
   'compliance.program_authorization_locations',
@@ -2235,6 +2247,13 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_LISTING_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The exit withdraws the ended franchise's entries (Milestone 2 task 10).
+      [ADMISSIONS_EXIT_OWNER]: {
+        tenant_id: ['SELECT'],
+        id: ['SELECT'],
+        status: ['SELECT', 'UPDATE'],
+        withdrawal_reason_code: ['UPDATE'],
+      },
       app_api: {
         ...columns('INSERT', [
           'tenant_id',
@@ -2611,6 +2630,18 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [PERSON_LINKS_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The exit move's timeline rows (Milestone 2 task 10).
+      [ADMISSIONS_EXIT_OWNER]: columns('INSERT', [
+        'tenant_id',
+        'entity_type',
+        'entity_id',
+        'from_status',
+        'to_status',
+        'reason_code',
+        'actor_type',
+        'actor_id',
+        'correlation_id',
+      ]),
       // Lead rows (task 23) and reassignment rows with their reason (task 24).
       [DEDUPE_OWNER]: columns('INSERT', [
         'tenant_id',
@@ -2686,6 +2717,13 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
+      // The exit moves the ended franchise's live applications to HQ (task M2-10).
+      [ADMISSIONS_EXIT_OWNER]: {
+        id: ['SELECT'],
+        person_id: ['SELECT'],
+        status: ['SELECT'],
+        handling_tenant_id: ['SELECT', 'UPDATE'],
+      },
       // The offboarding of an exited franchise (task 52).
       [OFFBOARDING_OWNER]: columns('SELECT', [
         'id',
@@ -4883,6 +4921,7 @@ const ALL_LOGIN_ROLES = [
  */
 export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'app.uuidv7()': [
+    ADMISSIONS_EXIT_OWNER,
     ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
     FINANCE_NOTICES_OWNER,
@@ -4942,6 +4981,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LINK_RELEASE_OWNER,
   ],
   'app.person_id()': [
+    ADMISSIONS_EXIT_OWNER,
     FRANCHISE_VIEW_OWNER,
     ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
@@ -4982,6 +5022,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_ENROLLMENT_OWNER,
   ],
   'app.hq_tenant_id()': [
+    ADMISSIONS_EXIT_OWNER,
     FRANCHISE_VIEW_OWNER,
     ...ALL_LOGIN_ROLES,
     AI_REGISTRY_OWNER,
@@ -5544,6 +5585,13 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // catalog readers and the fee reader are definers owned by NOLOGIN roles;
   // the child-row trigger of the catalog facts is owned by fn_core_refdata.
   'curriculum.refuse_late_catalog_child_row()': [],
+  // The course content model (Milestone 2 task 14): the child-row trigger
+  // of the content tables (owned by fn_core_refdata), the deferred
+  // LMS-COURSE-01 trace check and the asset license and variant check, all
+  // trigger functions.
+  'curriculum.refuse_late_content_row()': [],
+  'curriculum.check_outcome_traced()': [],
+  'curriculum.check_content_asset()': [],
   'sis.guard_structure_write()': [],
   'sis.check_structure_row()': [],
   'sis.purge_expired_idempotency_keys(integer)': ['app_worker'],
@@ -5600,6 +5648,15 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   'admissions.record_application_status()': [],
   'admissions.submit_application(uuid, bytea, integer)': ['app_api'],
   'admissions.reassign_application(uuid, uuid, text, uuid)': ['app_api'],
+  // The exit follow-ups (Milestone 2 task 10): the refusal trigger runs
+  // without an EXECUTE check; the close step is the exit operator's.
+  'admissions.refuse_recruitment_under_ended_franchise()': [],
+  'core.franchise_ended_for(uuid)': [ADMISSIONS_EXIT_OWNER],
+  'core.caller_exit_tenants(uuid)': [ADMISSIONS_EXIT_OWNER, SIS_ENROLLMENT_OWNER],
+  'core.person_held_for_admissions(uuid)': [ADMISSIONS_EXIT_OWNER],
+  'admissions.close_ended_franchise_admissions(uuid, uuid, uuid[])': ['app_api'],
+  'admissions.exit_accepted_applications(uuid, uuid)': ['app_api'],
+  'sis.enrolled_application_ids(uuid, uuid[])': ['app_api'],
   'admissions.shred_converted_leads(uuid, uuid)': ['app_api'],
   'privacy.erasure_allows_admissions(uuid, uuid)': [ADMISSIONS_SUBMIT_OWNER],
   'core.link_applicant(uuid)': ['app_api'],

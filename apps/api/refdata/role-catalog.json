@@ -135,6 +135,14 @@
       "approver": "owner",
       "pullRequest": 140,
       "dataSha256": "ede09fc9032da9915903a58b6372663b540ee8b5f95d7730671cb23f931f0b95"
+    },
+    {
+      "id": "m2-12-milestone-2-catalog",
+      "summary": "Milestone 2 task 12: confirms 10 task 64 codes, adds 38 codes (curriculum, classroom, library, AI agents, kill switch, tutor, lesson review, AI governance, royalty rules, settlements, disputes, payouts, statements, arrears, financial aid, staff records, surveys, quality cases), 12 HQ roles (ai_governance_lead, settlement_approver and payout_officer privileged), their grantability, removability and 35 conflicts. Approved by the owner on PR #169 on 2026-12-25.",
+      "preparedBy": "lead_agent",
+      "approver": "owner",
+      "pullRequest": 169,
+      "dataSha256": "0a9bc4d21e6e1a955433d888c052bc97b92082993e9d8401431b913a7e445d2a"
     }
   ],
   "permissions": [
@@ -595,32 +603,32 @@
     },
     {
       "code": "ai.agent.read",
-      "description": "Reserved by task 64 (Phase 2): Read the AI professor and agent registry: versions, approved configuration, knowledge sources and status (AI-TEACH-01, SRS 18).",
+      "description": "Read AI agent configurations, versions, evaluations and model cards (Milestone 2 tasks 18, 44; AI-TEACH-01).",
       "isSensitive": false
     },
     {
       "code": "ai.agent.approve",
-      "description": "Reserved by task 64 (Phase 2): Approve the release of an AI agent version after evaluation; HQ only (AI-TEACH-01, FMS-09, SRS 18).",
+      "description": "Approve an evaluated AI agent version; two different people, one AI academic reviewer (ai_academic_reviewer) and one AI governance lead, never its preparer (Milestone 2 task 18, Q-14; AI-TEACH-01, OPS-07).",
       "isSensitive": false
     },
     {
       "code": "classroom.discussion.post_own",
-      "description": "Reserved by task 64 (Phase 2): Post in the discussion forums of one's own courses (LMS-CLASS-04).",
+      "description": "Post in the forums, groups and study rooms of one's own sections and report abuse (Milestone 2 task 29, LMS-CLASS-04).",
       "isSensitive": false
     },
     {
       "code": "quality.report.read",
-      "description": "Reserved by task 64 (Phase 2): Read quality dashboards: satisfaction, completion, complaints, accessibility, audit findings and corrective actions, with small cohorts suppressed (OPS-11, HEF-11).",
+      "description": "Read quality dashboards and reports in one's own scope, with small-cohort suppression (Milestone 2 tasks 57, 60; OPS-11, HEF-11).",
       "isSensitive": false
     },
     {
       "code": "finance.settlement.read",
-      "description": "Reserved by task 64 (Phase 2): Read royalty settlements and statements of a book; franchise roles see only their own franchise (FINF-01..07, OPS-01).",
+      "description": "Read royalty settlements and their lines in one's own scope (Milestone 2 task 46, FINF-02).",
       "isSensitive": false
     },
     {
       "code": "finance.settlement.approve",
-      "description": "Reserved by task 64 (Phase 2): Approve a royalty settlement; never its preparer (FINF-05, SRS 27 POST /v1/settlements/{id}/approve).",
+      "description": "Approve a prepared royalty settlement; two different approvers, never the preparer (Milestone 2 task 46, FINF-02).",
       "isSensitive": false
     },
     {
@@ -675,22 +683,22 @@
     },
     {
       "code": "people.staff_record.read",
-      "description": "Reserved by task 64 (Phase 2): Read HQ staff records and workload (CMS-FIN-05); the route must check the fixed HQ object, never a tenant from the request, so franchise staff records stay out of reach.",
+      "description": "Read staff records and workload: an HQ holder on the fixed HQ object only (task 64 rule), a franchise holder in its own tenant; never payroll (Milestone 2 task 54, CMS-FIN-05, Q-13).",
       "isSensitive": true
     },
     {
       "code": "finance.procurement.read",
-      "description": "Reserved by task 64 (Phase 2): Read procurement requests (CMS-FIN-05).",
+      "description": "Read procurement and service requests (Milestone 2 task 55, CMS-FIN-05).",
       "isSensitive": false
     },
     {
       "code": "finance.procurement.submit",
-      "description": "Reserved by task 64 (Phase 2): Submit a procurement request (CMS-FIN-05).",
+      "description": "Submit a procurement or service request (Milestone 2 task 55, CMS-FIN-05).",
       "isSensitive": false
     },
     {
       "code": "finance.procurement.approve",
-      "description": "Reserved by task 64 (Phase 2): Approve a procurement request; never its requester (CMS-FIN-05 separation of requester and approver).",
+      "description": "Approve a procurement or service request; never one's own (Milestone 2 task 55, CMS-FIN-05).",
       "isSensitive": false
     },
     {
@@ -701,6 +709,196 @@
     {
       "code": "sis.transfer.accept",
       "description": "Accept or decline, as the receiving franchise, a student transfer that HQ then approves, and comment once, as the sending franchise, within the time limit; never refuse it (task 30, OPS-06; owner decision 2026-12-19).",
+      "isSensitive": false
+    },
+    {
+      "code": "curriculum.draft.manage",
+      "description": "Create and edit draft course versions, their outcomes, units, activities and assets, comment, and import and export course packages (Milestone 2 tasks 23, 32; LMS-COURSE-02, LMS-COURSE-04).",
+      "isSensitive": false
+    },
+    {
+      "code": "curriculum.release.manage",
+      "description": "Schedule the release of an approved course version and roll back to the previous approved version (Milestone 2 task 24, LMS-COURSE-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "classroom.content.read_own",
+      "description": "Open the units, activities, assets, recordings and calendar of one's own enrolled offerings, see one's own attendance, keep progress, bookmarks and private notes, and run launched packages (Milestone 2 tasks 25, 27, 28, 31, 33; LMS-COURSE-03, LMS-CLASS-03).",
+      "isSensitive": false
+    },
+    {
+      "code": "classroom.section.teach",
+      "description": "Teach one's own sections: read their content and roster, run class sessions and live rooms with the question queue, record attendance, moderate forums and study rooms (Milestone 2 tasks 25, 28-30; LMS-CLASS-01, LMS-CLASS-04, LMS-CLASS-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "classroom.recording.manage",
+      "description": "Release a recording of one's own section once every participant consented, set its chapters and visibility (Milestone 2 task 31, LMS-CLASS-02).",
+      "isSensitive": true
+    },
+    {
+      "code": "classroom.attendance.read",
+      "description": "Read the attendance of one's own franchise's students (Milestone 2 task 28).",
+      "isSensitive": false
+    },
+    {
+      "code": "classroom.discussion.read",
+      "description": "Read the forum posts of one's own franchise's students (Milestone 2 task 29, LMS-CLASS-04).",
+      "isSensitive": false
+    },
+    {
+      "code": "library.resource.read",
+      "description": "Search the library and open the resources one's licence allows (Milestone 2 task 62, CMS-SVC-03).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.agent.manage",
+      "description": "Prepare AI agent configurations and draft versions with their tools, sources, prompt templates and evaluations; never approve them (Milestone 2 task 18, OPS-07).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.kill_switch.manage",
+      "description": "Set and clear the AI kill switches by scope (global, agent, course, tenant) (Milestone 2 task 19, SEC-10).",
+      "isSensitive": true
+    },
+    {
+      "code": "ai.tool_call.approve",
+      "description": "Approve a consequential AI tool action that waits for a human (Milestone 2 task 19, SEC-10).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.tutor.use_own",
+      "description": "Use the AI tutor for one's own enrolled offerings, and view, correct and reset one's own learner memory and report a wrong answer (Milestone 2 tasks 35, 36; AI-TEACH-02, AI-TEACH-06).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.adviser.use_own",
+      "description": "Use the AI academic adviser and degree planner on one's own record (Milestone 2 task 41, CMS-SVC-01).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.lesson.request",
+      "description": "Ask an approved agent to draft lessons for a course version (Milestone 2 task 40, AI-TEACH-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.lesson.review",
+      "description": "Review an AI-drafted lesson against the outcome rubric before any student sees it; never one's own request (Milestone 2 task 40, AI-TEACH-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "admissions.ai_summary.request",
+      "description": "Ask the approved admissions-summary agent for a labelled draft summary of an application's evidence; it never decides (Milestone 2 task 42, CMS-ADM-03).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.governance.manage",
+      "description": "Keep model cards, dataset provenance and the AI incident register, and run the model-rollback runbook (Milestone 2 task 44, SRS 18 and 20).",
+      "isSensitive": false
+    },
+    {
+      "code": "ai.monitoring.read",
+      "description": "Read AI traces and dashboards: latency, cost per learner, escalation, hallucination and bias reports (Milestone 2 task 45).",
+      "isSensitive": true
+    },
+    {
+      "code": "finance.royalty_rule.manage",
+      "description": "Prepare royalty rules and revenue splits per agreement version (Milestone 2 task 20, FINF-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.royalty_rule.approve",
+      "description": "Approve a royalty rule version; never one's own (Milestone 2 task 20, FINF-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.settlement.prepare",
+      "description": "Prepare a royalty settlement from posted payments, refunds and lost disputes (Milestone 2 task 46, FINF-02).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.dispute.manage",
+      "description": "Record and work payment disputes and chargebacks from provider events (Milestone 2 task 47, FINF-04).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.payout_account.request",
+      "description": "Request a change of one's own franchise's payout account (Milestone 2 task 48, FINF-05).",
+      "isSensitive": true
+    },
+    {
+      "code": "finance.payout_account.approve",
+      "description": "Approve a payout account change; two different approvers, never the requester (Milestone 2 task 48, FINF-05).",
+      "isSensitive": true
+    },
+    {
+      "code": "finance.payout.manage",
+      "description": "Pay out posted settlements through the payout provider; reconciliation of payouts uses the task 32 reconciliation codes, never this one (Milestone 2 task 48, FINF-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.statement.read",
+      "description": "Read franchise subledger statements, credits and ageing in one's own scope (Milestone 2 task 49, FINF-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.statement_dispute.submit",
+      "description": "Contest a settlement or statement line of one's own franchise (Milestone 2 task 49, FINF-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.statement_dispute.decide",
+      "description": "Decide a franchise's contest of a settlement or statement line; never a contest one submitted or one of one's own franchise (Milestone 2 task 49, FINF-05).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.arrears.manage",
+      "description": "Send overdue franchise payment reminders and escalations under the contract (Milestone 2 task 50, FINF-07).",
+      "isSensitive": false
+    },
+    {
+      "code": "franchise.sales_block.set",
+      "description": "Set or lift the authorized \"new sales blocked\" policy flag of a franchise in arrears; existing students keep learning (Milestone 2 task 50, FINF-07).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.aid.apply_own",
+      "description": "Apply for financial aid with supporting documents (Milestone 2 task 53, CMS-FIN-04).",
+      "isSensitive": false
+    },
+    {
+      "code": "finance.aid.review",
+      "description": "Review the financial aid applications assigned to oneself and their documents; never one's own application (Milestone 2 task 53, CMS-FIN-04, Q-15).",
+      "isSensitive": true
+    },
+    {
+      "code": "finance.aid.decide",
+      "description": "Decide a financial aid application one did not review and did not submit (Milestone 2 task 53, CMS-FIN-04, Q-15).",
+      "isSensitive": true
+    },
+    {
+      "code": "people.staff_record.manage",
+      "description": "Keep staff records, contract types, workload hours and assignments: an HQ holder on the fixed HQ object only, a franchise holder in its own tenant; never payroll (Milestone 2 task 54, CMS-FIN-05, Q-13).",
+      "isSensitive": true
+    },
+    {
+      "code": "quality.survey.manage",
+      "description": "Create and publish course and service satisfaction surveys (Milestone 2 task 58, Q-16).",
+      "isSensitive": false
+    },
+    {
+      "code": "quality.survey.respond_own",
+      "description": "Answer a satisfaction survey confidentially (Milestone 2 task 58, Q-16).",
+      "isSensitive": false
+    },
+    {
+      "code": "quality.corrective_action.manage",
+      "description": "Own corrective actions in one's own scope: due dates, evidence and closure (Milestone 2 task 59, OPS-11).",
+      "isSensitive": false
+    },
+    {
+      "code": "quality.review_case.manage",
+      "description": "Work quality review cases opened by threshold breaches; never an automatic punitive action (Milestone 2 task 61, HEF-11).",
       "isSensitive": false
     }
   ],
@@ -727,7 +925,14 @@
         "safeguarding.report.create",
         "services.ticket.create",
         "sis.letter.request",
-        "sis.enrolment.change_own"
+        "sis.enrolment.change_own",
+        "classroom.content.read_own",
+        "classroom.discussion.post_own",
+        "ai.tutor.use_own",
+        "ai.adviser.use_own",
+        "library.resource.read",
+        "finance.aid.apply_own",
+        "quality.survey.respond_own"
       ],
       "grants": [],
       "removes": []
@@ -776,7 +981,8 @@
         "core.file.upload",
         "core.file.read",
         "safeguarding.report.create",
-        "services.ticket.create"
+        "services.ticket.create",
+        "admissions.ai_summary.request"
       ],
       "grants": [],
       "removes": []
@@ -801,7 +1007,8 @@
         "franchise.booking.manage",
         "safeguarding.report.create",
         "services.ticket.create",
-        "services.ticket.read"
+        "services.ticket.read",
+        "classroom.attendance.read"
       ],
       "grants": [],
       "removes": []
@@ -862,7 +1069,16 @@
         "services.ticket.read",
         "sis.transfer.accept",
         "franchise.remediation_evidence.submit",
-        "core.file.upload"
+        "core.file.upload",
+        "classroom.attendance.read",
+        "classroom.discussion.read",
+        "finance.statement.read",
+        "finance.statement_dispute.submit",
+        "finance.payout_account.request",
+        "quality.report.read",
+        "quality.corrective_action.manage",
+        "people.staff_record.read",
+        "people.staff_record.manage"
       ],
       "grants": [
         "counsellor",
@@ -905,7 +1121,8 @@
         "finance.fee.manage",
         "finance.award.request",
         "finance.invoice.read",
-        "finance.settlement.read"
+        "finance.settlement.read",
+        "finance.statement.read"
       ],
       "grants": [],
       "removes": []
@@ -933,7 +1150,9 @@
         "finance.award.approve",
         "finance.invoice.read",
         "finance.credit_note.approve",
-        "finance.settlement.read"
+        "finance.settlement.read",
+        "finance.statement.read",
+        "finance.statement_dispute.submit"
       ],
       "grants": [],
       "removes": []
@@ -964,7 +1183,16 @@
         "assessment.exam_schedule.read",
         "quality.report.read"
       ],
-      "grants": ["academic_reviewer", "examiner", "marker", "equivalence_approver"],
+      "grants": [
+        "academic_reviewer",
+        "examiner",
+        "marker",
+        "equivalence_approver",
+        "course_author",
+        "curriculum_reviewer",
+        "instructor",
+        "ai_academic_reviewer"
+      ],
       "removes": []
     },
     {
@@ -978,7 +1206,7 @@
       "allowsGlobalScope": false,
       "requiresMfa": true,
       "isPrivileged": false,
-      "requiresApproval": false,
+      "requiresApproval": true,
       "grantNeedsSecondApprover": false,
       "maxGrantDays": null,
       "status": "active",
@@ -1048,7 +1276,9 @@
         "curriculum.version.approve",
         "credentials.award.approve",
         "ai.agent.read",
-        "quality.report.read"
+        "quality.report.read",
+        "curriculum.release.manage",
+        "ai.monitoring.read"
       ],
       "grants": [],
       "removes": []
@@ -1146,7 +1376,8 @@
         "core.tenant.read",
         "core.role_grant.manage",
         "core.privileged_removal.read",
-        "people.staff_record.read"
+        "people.staff_record.read",
+        "people.staff_record.manage"
       ],
       "grants": [
         "franchise_admin",
@@ -1160,7 +1391,12 @@
         "cms_publisher",
         "hq_finance_officer",
         "support_agent",
-        "hq_support_agent"
+        "hq_support_agent",
+        "ai_agent_author",
+        "settlement_preparer",
+        "financial_aid_officer",
+        "procurement_approver",
+        "quality_reviewer"
       ],
       "removes": [
         "franchise_admin",
@@ -1179,7 +1415,16 @@
         "hq_finance_officer",
         "support_agent",
         "hq_support_agent",
-        "equivalence_approver"
+        "equivalence_approver",
+        "course_author",
+        "curriculum_reviewer",
+        "ai_agent_author",
+        "settlement_preparer",
+        "financial_aid_officer",
+        "procurement_approver",
+        "quality_reviewer",
+        "instructor",
+        "ai_academic_reviewer"
       ]
     },
     {
@@ -1232,7 +1477,8 @@
         "quality.report.read",
         "franchise.network.read",
         "compliance.authorization.read",
-        "franchise.dashboard.read"
+        "franchise.dashboard.read",
+        "franchise.sales_block.set"
       ],
       "grants": [],
       "removes": []
@@ -1283,7 +1529,8 @@
         "admissions.lead_dispute.decide",
         "admissions.identity.confirm",
         "core.file.upload",
-        "core.file.read"
+        "core.file.read",
+        "admissions.ai_summary.request"
       ],
       "grants": [],
       "removes": []
@@ -1353,7 +1600,12 @@
         "finance.invoice.read",
         "finance.settlement.read",
         "finance.procurement.read",
-        "finance.reconciliation.manage"
+        "finance.reconciliation.manage",
+        "finance.royalty_rule.manage",
+        "finance.dispute.manage",
+        "finance.statement.read",
+        "finance.arrears.manage",
+        "finance.procurement.submit"
       ],
       "grants": [],
       "removes": []
@@ -1386,7 +1638,11 @@
         "finance.settlement.read",
         "finance.procurement.read",
         "finance.reconciliation.approve",
-        "franchise.funding.check"
+        "franchise.funding.check",
+        "finance.royalty_rule.approve",
+        "finance.payout_account.approve",
+        "finance.statement.read",
+        "finance.statement_dispute.decide"
       ],
       "grants": [],
       "removes": []
@@ -1502,6 +1758,250 @@
       "maxGrantDays": null,
       "status": "active",
       "permissions": ["admissions.equivalence.decide"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000120",
+      "code": "course_author",
+      "name": "Course author",
+      "description": "HQ curriculum author: drafts course versions and asks for AI lesson drafts; never reviews or approves (Milestone 2 task 23).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["curriculum.draft.manage", "ai.lesson.request"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000121",
+      "code": "curriculum_reviewer",
+      "name": "Curriculum reviewer",
+      "description": "HQ peer reviewer of course drafts; never their author (Milestone 2 task 23).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["curriculum.version.review"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000122",
+      "code": "ai_agent_author",
+      "name": "AI agent author",
+      "description": "HQ preparer of AI agent configurations and evaluations; never approves them (Milestone 2 task 18, Q-14).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["ai.agent.read", "ai.agent.manage"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000123",
+      "code": "ai_governance_lead",
+      "name": "AI governance lead",
+      "description": "HQ lead for AI governance: second approver of agent versions, kill switches, incidents and monitoring (Milestone 2 tasks 18, 19, 44, 45).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "ai.agent.read",
+        "ai.agent.approve",
+        "ai.kill_switch.manage",
+        "ai.tool_call.approve",
+        "ai.governance.manage",
+        "ai.monitoring.read"
+      ],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000124",
+      "code": "settlement_preparer",
+      "name": "Settlement preparer",
+      "description": "HQ finance: prepares royalty settlements; never approves them (Milestone 2 task 46).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["finance.settlement.read", "finance.settlement.prepare"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000125",
+      "code": "settlement_approver",
+      "name": "Settlement approver",
+      "description": "HQ finance: approves royalty settlements prepared by someone else (Milestone 2 task 46).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["finance.settlement.read", "finance.settlement.approve"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000126",
+      "code": "financial_aid_officer",
+      "name": "Financial aid officer",
+      "description": "HQ: reviews assigned financial aid cases, and decides the cases another officer reviewed (Milestone 2 task 53, Q-15).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["finance.aid.review", "finance.aid.decide"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000127",
+      "code": "procurement_approver",
+      "name": "Procurement approver",
+      "description": "HQ: approves procurement and service requests of others (Milestone 2 task 55).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["finance.procurement.read", "finance.procurement.approve"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000128",
+      "code": "quality_reviewer",
+      "name": "Quality reviewer",
+      "description": "HQ: works quality review cases, surveys and corrective actions (Milestone 2 tasks 58, 59, 61; HEF-11).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "quality.report.read",
+        "quality.survey.manage",
+        "quality.corrective_action.manage",
+        "quality.review_case.manage"
+      ],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-000000000129",
+      "code": "instructor",
+      "name": "Instructor",
+      "description": "HQ teaching staff, granted on one section (like marker): its content, sessions, live rooms, attendance, forums and recordings (Milestone 2 tasks 25-31).",
+      "scopeLevel": "hq",
+      "objectScopeType": "section",
+      "inheritsDown": false,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": [
+        "classroom.section.teach",
+        "classroom.recording.manage",
+        "library.resource.read"
+      ],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000012a",
+      "code": "ai_academic_reviewer",
+      "name": "AI academic reviewer",
+      "description": "HQ academic reviewer of AI: one of the two approvers of an agent version (Q-14) and the reviewer of AI-drafted lessons; granted with an approval from the start (Milestone 2 tasks 18, 40).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": false,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["ai.agent.read", "ai.agent.approve", "ai.lesson.review"],
+      "grants": [],
+      "removes": []
+    },
+    {
+      "id": "019b2a00-0000-7000-8000-00000000012b",
+      "code": "payout_officer",
+      "name": "Payout officer",
+      "description": "HQ finance: pays out posted settlements through the payout provider and never reconciles them (task 32 codes do); privileged, granted only through the bootstrap runbook (Milestone 2 task 48, FINF-05).",
+      "scopeLevel": "hq",
+      "objectScopeType": null,
+      "inheritsDown": true,
+      "allowsGlobalScope": false,
+      "requiresMfa": true,
+      "isPrivileged": true,
+      "requiresApproval": true,
+      "grantNeedsSecondApprover": false,
+      "maxGrantDays": null,
+      "status": "active",
+      "permissions": ["finance.payout.manage", "finance.settlement.read", "finance.statement.read"],
       "grants": [],
       "removes": []
     }
@@ -1750,6 +2250,146 @@
     {
       "roles": ["hq_support_agent", "support_agent"],
       "reason": "complaints_and_franchise"
+    },
+    {
+      "roles": ["settlement_preparer", "settlement_approver"],
+      "reason": "prepare_and_approve_settlement"
+    },
+    {
+      "roles": ["course_author", "curriculum_reviewer"],
+      "reason": "author_and_review_curriculum"
+    },
+    {
+      "roles": ["ai_agent_author", "ai_governance_lead"],
+      "reason": "prepare_and_approve_agent"
+    },
+    {
+      "roles": ["procurement_approver", "hq_finance_officer"],
+      "reason": "request_and_approve_procurement"
+    },
+    {
+      "roles": ["settlement_approver", "hq_finance_officer"],
+      "reason": "finance_work_and_approve_settlement"
+    },
+    {
+      "roles": ["franchise_admin", "hq_finance_approver"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["finance_approver", "hq_finance_approver"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["course_author", "academic_board"],
+      "reason": "author_and_approve_curriculum"
+    },
+    {
+      "roles": ["settlement_approver", "franchise_admin"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["settlement_approver", "finance_officer"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["settlement_approver", "finance_approver"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["settlement_approver", "hq_staff_admin"],
+      "reason": "staff_and_money"
+    },
+    {
+      "roles": ["settlement_approver", "hq_network_admin"],
+      "reason": "network_and_money"
+    },
+    {
+      "roles": ["settlement_approver", "franchise_director"],
+      "reason": "director_and_money"
+    },
+    {
+      "roles": ["hq_staff_admin", "curriculum_reviewer"],
+      "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["hq_staff_admin", "instructor"],
+      "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["course_author", "ai_academic_reviewer"],
+      "reason": "request_and_review_lessons"
+    },
+    {
+      "roles": ["ai_agent_author", "ai_academic_reviewer"],
+      "reason": "prepare_and_approve_agent"
+    },
+    {
+      "roles": ["hq_staff_admin", "ai_academic_reviewer"],
+      "reason": "staff_and_assessment"
+    },
+    {
+      "roles": ["settlement_preparer", "franchise_admin"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["settlement_preparer", "finance_officer"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["settlement_preparer", "finance_approver"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["hq_finance_officer", "franchise_admin"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["hq_finance_officer", "finance_officer"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["payout_officer", "franchise_admin"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["payout_officer", "finance_officer"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["payout_officer", "finance_approver"],
+      "reason": "franchise_and_hq_money"
+    },
+    {
+      "roles": ["payout_officer", "hq_staff_admin"],
+      "reason": "staff_and_money"
+    },
+    {
+      "roles": ["payout_officer", "hq_network_admin"],
+      "reason": "network_and_money"
+    },
+    {
+      "roles": ["payout_officer", "franchise_director"],
+      "reason": "director_and_money"
+    },
+    {
+      "roles": ["course_author", "academic_reviewer"],
+      "reason": "author_and_review_curriculum"
+    },
+    {
+      "roles": ["payout_officer", "settlement_approver"],
+      "reason": "pay_and_approve_or_reconcile"
+    },
+    {
+      "roles": ["payout_officer", "hq_finance_approver"],
+      "reason": "pay_and_approve_or_reconcile"
+    },
+    {
+      "roles": ["payout_officer", "settlement_preparer"],
+      "reason": "pay_and_approve_or_reconcile"
+    },
+    {
+      "roles": ["payout_officer", "hq_finance_officer"],
+      "reason": "pay_and_approve_or_reconcile"
     }
   ]
 }
