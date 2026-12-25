@@ -253,6 +253,8 @@ const SERVICES_RETENTION_OWNER = 'fn_services_retention';
  * sensitive cases; its policies never see a safeguarding case.
  */
 const HELPDESK_OWNER = 'fn_services_helpdesk';
+/** Owner of ai.callable_agent_version(), the gateway's one registry read (Milestone 2 task 18a). */
+const AI_REGISTRY_OWNER = 'fn_ai_registry';
 
 const auditWriterColumnGrants = Object.fromEntries(
   // fn_core_tenancy writes the tenant-tree events (D3 rule 5, task 9); the
@@ -4683,6 +4685,36 @@ export const RLS_MANIFEST: readonly ManifestTable[] = [
       ]),
     },
   },
+  // The AI agent registry (Milestone 2 task 18a; data model 2.10): kind G,
+  // written by no app role yet (the HQ routes of task 18b); the gateway
+  // reads it only through ai.callable_agent_version() (owner fn_ai_registry).
+  {
+    table: 'ai.agent_configs',
+    kind: 'G',
+    scopeColumns: [],
+    grants: {},
+    columnGrants: { [AI_REGISTRY_OWNER]: columns('SELECT', ['id', 'kind']) },
+  },
+  {
+    table: 'ai.agent_config_versions',
+    kind: 'G',
+    scopeColumns: [],
+    grants: {},
+    columnGrants: {
+      [AI_REGISTRY_OWNER]: columns('SELECT', [
+        'id',
+        'agent_config_id',
+        'provider',
+        'model_id',
+        'status',
+        'content_revision',
+      ]),
+    },
+  },
+  { table: 'ai.agent_config_tools', kind: 'G', scopeColumns: [], grants: {} },
+  { table: 'ai.agent_config_sources', kind: 'G', scopeColumns: [], grants: {} },
+  { table: 'ai.evaluations', kind: 'G', scopeColumns: [], grants: {} },
+  { table: 'ai.agent_version_approvals', kind: 'G', scopeColumns: [], grants: {} },
 ];
 
 /**
@@ -4822,6 +4854,7 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   ],
   'app.hq_tenant_id()': [
     ...ALL_LOGIN_ROLES,
+    AI_REGISTRY_OWNER,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
     REFDATA_OWNER,
@@ -4865,6 +4898,14 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // AI agent runs (Milestone 2 task 17): partition helpers, owner only.
   'ai.add_truncate_guards()': [],
   'ai.maintain_partitions()': [],
+  // The agent registry (Milestone 2 task 18a): lifecycle triggers run
+  // without an EXECUTE check; the gateway's one read.
+  'ai.guard_agent_config()': [],
+  'ai.guard_version_insert()': [],
+  'ai.guard_version_update()': [],
+  'ai.guard_version_part()': [],
+  'ai.guard_version_fact()': [],
+  'ai.callable_agent_version(uuid, text, uuid)': ['app_ai_gateway'],
   // Tenant-tree audit events (task 9): a trigger function.
   'core.audit_tenant_tree_change()': [],
   // Outbox, idempotency and status history (task 10). Trigger functions run
