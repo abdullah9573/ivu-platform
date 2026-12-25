@@ -108,6 +108,42 @@ export async function readOwnEmergencyContact(
   };
 }
 
+/** The contact sealed under the person's own key, or null to clear it. */
+async function sealContact(
+  keyStore: PersonalDataKeyStore,
+  dekId: string,
+  contact: SetEmergencyContactRequest['emergencyContact'],
+): Promise<Buffer | null> {
+  if (contact === null) return null;
+  const sealed = await keyStore.encrypt(
+    personKeyId(dekId),
+    Buffer.from(JSON.stringify(contact), 'utf8'),
+  );
+  return Buffer.from(sealed.bytes);
+}
+
+/** The account-change audit event of a set or cleared contact (no contact data in it). */
+async function auditContactChange(
+  tx: Parameters<typeof writeAuditEvent>[0],
+  personId: string,
+  cleared: boolean,
+): Promise<void> {
+  const correlationId = getCorrelationId();
+  await writeAuditEvent(tx, {
+    tenantId: HQ_TENANT_ID,
+    occurredAt: new Date(),
+    category: 'account_change',
+    action: 'core.emergency_contact.updated',
+    outcome: 'success',
+    severity: 'info',
+    reasonCode: cleared ? 'cleared' : 'set',
+    actor: { type: 'person', id: personId },
+    target: { type: 'core.person', id: personId },
+    subjectPersonId: personId,
+    ...(correlationId === undefined ? {} : { correlationId }),
+  });
+}
+
 /** What a change needs from the request, all from the server side. */
 export interface OwnProfileWrite {
   readonly personId: string;
@@ -130,17 +166,7 @@ export async function setOwnEmergencyContact(
   readonly value: OwnEmergencyContact;
 }> {
   const { dek_id: dekId } = await ownRow(db, write.personId);
-  const envelope =
-    body.emergencyContact === null
-      ? null
-      : Buffer.from(
-          (
-            await keyStore.encrypt(
-              personKeyId(dekId),
-              Buffer.from(JSON.stringify(body.emergencyContact), 'utf8'),
-            )
-          ).bytes,
-        );
+  const envelope = await sealContact(keyStore, dekId, body.emergencyContact);
   let outcome: IdempotentOutcome<OwnEmergencyContact>;
   try {
     outcome = await executeIdempotent(
@@ -152,20 +178,7 @@ export async function setOwnEmergencyContact(
           sql`SELECT core.set_own_emergency_contact(${envelope}::bytea,
                                                     ${body.rowVersion}::integer) AS row_version`,
         );
-        const correlationId = getCorrelationId();
-        await writeAuditEvent(tx, {
-          tenantId: HQ_TENANT_ID,
-          occurredAt: new Date(),
-          category: 'account_change',
-          action: 'core.emergency_contact.updated',
-          outcome: 'success',
-          severity: 'info',
-          reasonCode: body.emergencyContact === null ? 'cleared' : 'set',
-          actor: { type: 'person', id: write.personId },
-          target: { type: 'core.person', id: write.personId },
-          subjectPersonId: write.personId,
-          ...(correlationId === undefined ? {} : { correlationId }),
-        });
+        await auditContactChange(tx, write.personId, body.emergencyContact === null);
         return {
           result: { statusCode: 200, resourceType: null, resourceId: null },
           value: {

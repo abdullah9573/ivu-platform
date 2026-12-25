@@ -10,6 +10,7 @@ import {
 } from './course-registration/application/course-registration.js';
 import { ACCOMMODATION_KEY_SWEEP } from './student-record/application/accommodation-privacy.js';
 import { publishEnrollmentAlerts } from './students/application/enrollment-alerts.js';
+import { publishLmsEvents } from './lms-events/application/lms-event-publisher.js';
 import { completeDueTransfers } from './transfers/application/transfer-completions.js';
 import { repairTransferLinks } from './transfers/application/transfer-links.js';
 import { publishTransferNotices } from './transfers/application/transfer-notices.js';
@@ -45,6 +46,9 @@ import {
 // and completes approved transfers whose effective day has come; `sis-transfer-links` (every 15
 // minutes) closes a link of a franchise a transfer left once it serves no
 // program of the student.
+// `sis-lms-events` (every minute, Milestone 2 task 16) publishes each queued
+// campus-to-learning event (SRS §19 EnrollmentCreated, the enrollment
+// change and the offering opening) as a core outbox event on HQ (D9).
 // `sis-accommodation-key-retention` (daily, task 67c; only with a key store)
 // destroys the own key of each accommodation past the retention rule
 // `accommodation` that no legal hold keeps (runRowKeySweep()).
@@ -79,6 +83,27 @@ function transferTasks(context: Parameters<ModuleJobSet['build']>[0]): Scheduled
   ];
 }
 
+/** The every-minute publishers: enrollment alerts and the campus events (task M2-16). */
+function publishTasks(context: Parameters<ModuleJobSet['build']>[0]): ScheduledTask[] {
+  return [
+    {
+      name: 'sis-enrollment-alerts',
+      everyMs: 60 * 1000,
+      run: async () => {
+        await publishEnrollmentAlerts(context.db);
+        await publishEnrollmentWindowAlerts(context.db);
+      },
+    },
+    {
+      name: 'sis-lms-events',
+      everyMs: 60 * 1000,
+      run: async () => {
+        await publishLmsEvents(context.db);
+      },
+    },
+  ];
+}
+
 /** The sis module's scheduled repairs (the key retention only with a key store). */
 export function sisJobSet(keyStore?: Pick<PersonalDataKeyStore, 'destroyDataKey'>): ModuleJobSet {
   return {
@@ -96,14 +121,7 @@ export function sisJobSet(keyStore?: Pick<PersonalDataKeyStore, 'destroyDataKey'
             cursor = (await runEnrollmentSweep(context.db, { after: cursor })).nextCursor;
           },
         },
-        {
-          name: 'sis-enrollment-alerts',
-          everyMs: 60 * 1000,
-          run: async () => {
-            await publishEnrollmentAlerts(context.db);
-            await publishEnrollmentWindowAlerts(context.db);
-          },
-        },
+        ...publishTasks(context),
         ...transferTasks(context),
         {
           name: 'sis-waitlist-expiry',

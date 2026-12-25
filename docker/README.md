@@ -32,6 +32,8 @@ Every port is published on `127.0.0.1` only. Inside the Compose network, service
 | `openfga-bootstrap` | `openfga/openfga:v1.23.1` | HTTP `127.0.0.1:8092` | Profile `openfga-bootstrap` only: the same datastore with access control **off**, started and stopped again by `pnpm dev:openfga-bootstrap`; never left running |
 | `aws-emulator` | `floci/floci:2.7.0-compat` | `http://localhost:4566` | Emulated S3, SNS and SQS (see "AWS emulator" below) |
 | `mailpit` | `axllent/mailpit:v1.35.1` | `http://localhost:8025` (web page and API), SMTP `127.0.0.1:1025` | Local mail sink: the worker's email notifications land here instead of Amazon SES (`EMAIL_PROVIDER=local-sink`, Milestone 1 task 7); refused in production |
+| `cms-db-init` | `ivu-local/postgres:18.7` | — | One-shot (Milestone 1 task 33): creates the website CMS's own database `cms` with the logins `cms_migrator` (schema) and `cms_app` (rows only), idempotently; the CMS app runs on the host (`pnpm --filter @ivu/cms dev`, port 3200) |
+| `ai-gateway` | built from `apps/ai-gateway/Dockerfile` | `http://localhost:3300` | Profile `ai-gateway` only (see "AI gateway" below): the AI gateway with the deterministic fake model (Milestone 2 task 17) |
 
 All images are pinned by tag and `@sha256:` digest. To update one, change both in the service's `compose.yaml` (or `postgres/Dockerfile`) and run `pnpm dev:up`.
 
@@ -63,9 +65,20 @@ The `default` user is off. `valkey/start.sh` renders an ACL file from `.env` ont
 |---|---|---|
 | `api` | `ivu:api:*` | All except `@admin` and `@dangerous`, plus `INFO`, `CLIENT SETNAME/GETNAME/INFO` |
 | `worker` | `bull:*` (BullMQ's default prefix) | All except `@admin` and `@dangerous`, plus what BullMQ needs: `INFO` (version and `maxmemory-policy` checks), `CLIENT SETNAME/GETNAME/LIST/INFO` (connection names, worker discovery). Lua scripts (`EVAL`/`EVALSHA`), blocking and stream commands are in the allowed categories |
+| `ai_gateway` | `ivu:aigw:*` | `GET`, `SET`, `DEL`, `INCRBY`, `PEXPIRE` in `MULTI`/`EXEC`, `PING`, `INFO`: the AI gateway's tenant quotas, idempotency keys and claimed scope token ids (Milestone 2 tasks 17, 18a). Created only when `VALKEY_AI_GATEWAY_PASSWORD` is set in `.env` |
 | `health` | none | `PING` only (container health check) |
 
 Connect: `REDISCLI_AUTH=<password> valkey-cli -h 127.0.0.1 --user api`.
+
+### AI gateway
+
+The AI gateway (`apps/ai-gateway`, Milestone 2 task 17) is not started by `pnpm dev:up`: it needs the migrated database and its role's password first. Once:
+
+1. `pnpm build && pnpm --filter @ivu/api db:migrate --phase all` (creates the `ai` schema and `ai.agent_runs`).
+2. Set the role's password as the superuser: `docker compose --env-file .env -f docker/compose.yaml exec postgres psql -U postgres -d ivu -c "ALTER ROLE app_ai_gateway PASSWORD '<DATABASE_AI_GATEWAY_PASSWORD from .env>'"`.
+3. Make sure `VALKEY_AI_GATEWAY_PASSWORD` is in `.env` and restart Valkey (`pnpm dev:up`), so the `ai_gateway` ACL user exists.
+
+Then `docker compose --env-file .env -f docker/compose.yaml --profile ai-gateway up -d --build ai-gateway`. It runs the fake model only; run payloads go to the emulated bucket `ivu-local-ai-payloads`. Callers need a token of the Keycloak client `ivu-ai-gateway-caller` (audience `ivu-ai-gateway`; secret in the admin console). Every call also needs a scope token signed by the API: make a local key pair with `node scripts/ai-call-scope-keys.js` and put `AI_CALL_SCOPE_SIGNING_JWK` and `AI_CALL_SCOPE_JWKS` in `.env`. Until an agent version is approved in the registry (HQ routes in task 18b), every call is refused with `agent_config_not_approved` and recorded.
 
 ### Keycloak
 

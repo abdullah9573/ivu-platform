@@ -9,16 +9,8 @@ import {
   type PlaceHoldRequest,
   type StudentRegistration,
 } from '@ivu/contracts';
-import {
-  ConflictException,
-  ForbiddenException,
-  HttpException,
-  Logger,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
-import type pg from 'pg';
 import {
   HQ_TENANT_ID,
   executeIdempotent,
@@ -29,16 +21,14 @@ import {
   type IdempotentOutcome,
   type TransactionContext,
 } from '../../../../platform/index.js';
-import { assertContinuingStudy, EnrollmentRefusedError } from '../../../compliance/index.js';
+import { assertContinuingStudy } from '../../../compliance/index.js';
 import {
   STRUCTURE_READ_TIMEOUT_MS,
   structureContext,
-  structureProblem,
   type StructureWriteRequest,
 } from '../../academic-structure/application/structure-access.js';
-import { COURSE_ERROR_STATUS, courseErrorOf, duplicateCodeOf } from '../domain/course-rules.js';
-
-const logger = new Logger('Sis');
+import { assertProgramEnrollmentOf } from './course-credits.js';
+import { mapped } from './course-errors.js';
 
 // Course registration (Milestone 1 task 29; SRS CMS-SIS-03, OPS-06,
 // FINF-07, FMS-08, REG-06; migrations 20261230400200 to 20261230400500;
@@ -54,46 +44,6 @@ const logger = new Logger('Sis');
 
 /** A write of the registrar: the guards' caller and the request's key. */
 export type RegistrarWrite = StructureWriteRequest;
-
-function sqlStateOf(error: unknown): { state?: string; constraint?: string } {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
-    const code = (current as { code?: unknown }).code;
-    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) {
-      const constraint = (current as { constraint?: unknown }).constraint;
-      return { state: code, ...(typeof constraint === 'string' ? { constraint } : {}) };
-    }
-    current = current.cause;
-  }
-  return {};
-}
-
-/** Turns a course registration refusal into a fixed problem; others pass on. */
-export function courseProblem(error: unknown): unknown {
-  if (error instanceof HttpException) return error;
-  if (error instanceof EnrollmentRefusedError) return new ConflictException({ code: error.code });
-  const code = courseErrorOf(error);
-  if (code !== undefined) {
-    const status = COURSE_ERROR_STATUS[code];
-    if (status === 403) return new ForbiddenException({ code });
-    if (status === 404) return new NotFoundException();
-    if (status === 409) return new ConflictException({ code });
-    return new UnprocessableEntityException({ code });
-  }
-  const { state, constraint } = sqlStateOf(error);
-  // A concurrent duplicate reaches the unique index the definer's check
-  // guards (no second active enrollment, one live waitlist place).
-  if (state === '23505') return new ConflictException({ code: duplicateCodeOf(constraint) });
-  return structureProblem(error);
-}
-
-async function mapped<T>(work: () => Promise<T>): Promise<T> {
-  try {
-    return await work();
-  } catch (error) {
-    throw courseProblem(error);
-  }
-}
 
 interface RegistrationDocument {
   readonly [key: string]: unknown;
@@ -122,7 +72,8 @@ function normalised(document: RegistrationDocument): StudentRegistration {
   });
 }
 
-async function registrationIn(
+/** A student's registration in the open transaction (the definer checks who may read it). */
+export async function registrationIn(
   tx: ContextTransaction,
   studentId: string,
 ): Promise<StudentRegistration | undefined> {
@@ -415,102 +366,13 @@ export async function releaseHold(
   });
 }
 
-/** The program enrollment in the body is the path student's (404 otherwise). */
-async function assertProgramEnrollmentOf(
-  db: Database,
-  request: RegistrarWrite,
-  studentId: string,
-  programEnrollmentId: string,
-): Promise<void> {
-  const owner = await mapped(() =>
-    withTransactionContext(db, structureContext(request.caller), async (tx) => {
-      const result = await tx.execute<{ student_id: string }>(
-        sql`SELECT f.student_id::text FROM sis.continuing_study_facts(${programEnrollmentId}::uuid) f`,
-      );
-      return result.rows[0]?.student_id;
-    }),
-  );
-  if (owner !== studentId) throw new NotFoundException();
-}
-
-/**
- * Records the approved transfer credit of one application on the student
- * record (sis.external_credits; CMS-ADM-06, HEF-02, task 56's hand-over),
- * once per approved request; a no-op until the application is enrolled.
- * Called right after an enrollment is created and right after an approval
- * completes, each in a transaction of its own (D9); it never fails its
- * caller: an error is logged by code and the worker's repair copies it.
- */
-export async function recordExternalCredits(
-  db: Database,
-  context: TransactionContext,
-  applicationId: string,
-): Promise<number | undefined> {
-  try {
-    return await withTransactionContext(db, context, async (tx) => {
-      const result = await tx.execute<{ copied: number }>(
-        sql`SELECT sis.record_external_credits(${applicationId}::uuid,
-                                               ${getCorrelationId() ?? null}::uuid) AS copied`,
-      );
-      return result.rows[0]?.copied ?? 0;
-    });
-  } catch (error) {
-    logger.warn(
-      { code: 'sis.external_credits_deferred', sqlState: sqlStateOf(error).state },
-      'External credit deferred to the worker',
-    );
-    return undefined;
-  }
-}
-
-/** Approvals read per page of the worker's external-credit repair. */
-const EXTERNAL_CREDIT_PAGE = 200;
-
-/**
- * The worker's repair (every 15 minutes): one bounded run over the
- * completed approvals after a cursor, copying what a path missed. Returns
- * the next cursor, or null when the run reached the end (the next starts
- * over).
- */
-export async function syncExternalCredits(
-  pool: Pick<pg.Pool, 'query'>,
-  after: string | null,
-): Promise<string | null> {
-  let cursor = after;
-  for (let page = 0; page < 20; page += 1) {
-    const result = await pool.query<{ last_decision_id: string | null; rows_read: number }>(
-      `SELECT s.last_decision_id::text, s.rows_read
-         FROM sis.sync_external_credits($1::uuid, $2::int) s`,
-      [cursor, EXTERNAL_CREDIT_PAGE],
-    );
-    const row = result.rows[0];
-    if (row === undefined || row.rows_read < EXTERNAL_CREDIT_PAGE) return null;
-    cursor = row.last_decision_id;
-  }
-  return cursor;
-}
-
-/** Expires waitlist offers and places past their time; the worker's run (every 5 minutes). */
-export async function expireWaitlistOffers(pool: Pick<pg.Pool, 'query'>): Promise<number> {
-  const result = await pool.query<{ expired: number }>(
-    'SELECT sis.expire_waitlist_offers(500) AS expired',
-  );
-  return result.rows[0]?.expired ?? 0;
-}
-
-/**
- * A franchise's active program enrollments, by the tenant that serves them
- * now (task 30: transfers in count, transfers out do not), for the
- * teach-out funding re-check (task 21: a rise above 20% opens a re-check).
- * A count only.
- */
-export async function countCurrentEnrollments(
-  pool: Pick<pg.Pool, 'query'>,
-  tenantId: string,
-): Promise<number> {
-  const result = await pool.query<{ enrolled: number }>(
-    'SELECT sis.current_serving_enrollment_count($1::uuid) AS enrolled',
-    [tenantId],
-  );
-  return result.rows[0]?.enrolled ?? 0;
-}
+// The refusals, external credits, waitlist expiry and seat counts live in
+// their own files (size rule SIZE-1); exported from here too, so callers
+// are unchanged.
+export { courseProblem } from './course-errors.js';
+export {
+  countCurrentEnrollments,
+  expireWaitlistOffers,
+  recordExternalCredits,
+  syncExternalCredits,
+} from './course-credits.js';

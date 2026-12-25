@@ -43,6 +43,7 @@ export interface RequestRow extends Record<string, unknown> {
   outcome: PrivacyRequestOutcome | null;
   refusal_basis: string | null;
   completed_at: Date | string | null;
+  held: boolean;
 }
 
 /** The request columns every read selects. */
@@ -53,7 +54,10 @@ export const REQUEST_COLUMNS = sql`
   r.intake_approved_by::text AS intake_approved_by, r.identity_verified_at,
   r.verified_by::text AS verified_by, r.verification_method, r.status,
   r.handled_by::text AS handled_by, r.approved_by::text AS approved_by, r.approved_at,
-  r.outcome, r.refusal_basis, r.completed_at`;
+  r.outcome, r.refusal_basis, r.completed_at,
+  EXISTS (SELECT 1 FROM privacy.legal_holds h
+           WHERE h.tenant_id = r.tenant_id AND h.scope_type = 'person'
+             AND h.scope_id = r.subject_person_id AND h.released_at IS NULL) AS held`;
 
 /** One request row in the caller's view, locked for a write when asked; undefined when unseen. */
 export async function findRequestRow(
@@ -203,6 +207,7 @@ export function toPrivacyRequest(
       receivedVia: row.received_via,
       intakeApproved: row.intake_approved_by !== null,
       extended: row.extended_at !== null,
+      held: row.held,
     }),
   };
 }

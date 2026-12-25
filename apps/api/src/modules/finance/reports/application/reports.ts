@@ -6,8 +6,8 @@ import { receivablesAgeing, invoicesCollected, refunds } from './invoice-reports
 import { deferredRevenue, trialBalance } from './ledger-reports.js';
 import { unmatchedReconciliation } from './reconciliation-reports.js';
 import {
+  capReport,
   checkPeriod,
-  reportRefusal,
   type ComputedReport,
   type ReportComputation,
 } from './report-common.js';
@@ -27,9 +27,10 @@ import {
 //   per currency (debits equal credits in a balanced ledger).
 // - receivables_ageing: each student's issued invoices open at the end of
 //   the period (the total less credit notes issued and money allocated from
-//   payments dated by then), by days past their due date then (current,
-//   1-30, 31-60, 61-90, over 90). Its total equals the students'
-//   receivable accounts at that day.
+//   payments dated by then), spread over their installments with the
+//   earliest settled first and each part aged by its own due date then
+//   (current, 1-30, 31-60, 61-90, over 90; Milestone 2 task 8). Its total
+//   equals the students' receivable accounts at that day.
 // - invoices_collected: per franchise (the book's, or on the HQ book the
 //   franchise whose local tuition was billed), tuition intake and currency:
 //   invoices issued in the period and their total, and the money allocated
@@ -53,18 +54,18 @@ const REPORTS: Readonly<Record<FinanceReportCode, ReportComputation>> = {
 
 /**
  * Computes one report of the book in `tx` (the caller's scope); refuses a
- * period longer than a year and a report of more than 10,000 rows.
+ * period longer than a year and a report of more than `cap` rows (10,000;
+ * tests pass a smaller cap to prove each query reads past it, task 8).
  */
 export async function computeReport(
   tx: ContextTransaction,
   tenantId: string,
   reportCode: FinanceReportCode,
   query: FinanceReportQuery,
+  cap: number = MAX_REPORT_ROWS,
 ): Promise<ComputedReport> {
   checkPeriod(query);
-  const report = await REPORTS[reportCode](tx, tenantId, query);
-  if (report.rows.length > MAX_REPORT_ROWS) throw reportRefusal('finance.report_too_large');
-  return report;
+  return capReport(await REPORTS[reportCode](tx, tenantId, query, cap), cap);
 }
 
 /** Reads one report of the book in the caller's own scope. */

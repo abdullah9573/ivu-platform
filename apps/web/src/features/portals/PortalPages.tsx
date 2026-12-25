@@ -11,8 +11,15 @@ import { NotFoundPage } from '@/features/not-found/NotFoundPage';
 import { actionsLocked, showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { NetworkOverview } from '@/features/hq/NetworkOverview';
 import { CountryLaunchPage, RoyaltySettlementsPage } from '@/features/hq/LaterPhasePages';
+import { RenewalExitPage } from '@/features/hq/RenewalExitPage';
+import { SecurityPrivacyPage } from '@/features/hq/SecurityPrivacyPage';
+import {
+  EnrolmentLettersPage,
+  EquivalenceQueuePage,
+} from '@/features/staff/EquivalenceLettersPage';
 import { FinanceOfficePage } from '@/features/staff/FinanceOfficePage';
 import { FranchiseApplicationsPage } from '@/features/hq/FranchiseApplicationsPage';
+import { NotificationsPage } from '@/features/student/NotificationsPage';
 import { QueryState } from '@/lib/QueryState';
 import { useModerationQueue, useStaffSummary } from '@/lib/useApi';
 
@@ -94,7 +101,17 @@ export function SectionPage() {
   // Pages laid out by the owner's screen designs (task 43) come before the generic list screens.
   if (pathname === '/hq/settlements') return <RoyaltySettlementsPage />;
   if (pathname === '/hq/authorizations') return <CountryLaunchPage />;
+  if (pathname === '/hq/security') return <SecurityPrivacyPage />;
+  if (pathname === '/hq/contracts/renewals') return <RenewalExitPage />;
   if (pathname === '/staff/finance') return <FinanceOfficePage />;
+  if (pathname === '/staff/applications') return <EquivalenceQueuePage />;
+  if (pathname === '/staff/letters') return <EnrolmentLettersPage />;
+  if (
+    pathname === '/staff/notifications' ||
+    pathname === '/franchise/notifications' ||
+    pathname === '/hq/notifications'
+  )
+    return <NotificationsPage />;
   if (pathname === '/hq/applications') return <FranchiseApplicationsPage />;
   const spec = PAGES[pathname];
   if (spec) return <ResourcePage spec={spec} locked={actionsLocked(pathname)} />;

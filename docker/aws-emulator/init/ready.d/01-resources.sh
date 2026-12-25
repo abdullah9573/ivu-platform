@@ -37,6 +37,12 @@ files_origin="${IVU_FILES_CORS_ORIGIN:-http://localhost:3100}"
 aws s3api put-bucket-cors --bucket "$PREFIX-files" --cors-configuration \
   "{\"CORSRules\":[{\"AllowedOrigins\":[\"$files_origin\"],\"AllowedMethods\":[\"POST\",\"GET\"],\"AllowedHeaders\":[\"*\"],\"MaxAgeSeconds\":600}]}"
 
+# AI run payloads (Milestone 2 task 17): the redacted prompt and the answer
+# of each gateway call, written once by the AI gateway. Private, versioned,
+# no cross-origin access.
+create_bucket "$PREFIX-ai-payloads"
+aws s3api put-bucket-versioning --bucket "$PREFIX-ai-payloads" --versioning-configuration Status=Enabled
+
 # Domain events: outbox relay -> SNS topic -> SQS queue (with dead-letter queue).
 # The outbox relay (Milestone 0 task 10) publishes to this topic (DOMAIN_EVENTS_TOPIC_ARN).
 topic_arn=$(aws sns create-topic --name "$PREFIX-domain-events" --query TopicArn --output text)

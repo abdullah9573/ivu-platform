@@ -27,9 +27,12 @@ import type * as z from 'zod';
 export interface ApiRouteContract {
   /** One line for the OpenAPI document. */
   readonly summary: string;
-  /** The success status (201 for a creation). */
-  readonly status: 200 | 201 | 204;
-  /** The success body schema; omitted for 204. */
+  /**
+   * The success status (201 for a creation; 202 for an accepted request
+   * that answers nothing, as the public inquiry of Milestone 1 task 33).
+   */
+  readonly status: 200 | 201 | 202 | 204;
+  /** The success body schema; omitted for 202 without a body and 204. */
   readonly response?: z.ZodType;
   /** Error statuses the route may answer besides 400, 401, 429 and 500. */
   readonly errors?: readonly (403 | 404 | 409 | 413 | 415 | 422 | 503)[];

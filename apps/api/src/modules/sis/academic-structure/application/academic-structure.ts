@@ -1,19 +1,11 @@
 import type {
   AcademicCalendar,
   AcademicSession,
-  CourseOffering,
   CreateAcademicCalendarRequest,
   CreateAcademicSessionRequest,
-  CreateCourseOfferingRequest,
-  CreateIntakeRequest,
-  CreateSectionRequest,
-  Intake,
-  Section,
   SessionDate,
   SessionDateKind,
   SetSessionDateRequest,
-  UpdateCapacityRequest,
-  UpdateIntakeRequest,
 } from '@ivu/contracts';
 import { sql } from 'drizzle-orm';
 import {
@@ -28,18 +20,11 @@ import {
   sessionDatesInOrder,
 } from '../domain/structure-rules.js';
 import {
-  courseVersionStatus,
-  programVersionStatus,
-} from '../infrastructure/curriculum-versions.js';
-import {
   auditStructureWrite,
   iso,
   notFound,
   resourceIdOf,
-  structureContext,
-  structureProblem,
   structureRead,
-  structureRefusalsMapped,
   structureWrite,
   type StructureCaller,
   type StructureWriteRequest,
@@ -226,7 +211,8 @@ async function sessionsWithDates(
   }));
 }
 
-async function sessionRow(
+/** A session of the structure, or undefined (also read by offerings.ts). */
+export async function sessionRow(
   tx: ContextTransaction,
   id: string,
 ): Promise<AcademicSession | undefined> {
@@ -361,404 +347,14 @@ export async function setSessionDate(
   return { outcome, value: await readSession(db, request.caller, sessionId) };
 }
 
-// ---------------------------------------------------------------------------
-// Intakes
-// ---------------------------------------------------------------------------
-
-interface IntakeRow extends Record<string, unknown> {
-  id: string;
-  program_version_id: string;
-  session_id: string;
-  deadline_ms: number;
-  capacity: number | null;
-  row_version: number;
-  created_at_ms: number;
-}
-
-const INTAKE_COLUMNS = sql`i.id::text, i.program_version_id::text, i.session_id::text,
-  (extract(epoch FROM i.application_deadline) * 1000)::float8 AS deadline_ms, i.capacity,
-  i.row_version, (extract(epoch FROM i.created_at) * 1000)::float8 AS created_at_ms`;
-
-function toIntake(row: IntakeRow): Intake {
-  return {
-    id: row.id,
-    programVersionId: row.program_version_id,
-    sessionId: row.session_id,
-    applicationDeadline: iso(row.deadline_ms),
-    capacity: row.capacity,
-    rowVersion: row.row_version,
-    createdAt: iso(row.created_at_ms),
-  };
-}
-
-async function intakeRow(tx: ContextTransaction, id: string): Promise<Intake | undefined> {
-  const result = await tx.execute<IntakeRow>(
-    sql`SELECT ${INTAKE_COLUMNS} FROM sis.intakes i WHERE i.id = ${id}::uuid`,
-  );
-  const row = result.rows[0];
-  return row === undefined ? undefined : toIntake(row);
-}
-
-/**
- * Creates an intake of an approved program version in a session. A retired
- * version takes no new intake (CMS-SIS-02: its cohorts keep it).
- */
-export async function createIntake(
-  db: Database,
-  request: StructureWriteRequest,
-  body: CreateIntakeRequest,
-): Promise<StructureOutcome<Intake>> {
-  const status = await structureRefusalsMapped(() =>
-    programVersionStatus(db, structureContext(request.caller), body.programVersionId),
-  );
-  if (status === undefined)
-    throw structureProblem(new StructureError('sis.program_version_unknown'));
-  if (status !== 'approved')
-    throw structureProblem(new StructureError('sis.program_version_retired'));
-  const outcome = await structureWrite(
-    db,
-    request,
-    { statusCode: 201, resourceType: 'sis.intake' },
-    async (tx) => {
-      const inserted = await tx.execute<{ id: string }>(
-        sql`INSERT INTO sis.intakes (program_version_id, session_id, application_deadline, capacity)
-            VALUES (${body.programVersionId}::uuid, ${body.sessionId}::uuid,
-                    ${body.applicationDeadline}::timestamptz, ${body.capacity ?? null})
-            RETURNING id::text`,
-      );
-      const id = inserted.rows[0]!.id;
-      await auditStructureWrite(tx, request, {
-        action: 'sis.intake.created',
-        targetType: 'sis.intake',
-        targetId: id,
-      });
-      return { id, value: undefined };
-    },
-  );
-  return { outcome, value: await readIntake(db, request.caller, resourceIdOf(outcome)) };
-}
-
-/** Changes an intake's deadline or capacity, at the row version the caller read. */
-export async function updateIntake(
-  db: Database,
-  request: StructureWriteRequest,
-  intakeId: string,
-  body: UpdateIntakeRequest,
-): Promise<StructureOutcome<Intake>> {
-  const outcome = await structureWrite(
-    db,
-    request,
-    { statusCode: 200, resourceType: 'sis.intake' },
-    async (tx) => {
-      const current = await intakeRow(tx, intakeId);
-      if (current === undefined) throw notFound();
-      const deadline = body.applicationDeadline ?? current.applicationDeadline;
-      const capacity = body.capacity === undefined ? current.capacity : body.capacity;
-      const updated = await tx.execute<{ id: string }>(
-        sql`UPDATE sis.intakes
-               SET application_deadline = ${deadline}::timestamptz, capacity = ${capacity}
-             WHERE id = ${intakeId}::uuid AND row_version = ${body.rowVersion}
-            RETURNING id::text`,
-      );
-      if (updated.rows.length === 0) throw new StructureError('sis.version_conflict');
-      await auditStructureWrite(tx, request, {
-        action: 'sis.intake.updated',
-        targetType: 'sis.intake',
-        targetId: intakeId,
-      });
-      return { id: intakeId, value: undefined };
-    },
-  );
-  return { outcome, value: await readIntake(db, request.caller, intakeId) };
-}
-
-/** One intake (404 when unknown). */
-export async function readIntake(
-  db: Database,
-  caller: StructureCaller,
-  intakeId: string,
-): Promise<Intake> {
-  const intake = await structureRead(db, caller, (tx) => intakeRow(tx, intakeId));
-  if (intake === undefined) throw notFound();
-  return intake;
-}
-
-/** One page of intakes, optionally of one session or program version, in id order. */
-export function listIntakes(
-  db: Database,
-  caller: StructureCaller,
-  page: PageRequest & { readonly sessionId?: string; readonly programVersionId?: string },
-): Promise<Intake[]> {
-  return structureRead(db, caller, async (tx) => {
-    const result = await tx.execute<IntakeRow>(
-      sql`SELECT ${INTAKE_COLUMNS} FROM sis.intakes i
-           WHERE (${page.sessionId ?? null}::uuid IS NULL
-                  OR i.session_id = ${page.sessionId ?? null}::uuid)
-             AND (${page.programVersionId ?? null}::uuid IS NULL
-                  OR i.program_version_id = ${page.programVersionId ?? null}::uuid)
-             AND (${page.afterId ?? null}::uuid IS NULL OR i.id > ${page.afterId ?? null}::uuid)
-           ORDER BY i.id LIMIT ${page.limit + 1}`,
-    );
-    return result.rows.map(toIntake);
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Course offerings
-// ---------------------------------------------------------------------------
-
-interface OfferingRow extends Record<string, unknown> {
-  id: string;
-  course_version_id: string;
-  session_id: string;
-  delivery_mode: CourseOffering['deliveryMode'];
-  capacity: number | null;
-  row_version: number;
-  created_at_ms: number;
-}
-
-const OFFERING_COLUMNS = sql`o.id::text, o.course_version_id::text, o.session_id::text,
-  o.delivery_mode, o.capacity, o.row_version,
-  (extract(epoch FROM o.created_at) * 1000)::float8 AS created_at_ms`;
-
-function toOffering(row: OfferingRow): CourseOffering {
-  return {
-    id: row.id,
-    courseVersionId: row.course_version_id,
-    sessionId: row.session_id,
-    deliveryMode: row.delivery_mode,
-    capacity: row.capacity,
-    rowVersion: row.row_version,
-    createdAt: iso(row.created_at_ms),
-  };
-}
-
-async function offeringRow(
-  tx: ContextTransaction,
-  id: string,
-): Promise<CourseOffering | undefined> {
-  const result = await tx.execute<OfferingRow>(
-    sql`SELECT ${OFFERING_COLUMNS} FROM sis.course_offerings o WHERE o.id = ${id}::uuid`,
-  );
-  const row = result.rows[0];
-  return row === undefined ? undefined : toOffering(row);
-}
-
-/** Offers an approved course version in a session (404 for an unknown session). */
-export async function createOffering(
-  db: Database,
-  request: StructureWriteRequest,
-  sessionId: string,
-  body: CreateCourseOfferingRequest,
-): Promise<StructureOutcome<CourseOffering>> {
-  const status = await structureRefusalsMapped(() =>
-    courseVersionStatus(db, structureContext(request.caller), body.courseVersionId),
-  );
-  if (status === undefined)
-    throw structureProblem(new StructureError('sis.course_version_unknown'));
-  if (status !== 'approved')
-    throw structureProblem(new StructureError('sis.course_version_retired'));
-  const outcome = await structureWrite(
-    db,
-    request,
-    { statusCode: 201, resourceType: 'sis.course_offering' },
-    async (tx) => {
-      if ((await sessionRow(tx, sessionId)) === undefined) throw notFound();
-      const inserted = await tx.execute<{ id: string }>(
-        sql`INSERT INTO sis.course_offerings (course_version_id, session_id, delivery_mode, capacity)
-            VALUES (${body.courseVersionId}::uuid, ${sessionId}::uuid, ${body.deliveryMode},
-                    ${body.capacity ?? null})
-            RETURNING id::text`,
-      );
-      const id = inserted.rows[0]!.id;
-      await auditStructureWrite(tx, request, {
-        action: 'sis.course_offering.created',
-        targetType: 'sis.course_offering',
-        targetId: id,
-      });
-      return { id, value: undefined };
-    },
-  );
-  const offering = await structureRead(db, request.caller, (tx) =>
-    offeringRow(tx, resourceIdOf(outcome)),
-  );
-  if (offering === undefined) throw notFound();
-  return { outcome, value: offering };
-}
-
-/** One page of a session's offerings, in id order. */
-export function listOfferings(
-  db: Database,
-  caller: StructureCaller,
-  sessionId: string,
-  page: PageRequest,
-): Promise<CourseOffering[]> {
-  return structureRead(db, caller, async (tx) => {
-    if ((await sessionRow(tx, sessionId)) === undefined) throw notFound();
-    const result = await tx.execute<OfferingRow>(
-      sql`SELECT ${OFFERING_COLUMNS} FROM sis.course_offerings o
-           WHERE o.session_id = ${sessionId}::uuid
-             AND (${page.afterId ?? null}::uuid IS NULL OR o.id > ${page.afterId ?? null}::uuid)
-           ORDER BY o.id LIMIT ${page.limit + 1}`,
-    );
-    return result.rows.map(toOffering);
-  });
-}
-
-/** Changes an offering's capacity, at the row version the caller read. */
-export async function updateOfferingCapacity(
-  db: Database,
-  request: StructureWriteRequest,
-  offeringId: string,
-  body: UpdateCapacityRequest,
-): Promise<StructureOutcome<CourseOffering>> {
-  const outcome = await structureWrite(
-    db,
-    request,
-    { statusCode: 200, resourceType: 'sis.course_offering' },
-    async (tx) => {
-      if ((await offeringRow(tx, offeringId)) === undefined) throw notFound();
-      const updated = await tx.execute<{ id: string }>(
-        sql`UPDATE sis.course_offerings SET capacity = ${body.capacity}
-             WHERE id = ${offeringId}::uuid AND row_version = ${body.rowVersion}
-            RETURNING id::text`,
-      );
-      if (updated.rows.length === 0) throw new StructureError('sis.version_conflict');
-      await auditStructureWrite(tx, request, {
-        action: 'sis.course_offering.updated',
-        targetType: 'sis.course_offering',
-        targetId: offeringId,
-      });
-      return { id: offeringId, value: undefined };
-    },
-  );
-  const offering = await structureRead(db, request.caller, (tx) => offeringRow(tx, offeringId));
-  if (offering === undefined) throw notFound();
-  return { outcome, value: offering };
-}
-
-// ---------------------------------------------------------------------------
-// Sections
-// ---------------------------------------------------------------------------
-
-interface SectionRow extends Record<string, unknown> {
-  id: string;
-  course_offering_id: string;
-  code: string;
-  language: string;
-  timezone: string;
-  capacity: number | null;
-  row_version: number;
-  created_at_ms: number;
-}
-
-const SECTION_COLUMNS = sql`x.id::text, x.course_offering_id::text, x.code, x.language,
-  x.timezone, x.capacity, x.row_version,
-  (extract(epoch FROM x.created_at) * 1000)::float8 AS created_at_ms`;
-
-function toSection(row: SectionRow): Section {
-  return {
-    id: row.id,
-    courseOfferingId: row.course_offering_id,
-    code: row.code,
-    language: row.language,
-    timezone: row.timezone,
-    capacity: row.capacity,
-    rowVersion: row.row_version,
-    createdAt: iso(row.created_at_ms),
-  };
-}
-
-async function sectionRow(tx: ContextTransaction, id: string): Promise<Section | undefined> {
-  const result = await tx.execute<SectionRow>(
-    sql`SELECT ${SECTION_COLUMNS} FROM sis.sections x WHERE x.id = ${id}::uuid`,
-  );
-  const row = result.rows[0];
-  return row === undefined ? undefined : toSection(row);
-}
-
-/** Adds a section to an offering (404 for an unknown offering). */
-export async function createSection(
-  db: Database,
-  request: StructureWriteRequest,
-  offeringId: string,
-  body: CreateSectionRequest,
-): Promise<StructureOutcome<Section>> {
-  const outcome = await structureWrite(
-    db,
-    request,
-    { statusCode: 201, resourceType: 'sis.section' },
-    async (tx) => {
-      if ((await offeringRow(tx, offeringId)) === undefined) throw notFound();
-      const inserted = await tx.execute<{ id: string }>(
-        sql`INSERT INTO sis.sections (course_offering_id, code, language, timezone, capacity)
-            VALUES (${offeringId}::uuid, ${body.code}, ${body.language}, ${body.timezone},
-                    ${body.capacity ?? null})
-            RETURNING id::text`,
-      );
-      const id = inserted.rows[0]!.id;
-      await auditStructureWrite(tx, request, {
-        action: 'sis.section.created',
-        targetType: 'sis.section',
-        targetId: id,
-      });
-      return { id, value: undefined };
-    },
-  );
-  const section = await structureRead(db, request.caller, (tx) =>
-    sectionRow(tx, resourceIdOf(outcome)),
-  );
-  if (section === undefined) throw notFound();
-  return { outcome, value: section };
-}
-
-/** One page of an offering's sections, in id order. */
-export function listSections(
-  db: Database,
-  caller: StructureCaller,
-  offeringId: string,
-  page: PageRequest,
-): Promise<Section[]> {
-  return structureRead(db, caller, async (tx) => {
-    if ((await offeringRow(tx, offeringId)) === undefined) throw notFound();
-    const result = await tx.execute<SectionRow>(
-      sql`SELECT ${SECTION_COLUMNS} FROM sis.sections x
-           WHERE x.course_offering_id = ${offeringId}::uuid
-             AND (${page.afterId ?? null}::uuid IS NULL OR x.id > ${page.afterId ?? null}::uuid)
-           ORDER BY x.id LIMIT ${page.limit + 1}`,
-    );
-    return result.rows.map(toSection);
-  });
-}
-
-/** Changes a section's capacity, at the row version the caller read. */
-export async function updateSectionCapacity(
-  db: Database,
-  request: StructureWriteRequest,
-  sectionId: string,
-  body: UpdateCapacityRequest,
-): Promise<StructureOutcome<Section>> {
-  const outcome = await structureWrite(
-    db,
-    request,
-    { statusCode: 200, resourceType: 'sis.section' },
-    async (tx) => {
-      if ((await sectionRow(tx, sectionId)) === undefined) throw notFound();
-      const updated = await tx.execute<{ id: string }>(
-        sql`UPDATE sis.sections SET capacity = ${body.capacity}
-             WHERE id = ${sectionId}::uuid AND row_version = ${body.rowVersion}
-            RETURNING id::text`,
-      );
-      if (updated.rows.length === 0) throw new StructureError('sis.version_conflict');
-      await auditStructureWrite(tx, request, {
-        action: 'sis.section.updated',
-        targetType: 'sis.section',
-        targetId: sectionId,
-      });
-      return { id: sectionId, value: undefined };
-    },
-  );
-  const section = await structureRead(db, request.caller, (tx) => sectionRow(tx, sectionId));
-  if (section === undefined) throw notFound();
-  return { outcome, value: section };
-}
+// Intakes, course offerings and sections live in their own files (size rule
+// SIZE-1); they are exported from here too, so callers are unchanged.
+export { createIntake, listIntakes, readIntake, updateIntake } from './intakes.js';
+export {
+  createOffering,
+  createSection,
+  listOfferings,
+  listSections,
+  updateOfferingCapacity,
+  updateSectionCapacity,
+} from './offerings.js';

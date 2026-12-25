@@ -140,6 +140,9 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchises/{tenantId}/reinstate/{changeId}/reject',
       '/v1/franchises/{tenantId}/renewal',
       '/v1/franchises/{tenantId}/renewal/decision',
+      // The franchise's own renewal case (owner decision 2026-12-24).
+      '/v1/franchises/{tenantId}/renewal/own',
+      '/v1/franchises/{tenantId}/renewal/own/remediation-items/{itemId}/evidence',
       '/v1/franchises/{tenantId}/renewal/remediation-items',
       '/v1/franchises/{tenantId}/renewal/remediation-items/{itemId}/decision',
       '/v1/franchises/{tenantId}/renewal/remediation-items/{itemId}/evidence',
@@ -149,6 +152,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/franchises/{tenantId}/terminate',
       '/v1/franchises/{tenantId}/terminate/{changeId}/approve',
       '/v1/franchises/{tenantId}/terminate/{changeId}/reject',
+      // The public website inquiry (Milestone 1 task 33).
+      '/v1/inquiries',
       '/v1/intakes',
       '/v1/intakes/{intakeId}',
       '/v1/invitations/accept',
@@ -217,6 +222,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/privacy-requests/{requestId}/approve-export',
       '/v1/privacy-requests/{requestId}/complete-rectification',
       '/v1/privacy-requests/{requestId}/erasure-plan',
+      '/v1/privacy-requests/{requestId}/erasure/close-held',
       '/v1/privacy-requests/{requestId}/erasure/resume',
       '/v1/privacy-requests/{requestId}/export',
       '/v1/privacy-requests/{requestId}/export-review',
@@ -268,6 +274,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/academic-history',
       '/v1/students/me/accommodations',
       '/v1/students/me/checkout-sessions/{sessionId}',
+      // A student's own course changes (Milestone 1 task 29b).
+      '/v1/students/me/course-enrollments',
+      '/v1/students/me/course-enrollments/{courseEnrollmentId}/drop',
+      '/v1/students/me/course-enrollments/{courseEnrollmentId}/withdrawal',
       // A student's own enrolment letters (Milestone 1 task 58).
       '/v1/students/me/enrolment-letters',
       '/v1/students/me/enrolment-letters/{letterId}/download',
@@ -276,6 +286,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/students/me/registration',
       // Student transfers (Milestone 1 task 30).
       '/v1/students/me/transfers',
+      '/v1/students/me/waitlist-entries',
+      '/v1/students/me/waitlist-entries/{waitlistEntryId}/withdrawal',
       // The student record for the HQ registrar (Milestone 1 task 67).
       '/v1/students/{studentId}/academic-history',
       '/v1/students/{studentId}/accommodations',
@@ -358,6 +370,7 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/cancel',
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/credit-notes',
       '/v1/tenants/{tenantId}/invoices/{invoiceId}/issue',
+      '/v1/tenants/{tenantId}/invoices/{invoiceId}/withdrawal-credit-note',
       // HQ's daily lead limit of a franchise (Milestone 1 task 23b).
       '/v1/tenants/{tenantId}/lead-daily-cap',
       // Franchise leads and the duplicate check (Milestone 1 task 23).

@@ -93,6 +93,8 @@ export const PrivacyRequestActionSchema = z.enum([
   'plan_erasure',
   'approve_erasure',
   'resume_erasure',
+  // An approved erasure a later person hold stopped (task 67c follow-ups).
+  'close_held_erasure',
 ]);
 
 const RectifyFieldsSchema = z
