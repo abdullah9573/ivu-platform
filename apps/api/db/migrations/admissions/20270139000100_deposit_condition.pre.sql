@@ -418,7 +418,10 @@ END
 $fn$;
 COMMENT ON FUNCTION admissions.guard_offer_withdrawal() IS
   'Offer guard: a withdrawal for failed conditions needs a failed condition under the row lock (Milestone 2 task 5).';
-CREATE TRIGGER guard_withdrawal BEFORE UPDATE OF status ON admissions.offers
+-- Named to fire after sis's refuse_enrolled_withdrawal (BEFORE triggers run
+-- in name order): an offer that became a student record is refused as such
+-- first (admissions.offer_enrolled), whatever its conditions.
+CREATE TRIGGER withdrawal_conditions_guard BEFORE UPDATE OF status ON admissions.offers
   FOR EACH ROW EXECUTE FUNCTION admissions.guard_offer_withdrawal();
 
 -- Deposit conditions whose offer ended (declined, expired or withdrawn) in
