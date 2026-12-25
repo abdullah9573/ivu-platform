@@ -2,8 +2,9 @@
 // task 17; commit and security reviews). Two steps:
 // - canonicalize() rewrites a text before any matching, for the text and
 //   the caller's terms alike: invisible characters removed, NFC, a dotted i
-//   written with U+0307 made a plain i, every decimal digit made ASCII, NFC
-//   again. It may change lengths; the result is what the provider receives.
+//   written with U+0307 made a plain i, every decimal digit, full-width
+//   form, space separator and dash made ASCII, NFC again; the patterns then
+//   see plain ASCII punctuation. It may change lengths; the result is what the provider receives.
 // - foldCase() maps a canonical text to its matching form, one UTF-16 unit
 //   for one unit, so an index found in the fold is the same index in the
 //   text. It folds letter case, compatibility forms (full-width letters),
@@ -15,10 +16,21 @@
 // length.
 
 /**
- * Characters that never carry meaning inside a name: soft hyphen, zero-width
- * space and joiners, word joiner, byte-order mark and the Arabic tatweel.
+ * Characters that never carry meaning inside a name or a number: every
+ * default-ignorable code point (soft hyphen, zero-width characters, word
+ * joiner, byte-order mark, variation selectors ...), every bidirectional
+ * control (LRM, RLM, ALM, embeddings, isolates) and the Arabic tatweel.
  */
-const IGNORABLE = /[\u00AD\u200B-\u200D\u2060\uFEFF\u0640]/g;
+const IGNORABLE = /[\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\u0640]/gu;
+
+/** Space separators (no-break and narrow spaces ...): made a plain space. */
+const SPACE_SEPARATOR = /\p{Zs}/gu;
+
+/** Dash punctuation (non-breaking hyphen, en and em dashes ...) and the minus sign: made '-'. */
+const DASH = /[\p{Pd}\u2212]/gu;
+
+/** Full-width ASCII forms (U+FF01 to U+FF5E): made ASCII. */
+const FULL_WIDTH = /[\uFF01-\uFF5E]/g;
 
 /** A dotted i written as two code points (a capital one only when NFC left it apart). */
 const DOTTED_I = /[iI]\u0307/g;
@@ -57,6 +69,9 @@ export function canonicalize(text: string): string {
     .replace(DECIMAL_DIGIT, (digit) =>
       digit.length === 1 && digit <= '9' ? digit : asciiDigit(digit),
     )
+    .replace(FULL_WIDTH, (char) => String.fromCharCode(char.charCodeAt(0) - 0xfee0))
+    .replace(SPACE_SEPARATOR, ' ')
+    .replace(DASH, '-')
     .normalize('NFC');
 }
 
