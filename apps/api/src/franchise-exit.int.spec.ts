@@ -263,6 +263,11 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
     await asTableOwner(
       ['admissions.catalog_entries', 'admissions.applications', 'admissions.leads'],
       async (client) => {
+        // The timeline triggers record a signed-in person's step; these rows
+        // are fixtures, written with them off inside this transaction.
+        await client.query('ALTER TABLE admissions.applications DISABLE TRIGGER record_status');
+        await client.query('ALTER TABLE admissions.leads DISABLE TRIGGER record_status');
+        await client.query('ALTER TABLE admissions.leads DISABLE TRIGGER guard_change_v2');
         await client.query(`
           INSERT INTO admissions.catalog_entries (tenant_id, id, program_version_id, intake_id,
             country_code, delivery_mode, published_from, status, program_authorization_id,
@@ -289,6 +294,9 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
                    decode(repeat('ab', 32), 'hex'), 1, now(), 'email', $5, $5)`,
           [franchise, rows.lead, rows.entryPublished, randomUUID(), registrar.personId],
         );
+        await client.query('ALTER TABLE admissions.applications ENABLE TRIGGER record_status');
+        await client.query('ALTER TABLE admissions.leads ENABLE TRIGGER record_status');
+        await client.query('ALTER TABLE admissions.leads ENABLE TRIGGER guard_change_v2');
       },
     );
   }
@@ -570,12 +578,17 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
   });
 
   it('refuses a submission or a lead conversion under the ended franchise (M2-10)', async () => {
-    const attempt = async (statement: string): Promise<string> => {
+    /** One statement in a rolled-back transaction, as the owner or as the submission's role. */
+    const attempt = async (statement: string, asSubmitter = false): Promise<string> => {
       const client = await connect(MIGRATOR_ROLE, DB);
       try {
         await client.query('BEGIN');
-        await client.query('ALTER TABLE admissions.applications NO FORCE ROW LEVEL SECURITY');
-        await client.query('ALTER TABLE admissions.leads NO FORCE ROW LEVEL SECURITY');
+        if (asSubmitter) {
+          // The lead guard needs a signed-in person; the conversion runs as
+          // the submission definer's owner (the real path).
+          await client.query(`SELECT set_config('app.person_id', $1, true)`, [registrar.personId]);
+          await client.query('SET LOCAL ROLE fn_admissions_submit');
+        }
         await client.query(statement);
         return 'allowed';
       } catch (error) {
@@ -585,26 +598,34 @@ describe('franchise exit (M1-51, FMS-10, REG-06)', () => {
         await client.end();
       }
     };
-    // Even the table owner (every writer) is refused.
+    // The submission's own role, with a signed-in person, is refused.
     expect(
-      await attempt(`UPDATE admissions.applications
+      await attempt(
+        `UPDATE admissions.applications
                         SET status = 'submitted', submitted_at = now(),
                             handling_tenant_id = '${franchise}', application_number = 'A2099-9999999'
-                      WHERE id = '${rows.draft}'`),
+                      WHERE id = '${rows.draft}'`,
+        true,
+      ),
     ).toContain('admissions.franchise_not_open');
     expect(
-      await attempt(`UPDATE admissions.leads
-                        SET status = 'converted', converted_application_id = '${rows.draft}',
-                            converted_at = now()
-                      WHERE tenant_id = '${franchise}' AND id = '${rows.lead}'`),
+      await attempt(
+        `UPDATE admissions.leads
+                        SET status = 'converted', converted_application_id = '${rows.draft}'
+                      WHERE tenant_id = '${franchise}' AND id = '${rows.lead}'`,
+        true,
+      ),
     ).toContain('admissions.franchise_not_open');
     // Another franchise still recruits.
     expect(
-      await attempt(`UPDATE admissions.applications
+      await attempt(
+        `UPDATE admissions.applications
                         SET status = 'submitted', submitted_at = now(),
                             handling_tenant_id = '${otherFranchise}',
                             application_number = 'A2099-9999998'
-                      WHERE id = '${rows.draft}'`),
+                      WHERE id = '${rows.draft}'`,
+        true,
+      ),
     ).toBe('allowed');
   });
 

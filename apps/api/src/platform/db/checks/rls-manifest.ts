@@ -155,11 +155,6 @@ const SIS_COURSES_OWNER = 'fn_sis_courses';
  * timeline and notices (Milestone 1 task 30).
  */
 const SIS_TRANSFERS_OWNER = 'fn_sis_transfers';
-/**
- * Owner of the admissions exit follow-ups: the refusal trigger under an
- * ended franchise and the exit's close step (Milestone 2 task 10).
- */
-const ADMISSIONS_EXIT_OWNER = 'fn_admissions_exit';
 /** Owner of the academic history read (Milestone 1 task 67). */
 const SIS_RECORD_OWNER = 'fn_sis_record';
 /**
@@ -2196,8 +2191,9 @@ const CATALOG_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_LISTING_OWNER]: ['SELECT'],
     },
     columnGrants: {
-      // The exit withdraws the ended franchise's entries (Milestone 2 task 10).
-      [ADMISSIONS_EXIT_OWNER]: {
+      // The exit withdraws the ended franchise's entries (Milestone 2 task
+      // 10), through the reassignment's owner.
+      [DEDUPE_OWNER]: {
         tenant_id: ['SELECT'],
         id: ['SELECT'],
         status: ['SELECT', 'UPDATE'],
@@ -2579,18 +2575,6 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [PERSON_LINKS_OWNER]: ['SELECT'],
     },
     columnGrants: {
-      // The exit move's timeline rows (Milestone 2 task 10).
-      [ADMISSIONS_EXIT_OWNER]: columns('INSERT', [
-        'tenant_id',
-        'entity_type',
-        'entity_id',
-        'from_status',
-        'to_status',
-        'reason_code',
-        'actor_type',
-        'actor_id',
-        'correlation_id',
-      ]),
       // Lead rows (task 23) and reassignment rows with their reason (task 24).
       [DEDUPE_OWNER]: columns('INSERT', [
         'tenant_id',
@@ -2666,12 +2650,6 @@ const ADMISSIONS_TABLES: readonly ManifestTable[] = [
       [ADMISSIONS_EQUIVALENCE_OWNER]: ['SELECT'],
     },
     columnGrants: {
-      // The exit moves the ended franchise's live applications to HQ (task M2-10).
-      [ADMISSIONS_EXIT_OWNER]: {
-        id: ['SELECT'],
-        status: ['SELECT'],
-        handling_tenant_id: ['SELECT', 'UPDATE'],
-      },
       // The offboarding of an exited franchise (task 52).
       [OFFBOARDING_OWNER]: columns('SELECT', [
         'id',
@@ -4671,7 +4649,6 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     LINK_RELEASE_OWNER,
   ],
   'app.person_id()': [
-    ADMISSIONS_EXIT_OWNER,
     ADMISSIONS_INQUIRIES_OWNER,
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
@@ -4711,7 +4688,6 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     SIS_ENROLLMENT_OWNER,
   ],
   'app.hq_tenant_id()': [
-    ADMISSIONS_EXIT_OWNER,
     ...ALL_LOGIN_ROLES,
     TENANCY_OWNER,
     ...IDENTITY_FUNCTION_OWNERS,
@@ -5280,6 +5256,8 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // The exit follow-ups (Milestone 2 task 10): the refusal trigger runs
   // without an EXECUTE check; the close step is the exit operator's.
   'admissions.refuse_recruitment_under_ended_franchise()': [],
+  'core.franchise_ended_for(uuid)': [DEDUPE_OWNER],
+  'core.caller_exit_tenants(uuid)': [DEDUPE_OWNER],
   'admissions.close_ended_franchise_admissions(uuid, uuid)': ['app_api'],
   'admissions.shred_converted_leads(uuid, uuid)': ['app_api'],
   'privacy.erasure_allows_admissions(uuid, uuid)': [ADMISSIONS_SUBMIT_OWNER],
@@ -5604,7 +5582,6 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // the student links; the exit definers read the counts they check.
   'core.franchise_has_ended(uuid)': [IDENTITY_OWNER],
   'core.caller_may_exit_franchise(uuid)': [
-    ADMISSIONS_EXIT_OWNER,
     MEMBERSHIPS_OWNER,
     GRANTS_OWNER,
     IDENTITY_OWNER,
@@ -5613,15 +5590,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
     'app_api',
   ],
   'core.end_franchise_memberships(uuid)': ['app_api'],
-  'core.exit_tenants(uuid)': [
-    ADMISSIONS_EXIT_OWNER,
-    MEMBERSHIPS_OWNER,
-    GRANTS_OWNER,
-    IDENTITY_OWNER,
-    SIS_LINKS_OWNER,
-  ],
+  'core.exit_tenants(uuid)': [MEMBERSHIPS_OWNER, GRANTS_OWNER, IDENTITY_OWNER, SIS_LINKS_OWNER],
   'core.franchise_exit_members(uuid)': [IDENTITY_OWNER],
-  'core.tenant_under_ended_franchise(uuid)': [ADMISSIONS_EXIT_OWNER],
+  'core.tenant_under_ended_franchise(uuid)': [],
   'core.refuse_access_under_ended_franchise()': [],
   'core.franchise_live_staff(uuid)': [FRANCHISE_EXIT_OWNER],
   'core.revoke_franchise_role_grants(uuid)': ['app_api'],

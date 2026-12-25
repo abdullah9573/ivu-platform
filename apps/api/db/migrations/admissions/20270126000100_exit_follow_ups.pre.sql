@@ -18,28 +18,24 @@
 --    handle (submitted, under review, waitlisted, with an offer, accepted)
 --    to HQ, the teach-out successor (Decisions 18), each with a timeline
 --    row (reason `franchise_closed`), so no applicant loses their review,
---    offer or enrollment. Nothing is closed: drafts were never handled by
+--    offer or enrollment. An application whose person a legal hold covers
+--    stays where it is (the task 25 hold rule refuses any reassignment that
+--    would drop the hold's protection, SEC-08) and is counted, so HQ
+--    reassigns it once the hold is released. Nothing is closed: drafts were never handled by
 --    the franchise and simply cannot be submitted to a withdrawn entry;
 --    decided, declined and withdrawn applications keep their history.
---    Safe to repeat. The application guard gains one branch for this move
---    (everything else word for word as in 20261224200300).
+--    Safe to repeat. The application guard's reassignment branch also lets
+--    this owner move an application with an offer, or accepted, but only to
+--    HQ and only from an ended franchise (everything else word for word as
+--    in 20261224200300).
 --
--- Both are owned by the NOLOGIN fn_admissions_exit (20270126000000). The
--- caller check is core.caller_may_exit_franchise() (franchise.exit.approve
--- on HQ, the franchise terminated or expired), as every exit step's.
+-- Both are owned by the NOLOGIN fn_admissions_dedupe, which already owns
+-- HQ's reassignment of an application, runs the legal-hold check and writes
+-- the reassignment's timeline rows (no new role). The caller check is
+-- core.caller_exit_tenants() (20270126000000: franchise.exit.approve on HQ,
+-- the franchise terminated or expired), as every exit step's.
 --
--- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, CREATE_OR_REPLACE, AUDIT_SCHEMA -- reason: the application guard is an invoker trigger function owned by the migrator, replaced word for word but for the exit branch (as 20261224200300 did); nothing names the audit schema (the text gate reads the trigger clauses and the definer's UPDATEs as unqualified DML; every table is schema-qualified); exact grants of the RLS manifest entries; definers owned by the NOLOGIN fn_admissions_exit (D3), the close step executable only by app_api as FUNCTION_GRANTS lists
-
-GRANT USAGE ON SCHEMA admissions, app, core TO fn_admissions_exit;
-GRANT EXECUTE ON FUNCTION app.person_id(), app.hq_tenant_id() TO fn_admissions_exit;
--- The core functions belong to their NOLOGIN owners; each grants as itself.
-SET LOCAL ROLE fn_core_tenancy;
-GRANT EXECUTE ON FUNCTION core.tenant_under_ended_franchise(uuid), core.exit_tenants(uuid)
-  TO fn_admissions_exit;
-RESET ROLE;
-SET LOCAL ROLE fn_core_identity;
-GRANT EXECUTE ON FUNCTION core.caller_may_exit_franchise(uuid) TO fn_admissions_exit;
-RESET ROLE;
+-- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO, AUDIT_SCHEMA -- reason: the application guard is an invoker trigger function owned by the migrator, replaced word for word but for the widened reassignment branch (as 20261224200300 did); nothing names the audit schema (the text gate reads the trigger clauses and the definer's UPDATEs as unqualified DML; every table is schema-qualified); exact grants of the RLS manifest entries; definers owned by the NOLOGIN fn_admissions_dedupe (D3), the close step executable only by app_api as FUNCTION_GRANTS lists
 
 -- ---------------------------------------------------------------------------
 -- 1. No submission or lead conversion under an ended franchise
@@ -51,10 +47,15 @@ CREATE FUNCTION admissions.refuse_recruitment_under_ended_franchise() RETURNS tr
   SET search_path = pg_catalog, pg_temp
 AS $fn$
 DECLARE
-  v_tenant uuid := CASE WHEN TG_TABLE_NAME = 'leads' THEN NEW.tenant_id
-                        ELSE NEW.handling_tenant_id END;
+  v_tenant uuid;
 BEGIN
-  IF v_tenant IS NULL OR core.tenant_under_ended_franchise(v_tenant) THEN
+  -- Each table's own column (a record field is resolved only when read).
+  IF TG_TABLE_NAME = 'leads' THEN
+    v_tenant := NEW.tenant_id;
+  ELSE
+    v_tenant := NEW.handling_tenant_id;
+  END IF;
+  IF v_tenant IS NULL OR core.franchise_ended_for(v_tenant) THEN
     RAISE EXCEPTION 'admissions.franchise_not_open: the franchise has ended'
       USING ERRCODE = '55000';
   END IF;
@@ -156,29 +157,20 @@ BEGIN
         USING ERRCODE = 'check_violation';
     END IF;
   ELSIF CURRENT_USER = 'fn_admissions_dedupe' THEN
-    -- reassign_application(): only the handling tenant, of an open application.
+    -- reassign_application(): only the handling tenant, of an open
+    -- application; close_ended_franchise_admissions() (Milestone 2 task 10)
+    -- also moves one with an offer, or accepted, to HQ from an ended
+    -- franchise, so the applicant's offer and enrollment continue (FMS-10,
+    -- REG-06).
     IF NEW.status IS DISTINCT FROM OLD.status
-       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted')
+       OR (OLD.status NOT IN ('submitted', 'under_review', 'waitlisted')
+           AND NOT (OLD.status IN ('offer_made', 'accepted')
+                    AND NEW.handling_tenant_id = app.hq_tenant_id()
+                    AND core.franchise_ended_for(OLD.handling_tenant_id)))
        OR (pg_catalog.to_jsonb(NEW) - ARRAY['handling_tenant_id', 'row_version', 'updated_at'])
           IS DISTINCT FROM
           (pg_catalog.to_jsonb(OLD) - ARRAY['handling_tenant_id', 'row_version', 'updated_at']) THEN
       RAISE EXCEPTION 'admissions.application_status_invalid: a reassignment changes only the handling tenant'
-        USING ERRCODE = 'check_violation';
-    END IF;
-  ELSIF CURRENT_USER = 'fn_admissions_exit' THEN
-    -- admissions.close_ended_franchise_admissions() (Milestone 2 task 10):
-    -- only the handling tenant, from an ended franchise (or its centre) to
-    -- HQ, of a live application, offers included, so the applicant's
-    -- review, offer and enrollment continue with HQ (FMS-10, REG-06).
-    IF NEW.status IS DISTINCT FROM OLD.status
-       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
-       OR NEW.handling_tenant_id IS DISTINCT FROM app.hq_tenant_id()
-       OR OLD.handling_tenant_id IS NULL
-       OR NOT core.tenant_under_ended_franchise(OLD.handling_tenant_id)
-       OR (pg_catalog.to_jsonb(NEW) - ARRAY['handling_tenant_id', 'row_version', 'updated_at'])
-          IS DISTINCT FROM
-          (pg_catalog.to_jsonb(OLD) - ARRAY['handling_tenant_id', 'row_version', 'updated_at']) THEN
-      RAISE EXCEPTION 'admissions.application_status_invalid: an exit move changes only the handling tenant, to HQ'
         USING ERRCODE = 'check_violation';
     END IF;
   ELSIF CURRENT_USER = 'fn_admissions_offers' THEN
@@ -274,38 +266,35 @@ BEGIN
 END
 $fn$;
 COMMENT ON FUNCTION admissions.guard_application_change() IS
-  'Application guard: bare self drafts from a published entry (never for an intake the person declined), applicant edits of a draft, submission, reassignment, the exit move to HQ and the offer steps by their definers only (tasks 24, 27, M2-10).';
+  'Application guard: bare self drafts from a published entry (never for an intake the person declined), applicant edits of a draft, submission, reassignment (and the exit move to HQ) and the offer steps by their definers only (tasks 24, 27, M2-10).';
 
 -- ---------------------------------------------------------------------------
 -- 3. The exit step: withdraw the entries, move the live applications
 -- ---------------------------------------------------------------------------
 
-CREATE POLICY exit_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_exit
+CREATE POLICY exit_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_dedupe
   USING (true);
-CREATE POLICY exit_update ON admissions.catalog_entries FOR UPDATE TO fn_admissions_exit
+CREATE POLICY exit_update ON admissions.catalog_entries FOR UPDATE TO fn_admissions_dedupe
   USING (status IN ('draft', 'published')) WITH CHECK (status = 'withdrawn');
-CREATE POLICY exit_select ON admissions.applications FOR SELECT TO fn_admissions_exit
-  USING (true);
-CREATE POLICY exit_update ON admissions.applications FOR UPDATE TO fn_admissions_exit
-  USING (status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted'))
-  WITH CHECK (handling_tenant_id = app.hq_tenant_id());
-CREATE POLICY exit_insert ON admissions.status_history FOR INSERT TO fn_admissions_exit
-  WITH CHECK (entity_type = 'admissions.application_handler' AND tenant_id = app.hq_tenant_id()
-              AND reason_code = 'franchise_closed'
-              AND actor_type = 'person' AND actor_id = (SELECT app.person_id()));
-GRANT SELECT (tenant_id, id, status) ON admissions.catalog_entries TO fn_admissions_exit;
-GRANT UPDATE (status, withdrawal_reason_code) ON admissions.catalog_entries TO fn_admissions_exit;
-GRANT SELECT (id, status, handling_tenant_id) ON admissions.applications TO fn_admissions_exit;
-GRANT UPDATE (handling_tenant_id) ON admissions.applications TO fn_admissions_exit;
-GRANT INSERT (tenant_id, entity_type, entity_id, from_status, to_status, reason_code,
-              actor_type, actor_id, correlation_id)
-  ON admissions.status_history TO fn_admissions_exit;
+GRANT SELECT (tenant_id, id, status) ON admissions.catalog_entries TO fn_admissions_dedupe;
+GRANT UPDATE (status, withdrawal_reason_code) ON admissions.catalog_entries TO fn_admissions_dedupe;
+-- The applications: the reassignment's policies see open applications
+-- only; these add those with an offer, or accepted, which the guard lets
+-- move only to HQ from an ended franchise. The hold check and the timeline
+-- rows: the reassignment's grants and policies (20261223130200,
+-- 20261223180200) already cover them.
+CREATE POLICY exit_select ON admissions.applications FOR SELECT TO fn_admissions_dedupe
+  USING (status IN ('offer_made', 'accepted'));
+CREATE POLICY exit_update ON admissions.applications FOR UPDATE TO fn_admissions_dedupe
+  USING (status IN ('offer_made', 'accepted'))
+  WITH CHECK (status IN ('offer_made', 'accepted') AND handling_tenant_id = app.hq_tenant_id());
 
 -- The HQ exit operator's step (the "move students" step of the exit case):
 -- returns how many entries it withdrew and applications it moved now.
 CREATE FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid,
                                                            p_correlation_id uuid)
-  RETURNS TABLE (entries_withdrawn integer, applications_moved integer)
+  RETURNS TABLE (entries_withdrawn integer, applications_moved integer,
+                 applications_held integer)
   LANGUAGE plpgsql
   VOLATILE
   SECURITY DEFINER
@@ -316,12 +305,13 @@ DECLARE
   v_tenants uuid[];
   v_entries integer;
   v_moved integer;
+  v_held integer;
 BEGIN
-  IF v_me IS NULL OR core.caller_may_exit_franchise(p_tenant_id) IS NOT TRUE THEN
+  v_tenants := core.caller_exit_tenants(p_tenant_id);
+  IF v_me IS NULL OR v_tenants IS NULL THEN
     RAISE EXCEPTION 'admissions.permission_denied: the caller may not close this franchise''s admissions'
       USING ERRCODE = '42501';
   END IF;
-  v_tenants := core.exit_tenants(p_tenant_id);
 
   UPDATE admissions.catalog_entries e
      SET status = 'withdrawn', withdrawal_reason_code = 'no_longer_offered'
@@ -333,6 +323,7 @@ BEGIN
        SET handling_tenant_id = app.hq_tenant_id()
      WHERE a.handling_tenant_id = ANY (v_tenants)
        AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
+       AND NOT privacy.person_on_hold(a.person_id)
     RETURNING a.id, a.status
   )
   INSERT INTO admissions.status_history (tenant_id, entity_type, entity_id, from_status,
@@ -342,7 +333,10 @@ BEGIN
          'franchise_closed', 'person', v_me, p_correlation_id
     FROM moved m;
   GET DIAGNOSTICS v_moved = ROW_COUNT;
-  RETURN QUERY SELECT v_entries, v_moved;
+  SELECT pg_catalog.count(*)::integer INTO v_held FROM admissions.applications a
+   WHERE a.handling_tenant_id = ANY (v_tenants)
+     AND a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted');
+  RETURN QUERY SELECT v_entries, v_moved, v_held;
 END
 $fn$;
 COMMENT ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid) IS
@@ -356,7 +350,7 @@ GRANT EXECUTE ON FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid
 
 -- ALTER ... OWNER TO needs CREATE on the schema for the new owner; granted
 -- only for the hand-over and revoked right after.
-GRANT CREATE ON SCHEMA admissions TO fn_admissions_exit;
-ALTER FUNCTION admissions.refuse_recruitment_under_ended_franchise() OWNER TO fn_admissions_exit;
-ALTER FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid) OWNER TO fn_admissions_exit;
-REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_exit;
+GRANT CREATE ON SCHEMA admissions TO fn_admissions_dedupe;
+ALTER FUNCTION admissions.refuse_recruitment_under_ended_franchise() OWNER TO fn_admissions_dedupe;
+ALTER FUNCTION admissions.close_ended_franchise_admissions(uuid, uuid) OWNER TO fn_admissions_dedupe;
+REVOKE CREATE ON SCHEMA admissions FROM fn_admissions_dedupe;

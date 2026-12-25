@@ -12,13 +12,16 @@ import {
 // the HQ operator, in an admissions transaction of its own (D9): every
 // draft or published catalog entry of the franchise and its centres is
 // withdrawn and every live application they handle moves to HQ, the
-// teach-out successor, each with a timeline row. The database checks the
+// teach-out successor, each with a timeline row; one a legal hold covers
+// stays with it (SEC-08) and is counted. The database checks the
 // caller again (core.caller_may_exit_franchise()). Safe to repeat.
 
 /** What one close step changed. */
 export interface FranchiseAdmissionsClosed {
   readonly entriesWithdrawn: number;
   readonly applicationsMoved: number;
+  /** Live applications left with the franchise because a legal hold covers their person. */
+  readonly applicationsHeld: number;
 }
 
 /**
@@ -32,8 +35,12 @@ export async function closeEndedFranchiseAdmissions(
   tenantId: string,
 ): Promise<FranchiseAdmissionsClosed> {
   return withTransactionContext(db, context, async (tx) => {
-    const result = await tx.execute<{ entries_withdrawn: number; applications_moved: number }>(
-      sql`SELECT c.entries_withdrawn, c.applications_moved
+    const result = await tx.execute<{
+      entries_withdrawn: number;
+      applications_moved: number;
+      applications_held: number;
+    }>(
+      sql`SELECT c.entries_withdrawn, c.applications_moved, c.applications_held
             FROM admissions.close_ended_franchise_admissions(
                    ${tenantId}::uuid, ${getCorrelationId() ?? null}::uuid) c`,
     );
@@ -41,6 +48,7 @@ export async function closeEndedFranchiseAdmissions(
     return {
       entriesWithdrawn: Number(row?.entries_withdrawn ?? 0),
       applicationsMoved: Number(row?.applications_moved ?? 0),
+      applicationsHeld: Number(row?.applications_held ?? 0),
     };
   });
 }
