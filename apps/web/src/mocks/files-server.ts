@@ -123,7 +123,8 @@ export const filesMockApi: FileCalls = {
     if (!viewer.permissions.includes('core.file.read'))
       throw new ApiError(403, FRIENDLY[403] ?? 'You cannot do this.');
     const record = files.get(fileId);
-    if (!record || record.tenantId !== viewer.tenantId)
+    // As the API: only the uploader reads their file (404 for anyone else).
+    if (!record || record.tenantId !== viewer.tenantId || record.uploadedBy !== viewer.personId)
       throw new ApiError(404, 'We could not find this.');
     return structuredClone(record);
   },

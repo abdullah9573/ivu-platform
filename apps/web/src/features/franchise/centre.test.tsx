@@ -6,8 +6,8 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { AuthProvider } from '@/features/auth/AuthContext';
 import { canOpen } from '@/features/auth/portals';
-import { api } from '@/lib/api';
-import { resetMockStore } from '@/mocks/server';
+import { api, ApiError } from '@/lib/api';
+import { mockApi, resetMockStore } from '@/mocks/server';
 import { violations } from '@/test-utils/axe';
 import { signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
@@ -189,6 +189,24 @@ describe('shared evidence upload (task 6)', () => {
       sha256: 'a'.repeat(64),
     };
     await expect(api.createTenantFile(who, body, 'k-up')).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('staff check refused until the virus check passes', () => {
+  it('says to wait or choose another file when the API has not checked the certificate', async () => {
+    const spy = vi
+      .spyOn(mockApi, 'recordStaffCheck')
+      .mockRejectedValueOnce(
+        new ApiError(422, 'Check the form.', 'franchise.evidence_not_checked'),
+      );
+    show('/franchise/staff', <StaffPage />, FRANCHISE_ADMIN);
+    const row = (await screen.findByText('Example Adviser')).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: 'Record a check' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Date of the check'), '2026-12-01');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save check' }));
+    expect(await within(dialog).findByText(/still being checked for viruses/)).toBeInTheDocument();
+    spy.mockRestore();
   });
 });
 

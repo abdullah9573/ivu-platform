@@ -182,7 +182,11 @@ export const centreMockApi: CentreCalls = {
         body.evidenceFileId &&
         !isCheckedFile(tenantId, body.evidenceFileId, 'franchise.staff_check', viewer.personId)
       )
-        throw invalid('The certificate has not passed the file check yet.');
+        throw new ApiError(
+          422,
+          FRIENDLY[422] ?? 'Check the form.',
+          'franchise.evidence_not_checked',
+        );
       const recorded: data.StoredStaffCheck = {
         id: crypto.randomUUID(),
         tenantId,

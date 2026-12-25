@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { Button, Dialog, RadioGroup, Select, TextField } from '@/design-system';
 import { useViewer } from '@/features/auth/useViewer';
 import { EvidenceUpload } from '@/features/files/EvidenceUpload';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { staffChecksKey } from './centre-queries';
 import type { StaffMember } from './model';
 import { errorText, Failed, useWriteKey } from './ui';
@@ -33,6 +33,16 @@ export const CHECK_OUTCOME: Record<StaffCheck['outcome'], string> = {
 const NOT_APPLICABLE_REASONS = [
   { value: 'prohibited_by_local_law', label: 'Local law does not allow this check' },
 ];
+
+/**
+ * A refused save in words. Without `core.file.read` the save is the virus check, so the API's
+ * `franchise.evidence_not_checked` means "still being checked, or refused": say what to do.
+ */
+function saveError(e: unknown): string {
+  if (e instanceof ApiError && e.code === 'franchise.evidence_not_checked')
+    return 'The certificate is still being checked for viruses, or the check refused it. Wait a minute and save again; if this keeps happening, choose another file.';
+  return errorText(e);
+}
 
 /** The first problem with the form, in words, or null (the API checks the same rules). */
 function formProblem(body: Partial<RecordStaffCheckRequest>): string | null {
@@ -82,7 +92,7 @@ function useStaffCheckForm(member: StaffMember, onDone: () => void, evidenceFile
       onDone();
     } catch (e) {
       afterError(e);
-      setFailed(errorText(e));
+      setFailed(saveError(e));
     } finally {
       setBusy(false);
     }
