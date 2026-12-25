@@ -59,6 +59,13 @@ export const RemediationCategorySchema = z.enum([
 /** Where a remediation item stands. */
 export const RemediationStatusSchema = z.enum(['open', 'evidence_submitted', 'closed']);
 
+/**
+ * Who must put an item right: `franchise` when HQ recorded a current
+ * franchise staff member as its owner (the franchise admin then submits its
+ * evidence), `hq` otherwise (owner decision 2026-12-24). Set by the API.
+ */
+export const RemediationAssigneeSchema = z.enum(['hq', 'franchise']);
+
 /** One evidence file submitted for an item. */
 export const RemediationEvidenceSchema = z.strictObject({
   id: UUID,
@@ -73,6 +80,7 @@ export const RemediationItemSchema = z.strictObject({
   category: RemediationCategorySchema,
   description: z.string(),
   ownerPersonId: UUID,
+  assignedTo: RemediationAssigneeSchema,
   dueOn: CIVIL_DATE,
   status: RemediationStatusSchema,
   /** Past its due date and not closed. */
@@ -135,6 +143,32 @@ export const FranchiseRenewalSchema = z.strictObject({
   reminders: z.array(RenewalReminderSchema),
 });
 
+/**
+ * The franchise's own view of a remediation item (owner decision
+ * 2026-12-25 on PR #140): no HQ staff person id. On an item assigned to the
+ * franchise, `ownerPersonId` and an evidence's `submittedBy` are kept only
+ * when they are current members of the franchise; on an HQ item they are
+ * null; `createdBy` and `closedBy` (always HQ) are null.
+ */
+export const OwnRemediationItemSchema = RemediationItemSchema.extend({
+  ownerPersonId: UUID.nullable(),
+  createdBy: z.null(),
+  closedBy: z.null(),
+  evidence: z.array(RemediationEvidenceSchema.extend({ submittedBy: UUID.nullable() })),
+});
+
+/** The franchise's own view of a renewal case: `openedBy` and `decidedBy` (HQ) are null. */
+export const OwnRenewalCaseSchema = RenewalCaseSchema.extend({
+  openedBy: z.null(),
+  decidedBy: z.null(),
+  items: z.array(OwnRemediationItemSchema),
+});
+
+/** The franchise's own view of its renewal (`GET /v1/franchises/{tenantId}/renewal/own`). */
+export const OwnFranchiseRenewalSchema = FranchiseRenewalSchema.extend({
+  case: OwnRenewalCaseSchema.nullable(),
+});
+
 /** Body of opening a case for the current version before its first reminder. */
 export const OpenRenewalCaseRequestSchema = z.strictObject({});
 
@@ -183,12 +217,16 @@ export type RenewalCaseStatus = z.infer<typeof RenewalCaseStatusSchema>;
 export type NonRenewalReason = z.infer<typeof NonRenewalReasonSchema>;
 export type RemediationCategory = z.infer<typeof RemediationCategorySchema>;
 export type RemediationStatus = z.infer<typeof RemediationStatusSchema>;
+export type RemediationAssignee = z.infer<typeof RemediationAssigneeSchema>;
 export type RemediationEvidence = z.infer<typeof RemediationEvidenceSchema>;
 export type RemediationItem = z.infer<typeof RemediationItemSchema>;
 export type RenewalCase = z.infer<typeof RenewalCaseSchema>;
 export type RenewalReminder = z.infer<typeof RenewalReminderSchema>;
 export type RenewalAgreementVersion = z.infer<typeof RenewalAgreementVersionSchema>;
 export type FranchiseRenewal = z.infer<typeof FranchiseRenewalSchema>;
+export type OwnRemediationItem = z.infer<typeof OwnRemediationItemSchema>;
+export type OwnRenewalCase = z.infer<typeof OwnRenewalCaseSchema>;
+export type OwnFranchiseRenewal = z.infer<typeof OwnFranchiseRenewalSchema>;
 export type OpenRenewalCaseRequest = z.infer<typeof OpenRenewalCaseRequestSchema>;
 export type CreateRemediationItemRequest = z.infer<typeof CreateRemediationItemRequestSchema>;
 export type SubmitRemediationEvidenceRequest = z.infer<

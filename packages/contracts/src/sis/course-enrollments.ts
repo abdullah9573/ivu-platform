@@ -80,6 +80,10 @@ export const CourseEnrollmentParamsSchema = z.strictObject({
   studentId: UUID,
   courseEnrollmentId: UUID,
 });
+/** Path of one of the signed-in student's own course enrollments (task 29b). */
+export const OwnCourseEnrollmentParamsSchema = z.strictObject({ courseEnrollmentId: UUID });
+/** Path of one of the signed-in student's own waitlist places (task 29b). */
+export const OwnWaitlistEntryParamsSchema = z.strictObject({ waitlistEntryId: UUID });
 /** Path of one waitlist entry of a student. */
 export const WaitlistEntryParamsSchema = z.strictObject({
   studentId: UUID,
