@@ -10205,6 +10205,23 @@ ALTER FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) OWNER TO fn_core_i
 COMMENT ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) IS 'The signed-in caller may change the tenant''s daily lead limit: HQ''s franchise permission on a tenant in scope (Milestone 1 task 23b).';
 
 --
+-- Name: caller_reads_staff_names(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = 'core.membership.manage'::text)))) WHERE ((g.tenant_id = caller_reads_staff_names.p_tenant_id) AND (m.person_id = app.person_id()) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(app.person_id())))))));
+
+ALTER FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_reads_staff_names(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) IS 'The signed-in caller is current staff of the tenant and holds core.membership.manage on it: the staff list shows names (Milestone 2 task 4).';
+
+--
 -- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -75764,6 +75781,13 @@ GRANT ALL ON FUNCTION core.caller_may_review_offboarding() TO app_api;
 
 REVOKE ALL ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) TO fn_admissions_lead_cap;
+
+--
+-- Name: FUNCTION caller_reads_staff_names(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator

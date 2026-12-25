@@ -142,6 +142,14 @@ export const MembershipSchema = z.strictObject({
   validFrom: z.iso.datetime(),
   validTo: z.iso.datetime().nullable(),
   endedReason: ReasonCodeSchema.nullable(),
+  /**
+   * The person's display name, decrypted on the server (Milestone 2 task 4)
+   * on the reads and the create-staff answer: only for a caller holding
+   * `core.membership.manage` through a grant on this tenant itself, and only
+   * while the person has a current link to it; otherwise null. Never an
+   * email.
+   */
+  displayName: z.string().nullable(),
 });
 
 /** Query of GET /v1/tenants/{tenantId}/memberships (keyset pages). */
