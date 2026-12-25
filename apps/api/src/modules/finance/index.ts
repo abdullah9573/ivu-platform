@@ -7,11 +7,11 @@
 // routes). Task 31 (payments) still emits no finance event with a consumer:
 // the payment is posted in the webhook's own transaction and the portal
 // reads it back. Task 28b asks sis whether a book may bill a person, in
-// its own transaction, and needs no event either. TODO(M2-5): add
-// finance.outbox with its relay and partition maintenance with the first
-// finance event that has a consumer: the deposit offer condition (Q-8),
-// the follow-up of tasks 18, 31 and 27 (milestone "Follow-ups to merged
-// tasks"; decision log 2026-12-22 and 2026-12-26).
+// its own transaction, and needs no event either. The deposit offer
+// condition (Milestone 2 task 5, Q-8) polls finance instead of consuming an
+// event (decision log 2026-12-26), so finance.outbox, with its relay and
+// partition maintenance, comes with the first finance event whose consumer
+// needs events.
 export { ACCOUNTING_EXPORT, FinanceModule } from './finance.module.js';
 // The worker's finance tasks and the refund notices (Milestone 2 task 6).
 export { FINANCE_QUEUE, financeJobSet } from './finance-jobs.js';
@@ -61,6 +61,16 @@ export type { FinanceWriteRequest } from './shared/application/finance-access.js
 // The refund obligations of an ended franchise's book (Milestone 1 task 51).
 export { readExitRefundObligations } from './refunds/application/exit-obligations.js';
 export { readCatalogFees } from './fees/application/catalog-fees.js';
+// An intake's deposit and the paid deposits (Milestone 2 task 5), for
+// modules/admissions.
+export {
+  PAID_DEPOSIT_BATCH,
+  readDepositInvoiceStates,
+  readIntakeDeposit,
+  readPaidDepositConditions,
+} from './fees/application/intake-deposit.js';
+export type { DepositInvoiceState, IntakeDeposit } from './fees/application/intake-deposit.js';
+export type { DepositFacts, DepositFactsReader } from './shared/application/billed-deposit.js';
 // A book's monthly totals for the franchise dashboard (Milestone 1 task 34).
 export { readBookStatement } from './invoices/application/book-statement.js';
 export type { BookStatementTotal } from './invoices/application/book-statement.js';

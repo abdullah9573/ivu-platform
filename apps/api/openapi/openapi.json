@@ -3781,7 +3781,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -3801,7 +3802,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -4042,7 +4045,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -5275,7 +5279,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "requestReasonCode": {
@@ -5656,7 +5661,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -5676,7 +5682,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -5917,7 +5925,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -9335,7 +9344,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -9355,7 +9365,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -9596,7 +9608,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -32660,7 +32673,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -32680,7 +32694,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -33867,7 +33883,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -33887,7 +33904,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -34344,7 +34363,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -34364,7 +34384,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -74213,7 +74235,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -74233,7 +74256,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -74474,7 +74499,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -77010,7 +77036,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -77030,7 +77057,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -77271,7 +77300,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -77758,7 +77788,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -77778,7 +77809,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -78019,7 +78052,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -78550,7 +78584,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -78570,7 +78605,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -78811,7 +78848,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -79322,7 +79360,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -79342,7 +79381,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -79583,7 +79624,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -80084,7 +80126,8 @@
                                     "final_transcript",
                                     "english_test_result",
                                     "qualification_completion",
-                                    "original_documents"
+                                    "original_documents",
+                                    "deposit"
                                   ]
                                 },
                                 "status": {
@@ -80104,7 +80147,9 @@
                                         "document",
                                         "video_call",
                                         "post",
-                                        "waiver"
+                                        "waiver",
+                                        "payment",
+                                        "unpaid"
                                       ]
                                     },
                                     {
@@ -80345,7 +80390,8 @@
                               "final_transcript",
                               "english_test_result",
                               "qualification_completion",
-                              "original_documents"
+                              "original_documents",
+                              "deposit"
                             ]
                           },
                           "status": {
@@ -83098,7 +83144,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "amountMinor": {
@@ -83422,7 +83469,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "amountMinor": {
@@ -83779,7 +83827,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "amountMinor": {
@@ -84115,7 +84164,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "amountMinor": {
@@ -84681,7 +84731,8 @@
                             "service",
                             "initial",
                             "renewal",
-                            "per_student"
+                            "per_student",
+                            "deposit"
                           ]
                         },
                         "amountMinor": {
@@ -84893,7 +84944,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "amountMinor": {
@@ -90834,6 +90886,11 @@
                     "format": "uuid",
                     "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                   },
+                  "depositConditionId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
                   "feeTenantId": {
                     "type": "string",
                     "format": "uuid",
@@ -90960,6 +91017,18 @@
                       "type": "string",
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "depositConditionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "feeTenantId": {
                       "type": "string",
@@ -91132,7 +91201,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "description": {
@@ -91298,6 +91368,7 @@
                     "invoiceNumber",
                     "status",
                     "studentPersonId",
+                    "depositConditionId",
                     "feeTenantId",
                     "feeScheduleVersionId",
                     "currency",
@@ -91462,6 +91533,18 @@
                             "type": "string",
                             "format": "uuid",
                             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "depositConditionId": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "feeTenantId": {
                             "type": "string",
@@ -91637,6 +91720,7 @@
                           "invoiceNumber",
                           "status",
                           "studentPersonId",
+                          "depositConditionId",
                           "feeTenantId",
                           "feeScheduleVersionId",
                           "currency",
@@ -91770,6 +91854,18 @@
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
+                    "depositConditionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "feeTenantId": {
                       "type": "string",
                       "format": "uuid",
@@ -91941,7 +92037,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "description": {
@@ -92107,6 +92204,7 @@
                     "invoiceNumber",
                     "status",
                     "studentPersonId",
+                    "depositConditionId",
                     "feeTenantId",
                     "feeScheduleVersionId",
                     "currency",
@@ -92232,6 +92330,18 @@
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
+                    "depositConditionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "feeTenantId": {
                       "type": "string",
                       "format": "uuid",
@@ -92403,7 +92513,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "description": {
@@ -92569,6 +92680,7 @@
                     "invoiceNumber",
                     "status",
                     "studentPersonId",
+                    "depositConditionId",
                     "feeTenantId",
                     "feeScheduleVersionId",
                     "currency",
@@ -93031,6 +93143,18 @@
                       "format": "uuid",
                       "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
+                    "depositConditionId": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "feeTenantId": {
                       "type": "string",
                       "format": "uuid",
@@ -93202,7 +93326,8 @@
                               "service",
                               "initial",
                               "renewal",
-                              "per_student"
+                              "per_student",
+                              "deposit"
                             ]
                           },
                           "description": {
@@ -93368,6 +93493,7 @@
                     "invoiceNumber",
                     "status",
                     "studentPersonId",
+                    "depositConditionId",
                     "feeTenantId",
                     "feeScheduleVersionId",
                     "currency",
