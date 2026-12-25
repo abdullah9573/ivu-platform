@@ -187,8 +187,6 @@ const LONG_FUNCTION_FILES = [
   'apps/api/src/modules/franchise/renewal/application/renewal.ts',
   'apps/api/src/modules/identity/me/application/me.ts',
   'apps/api/src/modules/identity/profile/application/emergency-contact.ts',
-  'apps/api/src/modules/notifications/deliveries/application/email-delivery-job.ts',
-  'apps/api/src/modules/notifications/in-app/infrastructure/notice-planning.ts',
   'apps/api/src/modules/privacy/requests/application/erasure.ts',
   'apps/api/src/modules/privacy/requests/application/exports.ts',
   'apps/api/src/modules/privacy/requests/domain/export-package.ts',
