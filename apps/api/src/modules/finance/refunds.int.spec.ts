@@ -37,6 +37,7 @@ import { draftInvoice, issueInvoice } from './invoices/application/invoices.js';
 import { readBookStatement } from './invoices/application/book-statement.js';
 import { openAccountingPeriod } from './ledger/application/ledger-writes.js';
 import { readExitRefundObligations } from './refunds/application/exit-obligations.js';
+import { requestWithdrawalRestCreditNote } from './refunds/application/withdrawal-rest-note.js';
 import { startCheckout } from './payments/application/checkout.js';
 import { openProviderAccount } from './payments/application/provider-accounts.js';
 import { WebhookRefusalAudit } from './payments/application/webhook-refusals.js';
@@ -1239,6 +1240,49 @@ describe('refunds with dual approval and franchise refund rules (M1-54, CMS-FIN-
       expect(issued.creditNote.status).toBe('issued');
       // Nothing stays owed: 50,000 paid, 25,000 back, 50,000 credited of 100,000.
       expect(await openBalance(book, paid.invoiceId)).toBe('0');
+    });
+
+    it('requests the unpaid rest on its own when nothing paid is refundable (follow-up)', async () => {
+      const book = await newBook();
+      // 100,000 in four quarters; only the first (25,000) is paid.
+      const paid = await paidInvoice(
+        book,
+        [{ kind: 'tuition', amountMinor: '100000', intakeId: intake100 }],
+        [2500, 2500, 2500, 2500],
+        1,
+      );
+      const ask = (withdrawnOn: string, request = writeRequest(book.officer, book.tenantId)) =>
+        requestWithdrawalRestCreditNote(api.writer, request, paid.invoiceId, { withdrawnOn });
+      // Day 20: 20,000 earned, so 5,000 of the payment is refundable: the
+      // refund route requests the note with its refund.
+      expect(await problemOf(ask('2026-01-20'))).toEqual({
+        status: 409,
+        code: 'finance.withdrawal_refund_due',
+      });
+      // Day 25: exactly the earned 25,000 was paid; 75,000 is no longer owed.
+      const request = writeRequest(book.officer, book.tenantId);
+      const first = await ask('2026-01-25', request);
+      const noteId = first.creditNote.id;
+      expect(await noteOf(book, noteId)).toEqual({
+        status: 'requested',
+        refund_id: null,
+        lines: [{ invoice_line_no: 1, amount_minor: '75000' }],
+      });
+      // A retry answers the same note; a second request finds the note open.
+      expect((await ask('2026-01-25', request)).creditNote.id).toBe(noteId);
+      expect(await problemOf(ask('2026-01-25'))).toEqual({
+        status: 409,
+        code: 'finance.withdrawal_nothing_unpaid',
+      });
+      expect(await auditCount(book.tenantId, noteId, 'finance.credit_note.requested')).toBe(1);
+      // A second person issues it: nothing stays owed.
+      expect((await decideNote(book, noteId, 'approve')).creditNote.status).toBe('issued');
+      expect(await openBalance(book, paid.invoiceId)).toBe('0');
+      // A future withdrawal day is refused.
+      expect(await problemOf(ask('2999-01-01'))).toEqual({
+        status: 422,
+        code: 'finance.refund_withdrawal_future',
+      });
     });
 
     it('requests nothing for a fully paid invoice and rejects the note with its refund', async () => {

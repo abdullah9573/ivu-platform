@@ -5160,6 +5160,9 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // app_api, the credit note link guard and the notice trigger (trigger
   // functions), the worker's notice definers.
   'finance.withdrawal_credit_lines(uuid, uuid)': ['app_api'],
+  // The unpaid rest of a withdrawal with nothing to refund (task 6 follow-up).
+  'finance.tuition_credit_lines(uuid, uuid, bigint)': ['app_api'],
+  'finance.withdrawal_rest_lines(uuid, uuid, date, date, date)': ['app_api'],
   'finance.guard_refund_credit_note()': [],
   'finance.queue_refund_notice()': [],
   'finance.pending_refund_notices(integer)': ['app_worker'],

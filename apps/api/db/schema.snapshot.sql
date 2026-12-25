@@ -24699,6 +24699,52 @@ ALTER FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_i
 COMMENT ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) IS 'Moves an accounting period open -> closing -> closed; closing writes closing balances (D6).';
 
 --
+-- Name: tuition_credit_lines(uuid, uuid, bigint); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) RETURNS TABLE(invoice_line_no integer, amount_minor bigint)
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  WITH lines AS (
+    SELECT l.line_no, l.amount_minor::numeric AS net,
+           (l.amount_minor + coalesce((SELECT sum(x.tax_minor) FROM finance.invoice_line_taxes x
+                                        WHERE x.tenant_id = l.tenant_id
+                                          AND x.invoice_id = l.invoice_id
+                                          AND x.line_no = l.line_no), 0))::numeric AS gross,
+           pg_catalog.row_number() OVER (ORDER BY l.line_no DESC) AS from_last
+      FROM finance.invoice_lines l
+     WHERE l.tenant_id = p_tenant_id AND l.invoice_id = p_invoice_id
+       AND l.fee_kind = 'tuition' AND l.amount_minor > 0
+  ), totals AS (
+    SELECT sum(gross) AS gross FROM lines
+  ), parts AS (
+    SELECT l.line_no, l.net, l.gross,
+           CASE WHEN l.from_last = 1
+                THEN LEAST(p_gross::numeric, s.gross)
+                     - coalesce(sum(pg_catalog.trunc(LEAST(p_gross::numeric, s.gross) * l.gross
+                                                     / s.gross))
+                                  FILTER (WHERE l.from_last > 1) OVER (), 0)
+                ELSE pg_catalog.trunc(LEAST(p_gross::numeric, s.gross) * l.gross / s.gross)
+           END AS part
+      FROM lines l CROSS JOIN totals s
+     WHERE s.gross > 0 AND p_gross > 0
+  )
+  SELECT p.line_no, LEAST(p.net, pg_catalog.ceil(p.part * p.net / p.gross))::bigint
+    FROM parts p
+   WHERE p.part > 0
+   ORDER BY p.line_no
+$$;
+
+ALTER FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) IS 'Net credit note lines of a gross on the invoice''s tuition lines, each rounded up (Milestone 2 task 6).';
+
+--
 -- Name: withdrawal_credit_lines(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -24757,6 +24803,79 @@ ALTER FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uui
 --
 
 COMMENT ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) IS 'Net credit note lines of a withdrawal refund''s unpaid rest of the tuition (Milestone 2 task 6; CMS-FIN-03, REG-06).';
+
+--
+-- Name: withdrawal_rest_lines(uuid, uuid, date, date, date); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) RETURNS TABLE(invoice_line_no integer, amount_minor bigint)
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_invoice record;
+  v_rule record;
+  v_zone text;
+  v_entitlement bigint;
+  v_paid bigint;
+BEGIN
+  SELECT i.fee_tenant_id, i.issued_on INTO v_invoice FROM finance.invoices i
+   WHERE i.tenant_id = p_tenant_id AND i.id = p_invoice_id AND i.status = 'issued';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'finance.invoice_not_found: no issued invoice of the book'
+      USING ERRCODE = 'P0002';
+  END IF;
+  SELECT a.time_zone INTO v_zone FROM finance.provider_accounts a
+   WHERE a.tenant_id = p_tenant_id ORDER BY a.created_at LIMIT 1;
+  IF p_withdrawn_on IS NULL
+     OR p_withdrawn_on > pg_catalog.timezone(coalesce(v_zone, 'UTC'), pg_catalog.now())::date THEN
+    RAISE EXCEPTION 'finance.refund_withdrawal_future: the withdrawal day has not come yet'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF EXISTS (SELECT 1 FROM finance.refunds r
+              WHERE r.tenant_id = p_tenant_id AND r.invoice_id = p_invoice_id
+                AND r.status IN ('requested', 'approved', 'sent')) THEN
+    RAISE EXCEPTION 'finance.credit_note_refund_open: a refund of the invoice is in flight'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  SELECT * INTO v_rule FROM finance.refund_rule_in_force(
+    CASE WHEN p_tenant_id <> app.hq_tenant_id() THEN p_tenant_id
+         WHEN v_invoice.fee_tenant_id <> app.hq_tenant_id() THEN v_invoice.fee_tenant_id
+         ELSE app.hq_tenant_id() END,
+    v_invoice.issued_on);
+  v_entitlement := finance.refund_entitlement_minor(
+    p_tenant_id, p_invoice_id, 'withdrawal', p_withdrawn_on, p_term_starts_on, p_term_ends_on,
+    v_rule.pre_term_refund_bp, v_rule.pro_rata_until_bp);
+  -- Something paid is still refundable: the refund requests the note.
+  IF finance.refund_allowance_minor(p_tenant_id, p_invoice_id, v_entitlement, NULL) > 0 THEN
+    RAISE EXCEPTION 'finance.withdrawal_refund_due: a refund is due; request it with the refund'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- One open credit of the rest per invoice.
+  IF EXISTS (SELECT 1 FROM finance.credit_notes n
+              WHERE n.tenant_id = p_tenant_id AND n.invoice_id = p_invoice_id
+                AND n.status <> 'rejected') THEN
+    RETURN;
+  END IF;
+  SELECT coalesce(sum(a.amount_minor), 0) INTO v_paid FROM finance.payment_allocations a
+   WHERE a.tenant_id = p_tenant_id AND a.invoice_id = p_invoice_id;
+  RETURN QUERY
+    SELECT c.invoice_line_no, c.amount_minor
+      FROM finance.tuition_credit_lines(
+             p_tenant_id, p_invoice_id,
+             LEAST(v_entitlement,
+                   GREATEST(0, finance.invoice_total_minor(p_tenant_id, p_invoice_id) - v_paid)))
+           c;
+END
+$$;
+
+ALTER FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) IS 'Net credit note lines of a withdrawal''s unpaid rest when nothing is refundable (Milestone 2 task 6 follow-up; CMS-FIN-03).';
 
 --
 -- Name: write_journal_entry(uuid, text, date, text, text, text, text, text, uuid, uuid, uuid[], text[], bigint[], text[], uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_ledger
@@ -78284,11 +78403,25 @@ GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_p
 GRANT ALL ON FUNCTION finance.set_accounting_period_status(p_tenant_id uuid, p_period_id uuid, p_status text, p_reason_code text, p_correlation_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.tuition_credit_lines(p_tenant_id uuid, p_invoice_id uuid, p_gross bigint) TO app_api;
+
+--
 -- Name: FUNCTION withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 REVOKE ALL ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.withdrawal_credit_lines(p_tenant_id uuid, p_refund_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) FROM PUBLIC;
+GRANT ALL ON FUNCTION finance.withdrawal_rest_lines(p_tenant_id uuid, p_invoice_id uuid, p_withdrawn_on date, p_term_starts_on date, p_term_ends_on date) TO app_api;
 
 --
 -- Name: FUNCTION write_journal_entry(p_tenant_id uuid, p_idempotency_key text, p_effective_on date, p_kind text, p_description text, p_reason_code text, p_source_module text, p_source_type text, p_source_id uuid, p_reverses_entry_id uuid, p_line_accounts uuid[], p_line_currencies text[], p_line_amounts bigint[], p_line_memo_codes text[], p_correlation_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_ledger
