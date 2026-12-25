@@ -57,18 +57,39 @@ const PATTERNS: readonly (readonly [RegExp, string, ((match: string) => boolean)
   [/\b\d{9,}\b/g, PLACEHOLDERS.number],
 ];
 
-/** Escapes a literal for use in a regular expression. */
-function escapeLiteral(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A private-use character marking a replaced term until all terms are done. */
+const TERM_MARK = '\uE000';
+
+/**
+ * Replaces every case-insensitive occurrence of one literal term, scanning
+ * left to right without overlaps. No regular expression is built from
+ * caller input (Semgrep detect-non-literal-regexp; ReDoS). When lower-casing
+ * changes the text's length (a few special letters), the scan falls back
+ * to exact-case matching, so indices never drift.
+ */
+function replaceTerm(text: string, term: string): string {
+  const lowerText = text.toLowerCase();
+  const sameLength = lowerText.length === text.length;
+  const haystack = sameLength ? lowerText : text;
+  const needle = sameLength ? term.toLowerCase() : term;
+  if (needle.length !== term.length && sameLength) return text;
+  let result = '';
+  let from = 0;
+  for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, from)) {
+    result += text.slice(from, at) + TERM_MARK;
+    from = at + needle.length;
+  }
+  return result + text.slice(from);
 }
 
 /** Replaces the caller's terms, longest first, so a short term never splits a longer one. */
 function redactTerms(text: string, terms: readonly string[]): string {
-  const ordered = [...new Set(terms.map((term) => term.trim()).filter((term) => term.length >= 2))]
-    .sort((left, right) => right.length - left.length)
-    .map(escapeLiteral);
-  if (ordered.length === 0) return text;
-  return text.replace(new RegExp(ordered.join('|'), 'giu'), PLACEHOLDERS.term);
+  const ordered = [
+    ...new Set(terms.map((term) => term.trim()).filter((term) => term.length >= 2)),
+  ].sort((left, right) => right.length - left.length);
+  // A private-use mark stands in until the end, so a later, shorter term can
+  // never match inside the placeholder text of an earlier one.
+  return ordered.reduce(replaceTerm, text).split(TERM_MARK).join(PLACEHOLDERS.term);
 }
 
 /**

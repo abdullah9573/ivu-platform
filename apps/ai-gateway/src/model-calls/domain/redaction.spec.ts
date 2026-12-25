@@ -56,6 +56,12 @@ describe('redaction (SRS §19, SEC-11)', () => {
     expect(redacted).toBe('[PERSONAL] asked; [PERSONAL] said hi.');
   });
 
+  it('never matches a term inside the placeholder of another', () => {
+    expect(redactText('Amina Testcase here', ['Amina Testcase', 'personal'])).toBe(
+      '[PERSONAL] here',
+    );
+  });
+
   it('treats a term as a literal, never as a pattern', () => {
     expect(redactText('a.b and axb', ['a.b'])).toBe('[PERSONAL] and axb');
   });
