@@ -49,6 +49,7 @@ export async function createStaff(
   );
   const membership = await readMembership(
     db,
+    keyStore,
     request.caller,
     request.tenantId,
     resourceIdOf(outcome),

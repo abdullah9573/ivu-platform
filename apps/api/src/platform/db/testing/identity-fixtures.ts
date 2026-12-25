@@ -331,13 +331,33 @@ export async function joinTenant(
   tenantId: string,
 ): Promise<string> {
   const token = `${tenantId}.${randomBytes(32).toString('base64url')}`;
-  const index = await keyStore.blindIndex('email', normalizeEmail(person.email));
-  await withTransactionContext(inviterClients.writer, inviterContext, (tx) =>
-    tx.execute(
-      sql`SELECT core.invite_member(${tenantId}::uuid, 'staff', NULL, ${index.hmac},
-                                    ${index.keyVersion},
-                                    ${createHash('sha256').update(token).digest()})`,
-    ),
+  const email = normalizeEmail(person.email);
+  const index = await keyStore.blindIndex('email', email);
+  const dekId = await keyStore.createDataKey();
+  const emailEnc = Buffer.from(
+    (await keyStore.encrypt(personKeyId(dekId), Buffer.from(email, 'utf8'))).bytes,
+  );
+  const invitationId = await withTransactionContext(
+    inviterClients.writer,
+    inviterContext,
+    async (tx) => {
+      const result = await tx.execute<{ id: string }>(
+        sql`SELECT core.invite_member_v2(${tenantId}::uuid, 'staff', NULL, ${index.hmac},
+                                         ${index.keyVersion}, ${emailEnc},
+                                         ${dekId}::uuid)::text AS id`,
+      );
+      return result.rows[0]!.id;
+    },
+  );
+  // The token the invitation email would carry: only the email job makes
+  // one (Milestone 2 task 3); the fixture stores its hash as the job's
+  // definer does, as that definer's owner.
+  const database = inviterClients.writerPool.options.database as TestDatabase;
+  await asOwnerRole(database, 'fn_core_memberships', (client) =>
+    client.query('UPDATE core.invitations SET token_sha256 = $1 WHERE id = $2::uuid', [
+      createHash('sha256').update(token).digest(),
+      invitationId,
+    ]),
   );
   return withTransactionContext(inviteeClients.writer, selfContext(person.personId), async (tx) => {
     const result = await tx.execute<{ id: string }>(

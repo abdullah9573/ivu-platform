@@ -23,6 +23,7 @@ import {
   staffContext,
   type FakePerson,
 } from '../../../platform/db/testing/identity-fixtures.js';
+import { emailed } from '../memberships/testing/emailed-invitation.js';
 import { hqGlobalScope } from '../../../platform/db/testing/tenancy-fixtures.js';
 import { connect, createTestClients } from '../../../platform/db/testing/test-database.js';
 import {
@@ -47,6 +48,7 @@ describe('role grants (D16, 2.19.8, TOP-6)', () => {
   const keyStore = new LocalKeyStore({ nodeEnv: 'test' });
   let hq: DatabaseClients;
   let api: DatabaseClients;
+  let workerDb: DatabaseClients;
   let master: string;
   let franchise: string;
   let elsewhere: string;
@@ -128,6 +130,7 @@ describe('role grants (D16, 2.19.8, TOP-6)', () => {
     await seedTestCountry(DB);
     hq = createTestClients('app_api_hq', DB);
     api = createTestClients('app_api', DB);
+    workerDb = createTestClients('app_worker', DB);
     master = await createNetworkTenant(DB, 'master_franchise', HQ_TENANT_ID, 'Example Master');
     franchise = await createNetworkTenant(DB, 'franchise', master, 'Example Franchise');
     elsewhere = await createNetworkTenant(DB, 'franchise', HQ_TENANT_ID, 'Example Elsewhere');
@@ -149,7 +152,7 @@ describe('role grants (D16, 2.19.8, TOP-6)', () => {
   });
 
   afterAll(async () => {
-    await Promise.all([hq.close(), api.close()]);
+    await Promise.all([hq.close(), api.close(), workerDb.close()]);
   });
 
   describe('who may grant (4.4)', () => {
@@ -405,11 +408,12 @@ describe('role grants (D16, 2.19.8, TOP-6)', () => {
       });
       await approve(admins[1]!, master, officer);
       // The same person also joins the franchise below the master franchise.
-      const invitation = await withTransactionContext(
-        api.writer,
-        await contextOf(admins[0]!),
-        (tx) =>
+      const invitation = await emailed(
+        workerDb.writer,
+        franchise,
+        withTransactionContext(api.writer, await contextOf(admins[0]!), (tx) =>
           inviteMember(tx, keyStore, { tenantId: franchise, kind: 'staff', email: worker.email }),
+        ),
       );
       const below = (await withTransactionContext(api.writer, selfContext(worker.personId), (tx) =>
         acceptInvitation(tx, invitation.token),

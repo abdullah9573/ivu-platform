@@ -22,7 +22,7 @@
 -- definers come in task 18b, after the Milestone 2 role catalog (task 12).
 --
 -- The gateway reads the registry only through ai.callable_agent_version()
--- (owner fn_ai_registry, 20270125000000): for one version, purpose and
+-- (owner fn_ai_registry, 20270136000000): for one version, purpose and
 -- tenant it answers with the pinned provider and model, or with nothing.
 -- An approved version may be called for its agent's purpose; a draft or
 -- evaluated version only for an evaluation run on the HQ tenant (synthetic
