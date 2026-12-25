@@ -566,51 +566,59 @@ describe('franchise dashboard (M1-34, OPS-01)', () => {
 
   it('counts tickets only for a holder of the dashboard code: the database checks it again', async () => {
     // The route refuses first (OpenFGA); this is the defense in depth: a
-    // counsellor of A and an HQ director whose scope holds A both lack
-    // franchise.dashboard.read.
-    for (const person of [counsellorA, directorHq]) {
-      const caller = await callerOf(person);
-      expect(caller.tenantIds).toContain(franchiseA);
-      expect(await problemOf(readFranchiseDashboard(api.reader, caller, franchiseA))).toEqual({
-        status: 403,
-        code: 'services.permission_denied',
-      });
-    }
+    // counsellor of A, whose scope holds A, lacks franchise.dashboard.read.
+    const caller = await callerOf(counsellorA);
+    expect(caller.tenantIds).toContain(franchiseA);
+    expect(await problemOf(readFranchiseDashboard(api.reader, caller, franchiseA))).toEqual({
+      status: 403,
+      code: 'services.permission_denied',
+    });
   });
 
-  it('lets HQ read a franchise only once its role holds the code', async () => {
-    // Scratch database only: the catalog gives franchise_director the code,
-    // standing in for an owner-approved catalog change (no HQ role holds it
-    // in the committed catalog). Taken back afterwards, so no other test
-    // sees it, whatever the order.
-    const grantCode = (statement: string) =>
-      asTableOwner(['core.role_permissions'], (client) => client.query(statement));
-    await grantCode(
-      `INSERT INTO core.role_permissions (role_id, permission_code)
-       SELECT r.id, 'franchise.dashboard.read' FROM core.roles r
-        WHERE r.code = 'franchise_director'`,
-    );
+  /** The dashboard reads audited on a franchise's stream, by actor (the sealer reads every event). */
+  async function dashboardReads(tenantId: string): Promise<string[]> {
+    const sealer = createTestClients('app_audit_sealer', DB);
     try {
-      const dashboard = await readFranchiseDashboard(
-        api.reader,
-        await callerOf(directorHq),
-        franchiseA,
-        now,
+      const { rows } = await sealer.writerPool.query<{ actor_id: string }>(
+        `SELECT e.actor_id::text FROM audit.events e
+          WHERE e.tenant_id = $1 AND e.action = 'franchise.dashboard.read'
+            AND e.category = 'data_access'
+          ORDER BY e.id`,
+        [tenantId],
       );
-      expect(dashboard).toMatchObject({
-        tenantId: franchiseA,
-        figures: { activeLearners: 3, openTickets: 3 },
-        funnel: { enquiries: 2, applied: 2, offers: 1, enrolled: 2 },
-      });
+      return rows.map((row) => row.actor_id);
     } finally {
-      await grantCode(
-        `DELETE FROM core.role_permissions p USING core.roles r
-          WHERE p.role_id = r.id AND r.code = 'franchise_director'
-            AND p.permission_code = 'franchise.dashboard.read'`,
-      );
+      await sealer.close();
     }
-    expect(
-      await problemOf(readFranchiseDashboard(api.reader, await callerOf(directorHq), franchiseA)),
-    ).toMatchObject({ status: 403 });
+  }
+
+  it("lets the HQ franchise director read any franchise's dashboard, audited (owner decision 2026-12-24)", async () => {
+    const audit = { writer: api.writer, route: 'GET /v1/franchises/:tenantId/dashboard' };
+    const before = await dashboardReads(franchiseA);
+    const dashboard = await readFranchiseDashboard(
+      api.reader,
+      await callerOf(directorHq),
+      franchiseA,
+      now,
+      audit,
+    );
+    expect(dashboard).toMatchObject({
+      tenantId: franchiseA,
+      figures: { activeLearners: 3, openTickets: 3 },
+      funnel: { enquiries: 2, applied: 2, offers: 1, enrolled: 2 },
+    });
+    // The same director reads franchise B too (HQ inherits down).
+    await expect(
+      readFranchiseDashboard(api.reader, await callerOf(directorHq), franchiseB, now, audit),
+    ).resolves.toMatchObject({ tenantId: franchiseB });
+    // HQ's read is audited on the franchise's own stream (TEN-05); the
+    // franchise's own admin reading its dashboard is not.
+    await readFranchiseDashboard(api.reader, await callerOf(adminA), franchiseA, now, audit);
+    expect((await dashboardReads(franchiseA)).slice(before.length)).toEqual([directorHq.personId]);
+    expect(await dashboardReads(franchiseB)).toContain(directorHq.personId);
+    // An HQ read without its audit target is refused (fail closed, TEN-05).
+    await expect(
+      readFranchiseDashboard(api.reader, await callerOf(directorHq), franchiseA, now),
+    ).rejects.toThrow('an HQ read needs its audit');
   });
 });

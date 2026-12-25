@@ -25,11 +25,12 @@ import {
   type StaffCaller,
   type StaffWriteRequest,
 } from '../../staff-admin/application/staff-access.js';
+import { withDisplayNames } from './membership-names.js';
 import { endMembership, inviteMember, revokeInvitation } from './memberships.js';
 
 // Invitations and memberships behind the staff routes (Milestone 1 task 3;
 // data model 2.19.3; threat model IDN-12, TEN-04, API-2). Writes go through
-// the definer functions (core.invite_member, core.revoke_invitation,
+// the definer functions (core.invite_member_v2, core.revoke_invitation,
 // core.end_membership), which check `core.membership.manage` and target
 // protection in the database; reads run under row-level security in the
 // caller's scope, and the route's tenant must be in that scope (404
@@ -74,6 +75,8 @@ function toMembership(row: MembershipRow): Membership {
     validFrom: iso(row.valid_from_ms),
     validTo: isoOrNull(row.valid_to_ms),
     endedReason: row.ended_reason,
+    // Names only on the reads, for a caller allowed them (membership-names.ts).
+    displayName: null,
   };
 }
 
@@ -138,9 +141,9 @@ export interface InvitationOutcome {
 }
 
 /**
- * Invites someone to the tenant (core.invite_member). The one-time token is
- * returned only by the first run; a replay answers `token: null`, since
- * only the token's hash is stored (IDN-12).
+ * Invites someone to the tenant (core.invite_member_v2): the invitation is
+ * emailed to the invitee with its one-time code (Milestone 2 task 3), so the
+ * answer never holds a token (`token: null`, kept for the contract; IDN-12).
  */
 export async function createInvitation(
   db: Database,
@@ -159,7 +162,7 @@ export async function createInvitation(
         email: body.email,
         ...(body.title === undefined ? {} : { title: body.title }),
       });
-      return { id: created.invitationId, value: created.token };
+      return { id: created.invitationId, value: null };
     },
   );
   const invitation = await reread(db, request.caller, (tx) =>
@@ -167,7 +170,7 @@ export async function createInvitation(
   );
   return {
     outcome,
-    invitation: { ...invitation, token: outcome.replayed ? null : outcome.value },
+    invitation: { ...invitation, token: null },
   };
 }
 
@@ -221,28 +224,35 @@ export async function endTenantMembership(
   return { outcome, membership };
 }
 
-/** One membership of the tenant, or 404. */
-export function readMembership(
+/** One membership of the tenant with its display name when the caller may read it, or 404. */
+export async function readMembership(
   db: Database,
+  keyStore: PersonalDataKeyStore,
   caller: StaffCaller,
   tenantId: string,
   membershipId: string,
 ): Promise<Membership> {
-  return reread(db, caller, (tx) => readMembershipRow(tx, tenantId, membershipId));
+  const membership = await reread(db, caller, (tx) =>
+    readMembershipRow(tx, tenantId, membershipId),
+  );
+  const [named] = await withDisplayNames(db, keyStore, caller, tenantId, [membership]);
+  return named!;
 }
 
 /**
  * The memberships of one tenant in id order (keyset pages, D19): at most
  * `limit` rows after `afterId`, plus one to tell whether a next page
- * exists. Only this tenant's rows, never its subtree's.
+ * exists. Only this tenant's rows, never its subtree's; display names when
+ * the caller may read them (Milestone 2 task 4).
  */
-export function listMemberships(
+export async function listMemberships(
   db: Database,
+  keyStore: PersonalDataKeyStore,
   caller: StaffCaller,
   tenantId: string,
   query: ListMembershipsQuery & { readonly afterId?: string },
 ): Promise<Membership[]> {
-  return refusalsMapped(() =>
+  const rows = await refusalsMapped(() =>
     withTransactionContext(db, staffContext(caller), async (tx) => {
       const result = await tx.execute<MembershipRow>(
         sql`SELECT ${MEMBERSHIP_COLUMNS} FROM core.memberships m
@@ -255,6 +265,7 @@ export function listMemberships(
       return result.rows.map(toMembership);
     }),
   );
+  return withDisplayNames(db, keyStore, caller, tenantId, rows);
 }
 
 /**

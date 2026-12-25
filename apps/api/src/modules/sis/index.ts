@@ -129,3 +129,19 @@ export {
 export type { AccommodationErasure } from './student-record/application/accommodation-privacy.js';
 // The exit's enrollment check of accepted applications (Milestone 2 task 10).
 export { enrolledApplicationIds } from './students/application/exit-enrollments.js';
+// The campus-to-learning events of SRS §19 (Milestone 2 task 16): their
+// event types and the state the classroom jobs re-read.
+export {
+  OFFERING_OPENED_EVENT,
+  ENROLLMENT_CHANGED_EVENT,
+  ENROLLMENT_CREATED_EVENT,
+  publishLmsEvents,
+} from './lms-events/application/lms-event-publisher.js';
+export {
+  readCourseEnrollmentRosterState,
+  readCourseOfferingLmsState,
+} from './lms-events/application/lms-event-state.js';
+export type {
+  CourseEnrollmentRosterState,
+  CourseOfferingLmsState,
+} from './lms-events/application/lms-event-state.js';

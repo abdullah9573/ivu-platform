@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { INVITATION_EMAIL_TEMPLATES } from './invitation-email-template.js';
+import { templateKey, type EmailTemplateContent } from './template-content.js';
 
 // Email template content (data model 2.15; decision log 2026-12-20,
 // Milestone 1 task 7). The content is reviewed code; each version's row in
@@ -11,33 +12,7 @@ import { createHash } from 'node:crypto';
 // Non-English versions belong in locales/ (AGENTS.md section 2) once the
 // first one is needed.
 
-/** One template version's content. */
-export interface EmailTemplateContent {
-  readonly code: string;
-  readonly versionNo: number;
-  readonly locale: string;
-  readonly subject: string;
-  readonly text: string;
-  /** Every `{{name}}` in the subject and text, each required at send time. */
-  readonly variables: readonly string[];
-}
-
-/** The key of a template version in the registry. */
-export function templateKey(code: string, versionNo: number, locale: string): string {
-  return `${code}@${versionNo}:${locale}`;
-}
-
-/**
- * The SHA-256 of a version's content as the database pins it: the UTF-8
- * bytes of the canonical JSON `{"subject":...,"text":...}`.
- */
-export function templateContentHash(
-  content: Pick<EmailTemplateContent, 'subject' | 'text'>,
-): Buffer {
-  return createHash('sha256')
-    .update(JSON.stringify({ subject: content.subject, text: content.text }), 'utf8')
-    .digest();
-}
+export { templateContentHash, templateKey, type EmailTemplateContent } from './template-content.js';
 
 /** Every template version in code, keyed by templateKey(). */
 export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
@@ -412,4 +387,6 @@ export const EMAIL_TEMPLATES: Readonly<Record<string, EmailTemplateContent>> = {
       'This message was sent by IVU. Replies to this address are not read.\n',
     variables: [],
   },
+  // The staff invitation (Milestone 2 task 3): its own file.
+  ...INVITATION_EMAIL_TEMPLATES,
 };

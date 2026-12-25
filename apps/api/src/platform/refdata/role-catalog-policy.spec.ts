@@ -446,7 +446,6 @@ const RESERVED: Readonly<Record<string, readonly string[]>> = {
     'hq_finance_approver',
     'hq_finance_officer',
   ],
-  'franchise.agreement.read': ['franchise_admin'],
   'franchise.audit.close': [],
   'franchise.audit.read': ['franchise_admin'],
   'franchise.audit.respond': [],
@@ -460,7 +459,6 @@ const RESERVED: Readonly<Record<string, readonly string[]>> = {
   'finance.procurement.submit': [],
   'quality.report.read': ['academic_board', 'franchise_director', 'registrar'],
   'services.ticket.read': ['centre_manager', 'franchise_admin'],
-  'sis.enrolment.change_own': [],
 };
 const RESERVED_PREFIX = 'Reserved by task 64 (Phase ';
 const isReadCode = (code: string): boolean => code.endsWith('.read');

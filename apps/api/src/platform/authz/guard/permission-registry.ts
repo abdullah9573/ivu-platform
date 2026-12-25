@@ -91,6 +91,13 @@ export const PERMISSION_REGISTRY = {
   // accept only the caller's own active enrollment and check that the
   // catalog's student role holds the code (core.student_may_request_letter()).
   'sis.letter.request': { self: true, requiresGlobalScope: false },
+  // A student's own course changes (Milestone 1 task 29b, CMS-SIS-03; owner
+  // decision 2026-12-24): add, drop, withdraw and waitlist places. A self
+  // rule, so the route needs no grant; the definers accept only the
+  // caller's own program enrollment, course enrollment or place, never an
+  // override, and check that the catalog's student role holds the code
+  // (core.student_may_change_own_enrolment()).
+  'sis.enrolment.change_own': { self: true, requiresGlobalScope: false },
   'admissions.application.write_own': role,
   'admissions.lead.manage': role,
   // Publishing and withdrawing catalog entries (Milestone 1 task 22, OPS-10):
@@ -103,7 +110,16 @@ export const PERMISSION_REGISTRY = {
   'assessment.session.open': role,
   'assessment.incident.record': role,
   'core.role_grant.manage': role,
+  // The franchise dashboard (Milestone 1 task 34, OPS-01): franchise_admin
+  // on its own franchise, and the HQ franchise director on any franchise
+  // below HQ (owner decision 2026-12-24); HQ reads are audited.
   'franchise.dashboard.read': role,
+  // A franchise's own renewal case and remediation (Milestone 1 task 50,
+  // FMS-10; owner decision 2026-12-24): franchise_admin reads its case and
+  // submits evidence for the items HQ assigned to the franchise; the
+  // database checks both codes again.
+  'franchise.agreement.read': role,
+  'franchise.remediation_evidence.submit': role,
   // The exit case of an ended franchise (Milestone 1 task 51, FMS-10):
   // franchise_director on the franchise (HQ, inherits down); the database
   // checks a standard HQ grant and the franchise's status again.

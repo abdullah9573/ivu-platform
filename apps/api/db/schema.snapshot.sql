@@ -57,6 +57,20 @@ ALTER SCHEMA audit OWNER TO app_migrator;
 COMMENT ON SCHEMA audit IS 'Security audit log, one per database cluster (database design D12).';
 
 --
+-- Name: classroom; Type: SCHEMA; Schema: -; Owner: app_migrator
+--
+
+CREATE SCHEMA classroom;
+
+ALTER SCHEMA classroom OWNER TO app_migrator;
+
+--
+-- Name: SCHEMA classroom; Type: COMMENT; Schema: -; Owner: app_migrator
+--
+
+COMMENT ON SCHEMA classroom IS 'Delivery: rosters, sessions, content progress and forums (data model 2.8); task M2-16 adds the roster projections.';
+
+--
 -- Name: compliance; Type: SCHEMA; Schema: -; Owner: app_migrator
 --
 
@@ -1192,83 +1206,6 @@ ALTER FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uui
 --
 
 COMMENT ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) IS 'The data key of an unconverted, unshredded lead of an exited franchise while no legal hold covers it, holding the holds lock; for the offboarding caller only (task 52).';
-
---
--- Name: close_ended_franchise_admissions(uuid, uuid, uuid[]); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_exit
---
-
-CREATE FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) RETURNS TABLE(entries_withdrawn integer, applications_moved integer, applications_left integer)
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-DECLARE
-  v_me uuid := app.person_id();
-  v_tenants uuid[];
-  v_entries integer;
-  v_moved integer;
-  v_left integer;
-  v_row record;
-  v_ids uuid[];
-BEGIN
-  v_tenants := core.caller_exit_tenants(p_tenant_id);
-  IF v_me IS NULL OR v_tenants IS NULL THEN
-    RAISE EXCEPTION 'admissions.permission_denied: the caller may not close this franchise''s admissions'
-      USING ERRCODE = '42501';
-  END IF;
-
-  UPDATE admissions.catalog_entries e
-     SET status = 'withdrawn', withdrawal_reason_code = 'no_longer_offered'
-   WHERE e.tenant_id = ANY (v_tenants) AND e.status IN ('draft', 'published');
-  GET DIAGNOSTICS v_entries = ROW_COUNT;
-
-  -- Rows first, then the hold check per row: the order of the task 25
-  -- reassignment (row lock, then the holds lock 24), so the two never wait
-  -- in a cycle. At most 500 per call, so one call never holds lock 24 long;
-  -- the step runs again for the rest.
-  -- The whole batch is locked in one statement before the first hold
-  -- check (a cursor loop would lock each row only when fetched).
-  v_moved := 0;
-  SELECT pg_catalog.array_agg(b.id ORDER BY b.id) INTO v_ids
-    FROM (SELECT a.id FROM admissions.applications a
-           WHERE a.handling_tenant_id = ANY (v_tenants)
-             AND (a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
-                  OR (a.status = 'accepted'
-                      AND a.id = ANY (COALESCE(p_pending_accepted, ARRAY[]::uuid[]))))
-           ORDER BY a.id
-           LIMIT 500
-             FOR UPDATE) b;
-  FOR v_row IN
-    SELECT a.id, a.status, a.person_id FROM admissions.applications a
-     WHERE a.id = ANY (COALESCE(v_ids, ARRAY[]::uuid[]))
-     ORDER BY a.id
-  LOOP
-    CONTINUE WHEN core.person_held_for_admissions(v_row.person_id);
-    UPDATE admissions.applications a SET handling_tenant_id = app.hq_tenant_id()
-     WHERE a.id = v_row.id;
-    INSERT INTO admissions.status_history (tenant_id, entity_type, entity_id, from_status,
-                                           to_status, reason_code, actor_type, actor_id,
-                                           correlation_id)
-    VALUES (app.hq_tenant_id(), 'admissions.application_handler', v_row.id, v_row.status,
-            v_row.status, 'franchise_closed', 'person', v_me, p_correlation_id);
-    v_moved := v_moved + 1;
-  END LOOP;
-  -- What is still with the franchise: held persons and any batch left.
-  SELECT pg_catalog.count(*)::integer INTO v_left FROM admissions.applications a
-   WHERE a.handling_tenant_id = ANY (v_tenants)
-     AND (a.status IN ('submitted', 'under_review', 'waitlisted', 'offer_made')
-          OR (a.status = 'accepted'
-              AND a.id = ANY (COALESCE(p_pending_accepted, ARRAY[]::uuid[]))));
-  RETURN QUERY SELECT v_entries, v_moved, v_left;
-END
-$$;
-
-ALTER FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) OWNER TO fn_admissions_exit;
-
---
--- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]); Type: COMMENT; Schema: admissions; Owner: fn_admissions_exit
---
-
-COMMENT ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) IS 'At exit: withdraws the ended franchise''s catalog entries and moves its live applications to HQ (task M2-10; FMS-10).';
 
 --
 -- Name: complete_link_release(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_release
@@ -2723,38 +2660,6 @@ ALTER FUNCTION admissions.evaluate_eligibility(p_application_id uuid, p_program_
 COMMENT ON FUNCTION admissions.evaluate_eligibility(p_application_id uuid, p_program_authorization_id uuid) IS 'The rule decides eligibility from the counsellor''s findings, computed in the database (CMS-ADM-03, OPS-03; task 26).';
 
 --
--- Name: exit_accepted_applications(uuid, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_exit
---
-
-CREATE FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid, p_after uuid) RETURNS SETOF uuid
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-DECLARE
-  v_tenants uuid[] := core.caller_exit_tenants(p_tenant_id);
-BEGIN
-  IF app.person_id() IS NULL OR v_tenants IS NULL THEN
-    RAISE EXCEPTION 'admissions.permission_denied: the caller may not close this franchise''s admissions'
-      USING ERRCODE = '42501';
-  END IF;
-  RETURN QUERY
-    SELECT a.id FROM admissions.applications a
-     WHERE a.handling_tenant_id = ANY (v_tenants) AND a.status = 'accepted'
-       AND (p_after IS NULL OR a.id > p_after)
-     ORDER BY a.id
-     LIMIT 5000;
-END
-$$;
-
-ALTER FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid, p_after uuid) OWNER TO fn_admissions_exit;
-
---
--- Name: FUNCTION exit_accepted_applications(p_tenant_id uuid, p_after uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_exit
---
-
-COMMENT ON FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid, p_after uuid) IS 'The accepted applications an ended franchise handles, for the exit''s enrollment check (task M2-10).';
-
---
 -- Name: expire_offers(integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
 --
 
@@ -3155,22 +3060,6 @@ BEGIN
       RAISE EXCEPTION 'admissions.application_status_invalid: a reassignment changes only the handling tenant'
         USING ERRCODE = 'check_violation';
     END IF;
-  ELSIF CURRENT_USER = 'fn_admissions_exit' THEN
-    -- close_ended_franchise_admissions() (Milestone 2 task 10): only the
-    -- handling tenant, from an ended franchise (or its centre) to HQ, of a
-    -- live application (with an offer, or accepted and waiting for its
-    -- enrollment), so the applicant's review, offer and enrollment continue
-    -- with HQ (FMS-10, REG-06).
-    IF NEW.status IS DISTINCT FROM OLD.status
-       OR OLD.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made', 'accepted')
-       OR NEW.handling_tenant_id IS DISTINCT FROM app.hq_tenant_id()
-       OR core.franchise_ended_for(OLD.handling_tenant_id) IS NOT TRUE
-       OR (pg_catalog.to_jsonb(NEW) - ARRAY['handling_tenant_id', 'row_version', 'updated_at'])
-          IS DISTINCT FROM
-          (pg_catalog.to_jsonb(OLD) - ARRAY['handling_tenant_id', 'row_version', 'updated_at']) THEN
-      RAISE EXCEPTION 'admissions.application_status_invalid: an exit move changes only the handling tenant, to HQ'
-        USING ERRCODE = 'check_violation';
-    END IF;
   ELSIF CURRENT_USER = 'fn_admissions_offers' THEN
     -- The offer, waitlist and appeal definers (task 27): only the status,
     -- by these steps (who takes each one is the definers' check):
@@ -3270,7 +3159,7 @@ ALTER FUNCTION admissions.guard_application_change() OWNER TO app_migrator;
 -- Name: FUNCTION guard_application_change(); Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION admissions.guard_application_change() IS 'Application guard: bare self drafts from a published entry (never for an intake the person declined), applicant edits of a draft, submission, reassignment, the exit move to HQ and the offer steps by their definers only (tasks 24, 27, M2-10).';
+COMMENT ON FUNCTION admissions.guard_application_change() IS 'Application guard: bare self drafts from a published entry (never for an intake the person declined), applicant edits of a draft, submission, reassignment and the offer steps by their definers only (tasks 24, 27).';
 
 --
 -- Name: guard_application_document_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -3331,17 +3220,8 @@ CREATE FUNCTION admissions.guard_application_reassignment_hold() RETURNS trigger
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE
-  v_held boolean;
 BEGIN
-  -- Separate statements: an expression checks EXECUTE on every function it
-  -- names, so each writer runs only the check it may run.
-  IF CURRENT_USER = 'fn_admissions_exit' THEN
-    v_held := core.person_held_for_admissions(NEW.person_id);
-  ELSE
-    v_held := privacy.person_on_hold(NEW.person_id);
-  END IF;
-  IF v_held THEN
+  IF privacy.person_on_hold(NEW.person_id) THEN
     RAISE EXCEPTION 'admissions.reassignment_blocked: the application cannot be reassigned now'
       USING ERRCODE = 'check_violation';
   END IF;
@@ -3355,7 +3235,7 @@ ALTER FUNCTION admissions.guard_application_reassignment_hold() OWNER TO app_mig
 -- Name: FUNCTION guard_application_reassignment_hold(); Type: COMMENT; Schema: admissions; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS 'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08; the exit owner through its core wrapper, task M2-10).';
+COMMENT ON FUNCTION admissions.guard_application_reassignment_hold() IS 'Refuses moving an application to another handling tenant while a legal hold covers its person or handling tenant (task 25, SEC-08).';
 
 --
 -- Name: guard_condition_waiver_decision(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -6231,39 +6111,6 @@ ALTER FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_ent
 COMMENT ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) IS 'Public catalog read model: makes one entry''s listing match the published entry, under advisory key 32 (task 22c).';
 
 --
--- Name: refuse_recruitment_under_ended_franchise(); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_exit
---
-
-CREATE FUNCTION admissions.refuse_recruitment_under_ended_franchise() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-DECLARE
-  v_tenant uuid;
-BEGIN
-  -- Each table's own column (a record field is resolved only when read).
-  IF TG_TABLE_NAME = 'leads' THEN
-    v_tenant := NEW.tenant_id;
-  ELSE
-    v_tenant := NEW.handling_tenant_id;
-  END IF;
-  IF v_tenant IS NULL OR core.franchise_ended_for(v_tenant) THEN
-    RAISE EXCEPTION 'admissions.franchise_not_open: the franchise has ended'
-      USING ERRCODE = '55000';
-  END IF;
-  RETURN NEW;
-END
-$$;
-
-ALTER FUNCTION admissions.refuse_recruitment_under_ended_franchise() OWNER TO fn_admissions_exit;
-
---
--- Name: FUNCTION refuse_recruitment_under_ended_franchise(); Type: COMMENT; Schema: admissions; Owner: fn_admissions_exit
---
-
-COMMENT ON FUNCTION admissions.refuse_recruitment_under_ended_franchise() IS 'Row trigger: no submission or lead conversion under an ended franchise (task M2-10; FMS-10).';
-
---
 -- Name: request_condition_waiver(uuid, text); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
 --
 
@@ -7640,6 +7487,125 @@ END
 $$;
 
 ALTER FUNCTION audit.refuse_change() OWNER TO app_migrator;
+
+--
+-- Name: apply_offering_state(uuid, bigint, uuid, uuid, text); Type: FUNCTION; Schema: classroom; Owner: fn_classroom_roster
+--
+
+CREATE FUNCTION classroom.apply_offering_state(p_course_offering_id uuid, p_version bigint, p_course_version_id uuid, p_session_id uuid, p_delivery_mode text) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_course_offering_id IS NULL OR p_course_version_id IS NULL OR p_session_id IS NULL
+     OR p_delivery_mode IS NULL THEN
+    RAISE EXCEPTION 'classroom.offering_state_invalid: the offering state is incomplete'
+      USING ERRCODE = '22023';
+  END IF;
+  IF NOT classroom.claim_projection_version('course_offering', p_course_offering_id,
+                                            p_version) THEN
+    RETURN 'unchanged';
+  END IF;
+  INSERT INTO classroom.course_offerings
+    (course_offering_id, course_version_id, session_id, delivery_mode)
+  VALUES (p_course_offering_id, p_course_version_id, p_session_id, p_delivery_mode)
+  ON CONFLICT (course_offering_id) DO UPDATE
+     SET course_version_id = EXCLUDED.course_version_id, session_id = EXCLUDED.session_id,
+         delivery_mode = EXCLUDED.delivery_mode, synced_at = pg_catalog.now();
+  RETURN 'applied';
+END
+$$;
+
+ALTER FUNCTION classroom.apply_offering_state(p_course_offering_id uuid, p_version bigint, p_course_version_id uuid, p_session_id uuid, p_delivery_mode text) OWNER TO fn_classroom_roster;
+
+--
+-- Name: FUNCTION apply_offering_state(p_course_offering_id uuid, p_version bigint, p_course_version_id uuid, p_session_id uuid, p_delivery_mode text); Type: COMMENT; Schema: classroom; Owner: fn_classroom_roster
+--
+
+COMMENT ON FUNCTION classroom.apply_offering_state(p_course_offering_id uuid, p_version bigint, p_course_version_id uuid, p_session_id uuid, p_delivery_mode text) IS 'Applies one course offering''s delivery facts once, newest version only (SRS §19; task M2-16).';
+
+--
+-- Name: apply_roster_state(uuid, bigint, uuid, uuid, uuid, text, uuid); Type: FUNCTION; Schema: classroom; Owner: fn_classroom_roster
+--
+
+CREATE FUNCTION classroom.apply_roster_state(p_course_enrollment_id uuid, p_version bigint, p_student_id uuid, p_course_offering_id uuid, p_delivering_tenant_id uuid, p_status text, p_section_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_course_enrollment_id IS NULL OR p_student_id IS NULL OR p_course_offering_id IS NULL
+     OR p_delivering_tenant_id IS NULL OR p_status IS NULL
+     OR p_status NOT IN ('enrolled', 'dropped', 'withdrawn', 'deferred', 'completed') THEN
+    RAISE EXCEPTION 'classroom.roster_state_invalid: the roster state is incomplete'
+      USING ERRCODE = '22023';
+  END IF;
+  IF NOT classroom.claim_projection_version('course_enrollment', p_course_enrollment_id,
+                                            p_version) THEN
+    RETURN 'unchanged';
+  END IF;
+  IF p_status = 'enrolled' AND p_section_id IS NOT NULL THEN
+    INSERT INTO classroom.section_rosters
+      (course_enrollment_id, section_id, student_id, course_offering_id, delivering_tenant_id)
+    VALUES (p_course_enrollment_id, p_section_id, p_student_id, p_course_offering_id,
+            p_delivering_tenant_id)
+    ON CONFLICT (course_enrollment_id) DO UPDATE
+       SET section_id = EXCLUDED.section_id, synced_at = pg_catalog.now()
+     WHERE classroom.section_rosters.section_id IS DISTINCT FROM EXCLUDED.section_id;
+  ELSE
+    DELETE FROM classroom.section_rosters WHERE course_enrollment_id = p_course_enrollment_id;
+  END IF;
+  RETURN 'applied';
+END
+$$;
+
+ALTER FUNCTION classroom.apply_roster_state(p_course_enrollment_id uuid, p_version bigint, p_student_id uuid, p_course_offering_id uuid, p_delivering_tenant_id uuid, p_status text, p_section_id uuid) OWNER TO fn_classroom_roster;
+
+--
+-- Name: FUNCTION apply_roster_state(p_course_enrollment_id uuid, p_version bigint, p_student_id uuid, p_course_offering_id uuid, p_delivering_tenant_id uuid, p_status text, p_section_id uuid); Type: COMMENT; Schema: classroom; Owner: fn_classroom_roster
+--
+
+COMMENT ON FUNCTION classroom.apply_roster_state(p_course_enrollment_id uuid, p_version bigint, p_student_id uuid, p_course_offering_id uuid, p_delivering_tenant_id uuid, p_status text, p_section_id uuid) IS 'Applies one course enrollment''s roster state once, newest version only (SRS §19; task M2-16).';
+
+--
+-- Name: claim_projection_version(text, uuid, bigint); Type: FUNCTION; Schema: classroom; Owner: fn_classroom_roster
+--
+
+CREATE FUNCTION classroom.claim_projection_version(p_record_type text, p_record_id uuid, p_version bigint) RETURNS boolean
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_applied bigint;
+BEGIN
+  IF p_version IS NULL OR p_version < 1 THEN
+    RAISE EXCEPTION 'classroom.projection_version_invalid: a state version is positive'
+      USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO classroom.projection_versions (record_type, record_id, version)
+  VALUES (p_record_type, p_record_id, p_version)
+  ON CONFLICT (record_type, record_id) DO NOTHING;
+  IF FOUND THEN
+    RETURN true;
+  END IF;
+  SELECT v.version INTO v_applied FROM classroom.projection_versions v
+   WHERE v.record_type = p_record_type AND v.record_id = p_record_id
+   FOR UPDATE;
+  IF p_version <= v_applied THEN
+    RETURN false;
+  END IF;
+  UPDATE classroom.projection_versions SET version = p_version, applied_at = pg_catalog.now()
+   WHERE record_type = p_record_type AND record_id = p_record_id;
+  RETURN true;
+END
+$$;
+
+ALTER FUNCTION classroom.claim_projection_version(p_record_type text, p_record_id uuid, p_version bigint) OWNER TO fn_classroom_roster;
+
+--
+-- Name: FUNCTION claim_projection_version(p_record_type text, p_record_id uuid, p_version bigint); Type: COMMENT; Schema: classroom; Owner: fn_classroom_roster
+--
+
+COMMENT ON FUNCTION classroom.claim_projection_version(p_record_type text, p_record_id uuid, p_version bigint) IS 'True when a state version is newer than the one applied, and records it (task M2-16).';
 
 --
 -- Name: country_launch_refusal(text); Type: FUNCTION; Schema: compliance; Owner: app_migrator
@@ -9394,159 +9360,6 @@ ALTER FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_id uuid, 
 COMMENT ON FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer) IS 'Break-glass reviews for holders of core.break_glass.review on HQ (Milestone 1 task 57).';
 
 --
--- Name: tenants; Type: TABLE; Schema: core; Owner: app_migrator
---
-
-CREATE TABLE core.tenants (
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    type text NOT NULL,
-    name text NOT NULL,
-    legal_name text,
-    country_code text,
-    home_cell text NOT NULL,
-    timezone text NOT NULL,
-    status text NOT NULL,
-    source_type text,
-    source_id uuid,
-    valid_from timestamp with time zone DEFAULT now() NOT NULL,
-    valid_to timestamp with time zone,
-    row_version integer DEFAULT 1 NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT tenants_country_code_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
-    CONSTRAINT tenants_country_needed CHECK (((type = ANY (ARRAY['hq'::text, 'region'::text])) OR (country_code IS NOT NULL))),
-    CONSTRAINT tenants_home_cell_format CHECK ((home_cell ~ '^[a-z0-9][a-z0-9-]{0,31}$'::text)),
-    CONSTRAINT tenants_hq_id CHECK (((type = 'hq'::text) = (id = app.hq_tenant_id()))),
-    CONSTRAINT tenants_legal_name_shape CHECK ((((char_length(legal_name) >= 1) AND (char_length(legal_name) <= 200)) AND (legal_name !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT tenants_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT tenants_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT tenants_source_by_type CHECK ((((type = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text])) AND (source_type IS NULL)) OR ((type = ANY (ARRAY['master_franchise'::text, 'franchise'::text])) AND (source_type = 'franchise_application'::text)) OR ((type = 'centre'::text) AND (source_type = 'centre_request'::text)))),
-    CONSTRAINT tenants_source_pair CHECK (((source_type IS NULL) = (source_id IS NULL))),
-    CONSTRAINT tenants_source_type_known CHECK ((source_type = ANY (ARRAY['franchise_application'::text, 'centre_request'::text]))),
-    CONSTRAINT tenants_status_known CHECK ((status = ANY (ARRAY['prospect'::text, 'applicant'::text, 'due_diligence'::text, 'approved'::text, 'contracted'::text, 'onboarding'::text, 'active'::text, 'suspended'::text, 'expired'::text, 'terminated'::text, 'exited'::text]))),
-    CONSTRAINT tenants_timezone_present CHECK ((timezone <> ''::text)),
-    CONSTRAINT tenants_type_known CHECK ((type = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'master_franchise'::text, 'franchise'::text, 'centre'::text]))),
-    CONSTRAINT tenants_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
-);
-
-ALTER TABLE ONLY core.tenants FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE core.tenants OWNER TO app_migrator;
-
---
--- Name: TABLE tenants; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON TABLE core.tenants IS 'Tenant registry (D2 kind Gr). Written only by core.create_tenant() (fn_core_tenancy).';
-
---
--- Name: COLUMN tenants.id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.id IS 'class=internal';
-
---
--- Name: COLUMN tenants.type; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.type IS 'class=internal';
-
---
--- Name: COLUMN tenants.name; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.name IS 'class=internal';
-
---
--- Name: COLUMN tenants.legal_name; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.legal_name IS 'class=internal';
-
---
--- Name: COLUMN tenants.country_code; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.country_code IS 'class=internal';
-
---
--- Name: COLUMN tenants.home_cell; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.home_cell IS 'class=internal';
-
---
--- Name: COLUMN tenants.timezone; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.timezone IS 'class=internal';
-
---
--- Name: COLUMN tenants.status; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.status IS 'class=internal';
-
---
--- Name: COLUMN tenants.source_type; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.source_type IS 'class=internal';
-
---
--- Name: COLUMN tenants.source_id; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.source_id IS 'class=internal';
-
---
--- Name: COLUMN tenants.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.valid_from IS 'class=internal';
-
---
--- Name: COLUMN tenants.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.valid_to IS 'class=internal';
-
---
--- Name: COLUMN tenants.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.row_version IS 'class=internal';
-
---
--- Name: COLUMN tenants.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.created_at IS 'class=internal';
-
---
--- Name: COLUMN tenants.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON COLUMN core.tenants.updated_at IS 'class=internal';
-
---
--- Name: franchise_has_ended(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
---
-
-CREATE FUNCTION core.franchise_has_ended(p_tenant_id uuid) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (EXISTS (SELECT 1 FROM core.tenants t WHERE ((t.id = franchise_has_ended.p_tenant_id) AND (t.type = 'franchise'::text) AND (t.status = ANY (ARRAY['terminated'::text, 'expired'::text])))));
-
-ALTER FUNCTION core.franchise_has_ended(p_tenant_id uuid) OWNER TO fn_core_tenancy;
-
---
--- Name: FUNCTION franchise_has_ended(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
---
-
-COMMENT ON FUNCTION core.franchise_has_ended(p_tenant_id uuid) IS 'Whether a franchise (never a master franchise) is terminated or expired (the exit checks, task 51).';
-
---
 -- Name: privileged_removal_requests; Type: TABLE; Schema: core; Owner: app_migrator
 --
 
@@ -9728,74 +9541,6 @@ COMMENT ON COLUMN core.tenant_closure.depth IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.tenant_closure.created_at IS 'class=internal';
-
---
--- Name: holds_standard_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
---
-
-CREATE FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
-    LANGUAGE sql STABLE
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_person_id IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = holds_standard_permission.p_permission_code)))) WHERE ((m.person_id = holds_standard_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.kind <> 'break_glass'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(holds_standard_permission.p_person_id))) AND ((g.tenant_id = holds_standard_permission.p_tenant_id) OR (r.inherits_down AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = holds_standard_permission.p_tenant_id))))))))));
-
-ALTER FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
-
---
--- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: app_migrator
---
-
-COMMENT ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'core.has_permission() without break-glass grants (Milestone 1 task 57, TEN-05).';
-
---
--- Name: caller_may_exit_franchise(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
---
-
-CREATE FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND (app.hq_tenant_id() = ANY ((SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (p_tenant_id = ANY ((SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.holds_standard_permission(app.person_id(), app.hq_tenant_id(), 'franchise.exit.approve'::text) AND core.franchise_has_ended(p_tenant_id));
-
-ALTER FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) OWNER TO fn_core_identity;
-
---
--- Name: FUNCTION caller_may_exit_franchise(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
---
-
-COMMENT ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) IS 'The caller holds franchise.exit.approve on HQ (standard grant) and the franchise is terminated or expired (task 51).';
-
---
--- Name: exit_tenants(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
---
-
-CREATE FUNCTION core.exit_tenants(p_tenant_id uuid) RETURNS uuid[]
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (SELECT COALESCE(array_agg(c.descendant_id), ARRAY[]::uuid[]) AS "coalesce" FROM (core.tenant_closure c JOIN core.tenants t ON ((t.id = c.descendant_id))) WHERE ((c.ancestor_id = exit_tenants.p_tenant_id) AND (EXISTS (SELECT 1 FROM core.tenants f WHERE ((f.id = exit_tenants.p_tenant_id) AND (f.type = 'franchise'::text)))) AND ((c.descendant_id = exit_tenants.p_tenant_id) OR (t.type = 'centre'::text))));
-
-ALTER FUNCTION core.exit_tenants(p_tenant_id uuid) OWNER TO fn_core_tenancy;
-
---
--- Name: FUNCTION exit_tenants(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
---
-
-COMMENT ON FUNCTION core.exit_tenants(p_tenant_id uuid) IS 'A franchise and its centres, nothing else (the exit of a franchise, task 51).';
-
---
--- Name: caller_exit_tenants(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
---
-
-CREATE FUNCTION core.caller_exit_tenants(p_tenant_id uuid) RETURNS uuid[]
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN CASE WHEN (core.caller_may_exit_franchise(p_tenant_id) IS TRUE) THEN core.exit_tenants(p_tenant_id) ELSE NULL::uuid[] END;
-
-ALTER FUNCTION core.caller_exit_tenants(p_tenant_id uuid) OWNER TO fn_core_identity;
-
---
--- Name: FUNCTION caller_exit_tenants(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
---
-
-COMMENT ON FUNCTION core.caller_exit_tenants(p_tenant_id uuid) IS 'The franchise and its centres when the caller may work its exit, else NULL (task M2-10).';
 
 --
 -- Name: has_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -10001,6 +9746,23 @@ ALTER FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission
 COMMENT ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the two offer and appeal permissions on the tenant (Milestone 1 task 27).';
 
 --
+-- Name: holds_standard_permission(uuid, uuid, text); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_person_id IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = holds_standard_permission.p_permission_code)))) WHERE ((m.person_id = holds_standard_permission.p_person_id) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.kind <> 'break_glass'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(holds_standard_permission.p_person_id))) AND ((g.tenant_id = holds_standard_permission.p_tenant_id) OR (r.inherits_down AND (EXISTS (SELECT 1 FROM core.tenant_closure c WHERE ((c.ancestor_id = g.tenant_id) AND (c.descendant_id = holds_standard_permission.p_tenant_id))))))))));
+
+ALTER FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) IS 'core.has_permission() without break-glass grants (Milestone 1 task 57, TEN-05).';
+
+--
 -- Name: caller_holds_privacy_request_permission(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -10050,6 +9812,23 @@ ALTER FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permissio
 --
 
 COMMENT ON FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller holds one of the three refund permissions on the tenant (Milestone 1 task 54).';
+
+--
+-- Name: caller_holds_remediation_permission(uuid, text); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_holds_remediation_permission(p_tenant_id uuid, p_permission_code text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (p_permission_code = ANY (ARRAY['franchise.agreement.read'::text, 'franchise.remediation_evidence.submit'::text])) AND (app.person_id() IS NOT NULL) AND (EXISTS (SELECT 1 FROM core.memberships m WHERE ((m.tenant_id = caller_holds_remediation_permission.p_tenant_id) AND (m.person_id = app.person_id()) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now()))))) AND core.has_permission(app.person_id(), p_tenant_id, p_permission_code));
+
+ALTER FUNCTION core.caller_holds_remediation_permission(p_tenant_id uuid, p_permission_code text) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_holds_remediation_permission(p_tenant_id uuid, p_permission_code text); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_holds_remediation_permission(p_tenant_id uuid, p_permission_code text) IS 'The signed-in caller is current staff of the tenant and holds franchise.agreement.read or franchise.remediation_evidence.submit on it (task 50, owner decision 2026-12-24).';
 
 --
 -- Name: caller_holds_renewal_permission(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -10188,6 +9967,176 @@ ALTER FUNCTION core.caller_may_approve_letters() OWNER TO fn_core_identity;
 COMMENT ON FUNCTION core.caller_may_approve_letters() IS 'The signed-in caller holds sis.letter.approve on HQ through a standard grant (Milestone 1 task 58).';
 
 --
+-- Name: tenants; Type: TABLE; Schema: core; Owner: app_migrator
+--
+
+CREATE TABLE core.tenants (
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    type text NOT NULL,
+    name text NOT NULL,
+    legal_name text,
+    country_code text,
+    home_cell text NOT NULL,
+    timezone text NOT NULL,
+    status text NOT NULL,
+    source_type text,
+    source_id uuid,
+    valid_from timestamp with time zone DEFAULT now() NOT NULL,
+    valid_to timestamp with time zone,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT tenants_country_code_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT tenants_country_needed CHECK (((type = ANY (ARRAY['hq'::text, 'region'::text])) OR (country_code IS NOT NULL))),
+    CONSTRAINT tenants_home_cell_format CHECK ((home_cell ~ '^[a-z0-9][a-z0-9-]{0,31}$'::text)),
+    CONSTRAINT tenants_hq_id CHECK (((type = 'hq'::text) = (id = app.hq_tenant_id()))),
+    CONSTRAINT tenants_legal_name_shape CHECK ((((char_length(legal_name) >= 1) AND (char_length(legal_name) <= 200)) AND (legal_name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT tenants_name_shape CHECK ((((char_length(name) >= 1) AND (char_length(name) <= 200)) AND (name !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT tenants_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT tenants_source_by_type CHECK ((((type = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text])) AND (source_type IS NULL)) OR ((type = ANY (ARRAY['master_franchise'::text, 'franchise'::text])) AND (source_type = 'franchise_application'::text)) OR ((type = 'centre'::text) AND (source_type = 'centre_request'::text)))),
+    CONSTRAINT tenants_source_pair CHECK (((source_type IS NULL) = (source_id IS NULL))),
+    CONSTRAINT tenants_source_type_known CHECK ((source_type = ANY (ARRAY['franchise_application'::text, 'centre_request'::text]))),
+    CONSTRAINT tenants_status_known CHECK ((status = ANY (ARRAY['prospect'::text, 'applicant'::text, 'due_diligence'::text, 'approved'::text, 'contracted'::text, 'onboarding'::text, 'active'::text, 'suspended'::text, 'expired'::text, 'terminated'::text, 'exited'::text]))),
+    CONSTRAINT tenants_timezone_present CHECK ((timezone <> ''::text)),
+    CONSTRAINT tenants_type_known CHECK ((type = ANY (ARRAY['hq'::text, 'region'::text, 'country'::text, 'master_franchise'::text, 'franchise'::text, 'centre'::text]))),
+    CONSTRAINT tenants_valid_range CHECK (((valid_to IS NULL) OR (valid_to > valid_from)))
+);
+
+ALTER TABLE ONLY core.tenants FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE core.tenants OWNER TO app_migrator;
+
+--
+-- Name: TABLE tenants; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON TABLE core.tenants IS 'Tenant registry (D2 kind Gr). Written only by core.create_tenant() (fn_core_tenancy).';
+
+--
+-- Name: COLUMN tenants.id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.id IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.type IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.name; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.name IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.legal_name; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.legal_name IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.country_code; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.country_code IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.home_cell; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.home_cell IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.timezone; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.timezone IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.status; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.status IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.source_type; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.source_type IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.source_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.source_id IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.valid_from; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.valid_from IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.valid_to; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.valid_to IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.row_version; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.created_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN tenants.updated_at; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.tenants.updated_at IS 'class=internal';
+
+--
+-- Name: franchise_has_ended(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.franchise_has_ended(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM core.tenants t WHERE ((t.id = franchise_has_ended.p_tenant_id) AND (t.type = 'franchise'::text) AND (t.status = ANY (ARRAY['terminated'::text, 'expired'::text])))));
+
+ALTER FUNCTION core.franchise_has_ended(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION franchise_has_ended(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.franchise_has_ended(p_tenant_id uuid) IS 'Whether a franchise (never a master franchise) is terminated or expired (the exit checks, task 51).';
+
+--
+-- Name: caller_may_exit_franchise(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND (app.hq_tenant_id() = ANY ((SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (p_tenant_id = ANY ((SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.holds_standard_permission(app.person_id(), app.hq_tenant_id(), 'franchise.exit.approve'::text) AND core.franchise_has_ended(p_tenant_id));
+
+ALTER FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_may_exit_franchise(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) IS 'The caller holds franchise.exit.approve on HQ (standard grant) and the franchise is terminated or expired (task 51).';
+
+--
 -- Name: offboarding_franchise_of(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
 --
 
@@ -10254,6 +10203,23 @@ ALTER FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) OWNER TO fn_core_i
 --
 
 COMMENT ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) IS 'The signed-in caller may change the tenant''s daily lead limit: HQ''s franchise permission on a tenant in scope (Milestone 1 task 23b).';
+
+--
+-- Name: caller_reads_staff_names(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN ((p_tenant_id IS NOT NULL) AND (app.person_id() IS NOT NULL) AND (EXISTS (SELECT 1 FROM (((core.role_grants g JOIN core.memberships m ON (((m.tenant_id = g.tenant_id) AND (m.id = g.membership_id)))) JOIN core.roles r ON ((r.id = g.role_id))) JOIN core.role_permissions rp ON (((rp.role_id = g.role_id) AND (rp.permission_code = 'core.membership.manage'::text)))) WHERE ((g.tenant_id = caller_reads_staff_names.p_tenant_id) AND (m.person_id = app.person_id()) AND (m.status = 'active'::text) AND (m.valid_from <= now()) AND ((m.valid_to IS NULL) OR (m.valid_to > now())) AND (g.status = 'approved'::text) AND (g.revoked_at IS NULL) AND (g.valid_from <= now()) AND ((g.valid_to IS NULL) OR (g.valid_to > now())) AND (g.scope_object_id IS NULL) AND (r.status = 'active'::text) AND (NOT ((r.scope_level <> 'self'::text) AND core.privileged_grants_suspended(app.person_id())))))));
+
+ALTER FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_reads_staff_names(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) IS 'The signed-in caller is current staff of the tenant and holds core.membership.manage on it: the staff list shows names (Milestone 2 task 4).';
 
 --
 -- Name: role_grantability; Type: TABLE; Schema: core; Owner: app_migrator
@@ -10616,6 +10582,65 @@ ALTER FUNCTION core.check_lifecycle_preconditions() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION core.check_lifecycle_preconditions() IS 'Row trigger: contracting needs a signed agreement; activation needs every franchise precondition and four eyes (task 21).';
+
+--
+-- Name: clear_invitation_email(uuid, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_dek uuid;
+BEGIN
+  SELECT i.email_dek_id INTO v_dek
+    FROM core.invitations i
+   WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id AND i.email_dek_id IS NOT NULL
+     AND (i.status <> 'pending' OR i.expires_at <= pg_catalog.now())
+     FOR UPDATE;
+  IF v_dek IS NULL THEN
+    RETURN NULL;
+  END IF;
+  UPDATE core.invitations i
+     SET email_enc = NULL, email_dek_id = NULL, row_version = i.row_version + 1,
+         updated_at = pg_catalog.now()
+   WHERE i.tenant_id = p_tenant_id AND i.id = p_invitation_id;
+  RETURN v_dek;
+END
+$$;
+
+ALTER FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) IS 'Clears an ended invitation''s encrypted address and returns its key id to destroy (Milestone 2 task 3).';
+
+--
+-- Name: clear_invitation_email_on_erasure(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.clear_invitation_email_on_erasure() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.email_hmac IS DISTINCT FROM OLD.email_hmac THEN
+    NEW.email_enc := NULL;
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.clear_invitation_email_on_erasure() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION clear_invitation_email_on_erasure(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.clear_invitation_email_on_erasure() IS 'Row trigger: clears the encrypted address when an erasure replaces the email blind index (Milestone 2 task 3).';
 
 --
 -- Name: confirm_privileged_removal_suspension(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -11708,6 +11733,23 @@ ALTER FUNCTION core.erased_membership_guard() OWNER TO fn_core_identity;
 COMMENT ON FUNCTION core.erased_membership_guard() IS 'Refuses a membership for an erased person (task 46, security review of PR #91).';
 
 --
+-- Name: exit_tenants(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.exit_tenants(p_tenant_id uuid) RETURNS uuid[]
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT COALESCE(array_agg(c.descendant_id), ARRAY[]::uuid[]) AS "coalesce" FROM (core.tenant_closure c JOIN core.tenants t ON ((t.id = c.descendant_id))) WHERE ((c.ancestor_id = exit_tenants.p_tenant_id) AND (EXISTS (SELECT 1 FROM core.tenants f WHERE ((f.id = exit_tenants.p_tenant_id) AND (f.type = 'franchise'::text)))) AND ((c.descendant_id = exit_tenants.p_tenant_id) OR (t.type = 'centre'::text))));
+
+ALTER FUNCTION core.exit_tenants(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION exit_tenants(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.exit_tenants(p_tenant_id uuid) IS 'A franchise and its centres, nothing else (the exit of a franchise, task 51).';
+
+--
 -- Name: expire_data_exports(integer); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -11848,40 +11890,6 @@ ALTER FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) 
 --
 
 COMMENT ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) IS 'The service principal of a Keycloak client, for the sign-in guard (4.1, IDN-9).';
-
---
--- Name: tenant_under_ended_franchise(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
---
-
-CREATE FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN (EXISTS (SELECT 1 FROM (core.tenant_closure c JOIN core.tenants t ON ((t.id = c.ancestor_id))) WHERE ((c.descendant_id = tenant_under_ended_franchise.p_tenant_id) AND (t.type = 'franchise'::text) AND (t.status = ANY (ARRAY['terminated'::text, 'expired'::text, 'exited'::text])))));
-
-ALTER FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) OWNER TO fn_core_tenancy;
-
---
--- Name: FUNCTION tenant_under_ended_franchise(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
---
-
-COMMENT ON FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) IS 'Whether a tenant is or is below a terminated, expired or exited franchise, not a master franchise (task 51).';
-
---
--- Name: franchise_ended_for(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
---
-
-CREATE FUNCTION core.franchise_ended_for(p_tenant_id uuid) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN ((p_tenant_id IS NOT NULL) AND core.tenant_under_ended_franchise(p_tenant_id));
-
-ALTER FUNCTION core.franchise_ended_for(p_tenant_id uuid) OWNER TO fn_core_tenancy;
-
---
--- Name: FUNCTION franchise_ended_for(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
---
-
-COMMENT ON FUNCTION core.franchise_ended_for(p_tenant_id uuid) IS 'Whether a tenant is or is below an ended franchise, for admissions (task M2-10).';
 
 --
 -- Name: franchise_exit_members(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
@@ -12551,6 +12559,54 @@ ALTER FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea
 COMMENT ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) IS 'Sets the signed-in applicant''s identity HMAC at submission (task 25, D14, D23): active persons with a live application only.';
 
 --
+-- Name: invitation_email_facts(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.invitation_email_facts(p_invitation_id uuid) RETURNS TABLE(tenant_id_out uuid, live_out boolean, email_enc_out bytea, email_dek_id_out uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT i.tenant_id,
+         i.status = 'pending' AND i.expires_at > pg_catalog.now() AND i.email_enc IS NOT NULL,
+         i.email_enc, i.email_dek_id
+    FROM core.invitations i
+   WHERE i.id = p_invitation_id AND i.tenant_id = ANY (app.tenant_ids())
+$$;
+
+ALTER FUNCTION core.invitation_email_facts(p_invitation_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION invitation_email_facts(p_invitation_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.invitation_email_facts(p_invitation_id uuid) IS 'Whether an invitation in the job''s tenant is still live, and its encrypted address (Milestone 2 task 3).';
+
+--
+-- Name: invitation_emails_to_clear(uuid, uuid, integer); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) RETURNS TABLE(tenant_id uuid, invitation_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT i.tenant_id, i.id
+    FROM core.invitations i
+   WHERE i.email_dek_id IS NOT NULL
+     AND (i.status <> 'pending' OR i.expires_at <= pg_catalog.now())
+     AND (p_after_tenant IS NULL OR (i.tenant_id, i.id) > (p_after_tenant, p_after_id))
+   ORDER BY i.tenant_id, i.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
+$$;
+
+ALTER FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) IS 'Ended invitations that still hold an encrypted address, in key order (Milestone 2 task 3).';
+
+--
 -- Name: invite_member(uuid, text, text, bytea, integer, bytea); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
 --
 
@@ -12592,6 +12648,76 @@ ALTER FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p
 --
 
 COMMENT ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) IS 'Creates an invitation (core.membership.manage); stores only the token hash (IDN-12).';
+
+--
+-- Name: invite_member_v2(uuid, text, text, bytea, integer, bytea, uuid); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_id uuid := app.uuidv7();
+BEGIN
+  IF v_me IS NULL THEN
+    RAISE EXCEPTION 'core.sign_in_required: sign in first' USING ERRCODE = '42501';
+  END IF;
+  IF p_tenant_id IS NULL OR NOT (p_tenant_id = ANY (app.tenant_ids()) OR app.scope_all()) THEN
+    RAISE EXCEPTION 'core.tenant_out_of_scope: the tenant is not in the caller''s scope'
+      USING ERRCODE = '42501';
+  END IF;
+  IF NOT core.has_permission(v_me, p_tenant_id, 'core.membership.manage')
+     OR (p_kind = 'owner'
+         AND NOT core.has_permission(v_me, app.hq_tenant_id(), 'core.membership.manage')) THEN
+    RAISE EXCEPTION 'core.permission_denied: the caller may not invite members here'
+      USING ERRCODE = '42501';
+  END IF;
+  -- The address is required now: every new invitation is emailed (the row
+  -- trigger refuses it too; checked here for a clear error first).
+  IF p_email_enc IS NULL OR pg_catalog.length(p_email_enc) = 0 OR p_email_dek_id IS NULL THEN
+    RAISE EXCEPTION 'core.invitation_invalid: an invitation needs its encrypted address'
+      USING ERRCODE = '22023';
+  END IF;
+  -- Every invitation now sends a mandatory email to an address the caller
+  -- types in, so it is limited per day (security review finding 2, OWASP
+  -- API4): per inviter, per tenant, and per address in the tenant. The
+  -- lock makes concurrent invitations of one inviter count each other.
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('core.invite_member:' || v_me::text, 0));
+  IF (SELECT pg_catalog.count(*) FROM core.invitations i
+       WHERE i.invited_by = v_me AND i.created_at > pg_catalog.now() - interval '1 day') >= 50
+     OR (SELECT pg_catalog.count(*) FROM core.invitations i
+          WHERE i.tenant_id = p_tenant_id
+            AND i.created_at > pg_catalog.now() - interval '1 day') >= 200
+     OR (SELECT pg_catalog.count(*) FROM core.invitations i
+          WHERE i.tenant_id = p_tenant_id AND i.email_hmac = p_email_hmac
+            AND i.created_at > pg_catalog.now() - interval '1 day') >= 3 THEN
+    RAISE EXCEPTION 'core.invitation_rate_limited: too many invitations today'
+      USING ERRCODE = '54000';
+  END IF;
+  INSERT INTO core.invitations (tenant_id, id, kind, title, email_hmac, email_hmac_key_version,
+                                token_sha256, invited_by, expires_at, email_enc, email_dek_id)
+  VALUES (p_tenant_id, v_id, p_kind, p_title, p_email_hmac, p_email_hmac_key_version,
+          -- A token hash nobody knows: the email job replaces it with the
+          -- hash of the token it sends, so the caller never picks a token.
+          pg_catalog.sha256(pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                            || pg_catalog.uuid_send(pg_catalog.gen_random_uuid())),
+          v_me, pg_catalog.now() + interval '7 days', p_email_enc,
+          p_email_dek_id);
+  PERFORM core.write_identity_audit(p_tenant_id, 'admin', 'core.invitation.created',
+                                    'core.invitation', v_id, NULL, NULL);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) IS 'Creates an invitation (core.membership.manage, limited per day) with its encrypted address for the invitation email; its token is made only by the email job (IDN-12; Milestone 2 task 3).';
 
 --
 -- Name: is_eligible_removal_approver(uuid); Type: FUNCTION; Schema: core; Owner: app_migrator
@@ -12687,6 +12813,39 @@ ALTER FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text,
 --
 
 COMMENT ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) IS 'Session denylist and per-account cut-off by last sign-in, auth_time (task 3 review B1, IDN-4).';
+
+--
+-- Name: issue_invitation_token(uuid, bytea, integer); Type: FUNCTION; Schema: core; Owner: fn_core_memberships
+--
+
+CREATE FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_token_sha256 IS NULL OR pg_catalog.length(p_token_sha256) <> 32 THEN
+    RAISE EXCEPTION 'core.invitation_invalid: a token hash is 32 bytes' USING ERRCODE = '22023';
+  END IF;
+  IF p_attempt IS NULL OR p_attempt < 1 THEN
+    RAISE EXCEPTION 'core.invitation_invalid: an attempt number is positive' USING ERRCODE = '22023';
+  END IF;
+  UPDATE core.invitations i
+     SET token_sha256 = p_token_sha256, token_attempt = p_attempt,
+         row_version = i.row_version + 1, updated_at = pg_catalog.now()
+   WHERE i.id = p_invitation_id AND i.tenant_id = ANY (app.tenant_ids())
+     AND i.status = 'pending' AND i.expires_at > pg_catalog.now() AND i.email_enc IS NOT NULL
+     AND i.token_attempt < p_attempt;
+  RETURN FOUND;
+END
+$$;
+
+ALTER FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) OWNER TO fn_core_memberships;
+
+--
+-- Name: FUNCTION issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer); Type: COMMENT; Schema: core; Owner: fn_core_memberships
+--
+
+COMMENT ON FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) IS 'Stores the SHA-256 of a fresh one-time token for a live invitation in the job''s tenant (Milestone 2 task 3).';
 
 --
 -- Name: issue_offboarding_export_link(uuid, bytea); Type: FUNCTION; Schema: core; Owner: fn_core_identity
@@ -14339,59 +14498,6 @@ ALTER FUNCTION core.person_has_live_application(p_person_id uuid) OWNER TO fn_co
 COMMENT ON FUNCTION core.person_has_live_application(p_person_id uuid) IS 'Whether the person has a submitted, not withdrawn application (task 25 duplicate match).';
 
 --
--- Name: person_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
---
-
-CREATE FUNCTION privacy.person_on_hold(p_person_id uuid) RETURNS boolean
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  IF p_person_id IS NULL THEN
-    RETURN false;
-  END IF;
-  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
-  -- A hold of the person, or of a tenant handling one of their submitted
-  -- applications, withdrawn ones included (the tenant rule of
-  -- privacy.lead_on_hold(), task 24: a tenant hold keeps its applicants'
-  -- records as they are).
-  RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
-                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
-                    AND ((h.scope_type = 'person' AND h.scope_id = p_person_id)
-                         OR (h.scope_type = 'tenant'
-                             AND h.scope_id IN (SELECT a.handling_tenant_id
-                                                  FROM admissions.applications a
-                                                 WHERE a.person_id = p_person_id
-                                                   AND a.status <> 'draft'))));
-END
-$$;
-
-ALTER FUNCTION privacy.person_on_hold(p_person_id uuid) OWNER TO fn_privacy_requests;
-
---
--- Name: FUNCTION person_on_hold(p_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
---
-
-COMMENT ON FUNCTION privacy.person_on_hold(p_person_id uuid) IS 'Whether a person is under an active legal hold (task 25: held persons never match as duplicates; SEC-08).';
-
---
--- Name: person_held_for_admissions(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
---
-
-CREATE FUNCTION core.person_held_for_admissions(p_person_id uuid) RETURNS boolean
-    LANGUAGE sql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    RETURN privacy.person_on_hold(p_person_id);
-
-ALTER FUNCTION core.person_held_for_admissions(p_person_id uuid) OWNER TO fn_core_identity;
-
---
--- Name: FUNCTION person_held_for_admissions(p_person_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_identity
---
-
-COMMENT ON FUNCTION core.person_held_for_admissions(p_person_id uuid) IS 'Whether a legal hold covers a person (privacy.person_on_hold()), for the exit''s admissions step (task M2-10; SEC-08).';
-
---
 -- Name: person_holds_safeguarding_handle(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -15733,6 +15839,31 @@ ALTER FUNCTION core.refuse_exited_checkout() OWNER TO fn_core_tenancy;
 --
 
 COMMENT ON FUNCTION core.refuse_exited_checkout() IS 'Row trigger: refuses a new checkout under an exited franchise (task 52).';
+
+--
+-- Name: refuse_invitation_without_address(); Type: FUNCTION; Schema: core; Owner: app_migrator
+--
+
+CREATE FUNCTION core.refuse_invitation_without_address() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.email_enc IS NULL OR NEW.email_dek_id IS NULL THEN
+    RAISE EXCEPTION 'core.invitation_invalid: an invitation needs its encrypted address'
+      USING ERRCODE = '22023';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION core.refuse_invitation_without_address() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION refuse_invitation_without_address(); Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION core.refuse_invitation_without_address() IS 'Row trigger: refuses an invitation without its encrypted address (Milestone 2 task 3).';
 
 --
 -- Name: refuse_offboarded_resource(); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
@@ -17765,6 +17896,23 @@ ALTER FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id 
 COMMENT ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) IS 'Person, eligibility, existing account and encrypted name and email for the staff provisioning job (task 3).';
 
 --
+-- Name: student_may_change_own_enrolment(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
+--
+
+CREATE FUNCTION core.student_may_change_own_enrolment() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.roles r JOIN core.role_permissions rp ON ((rp.role_id = r.id))) WHERE ((r.code = 'student'::text) AND (r.scope_level = 'self'::text) AND (r.status = 'active'::text) AND (rp.permission_code = 'sis.enrolment.change_own'::text))));
+
+ALTER FUNCTION core.student_may_change_own_enrolment() OWNER TO fn_core_identity;
+
+--
+-- Name: FUNCTION student_may_change_own_enrolment(); Type: COMMENT; Schema: core; Owner: fn_core_identity
+--
+
+COMMENT ON FUNCTION core.student_may_change_own_enrolment() IS 'Whether the self-scope student role holds sis.enrolment.change_own in the catalog (Milestone 1 task 29b).';
+
+--
 -- Name: student_may_open_ticket(); Type: FUNCTION; Schema: core; Owner: fn_core_identity
 --
 
@@ -18029,6 +18177,23 @@ ALTER FUNCTION core.tenant_subtree(p_tenant_id uuid) OWNER TO fn_core_identity;
 --
 
 COMMENT ON FUNCTION core.tenant_subtree(p_tenant_id uuid) IS 'A tenant and every tenant below it (Milestone 1 task 55, the helpdesk queries).';
+
+--
+-- Name: tenant_under_ended_franchise(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_tenancy
+--
+
+CREATE FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (EXISTS (SELECT 1 FROM (core.tenant_closure c JOIN core.tenants t ON ((t.id = c.ancestor_id))) WHERE ((c.descendant_id = tenant_under_ended_franchise.p_tenant_id) AND (t.type = 'franchise'::text) AND (t.status = ANY (ARRAY['terminated'::text, 'expired'::text, 'exited'::text])))));
+
+ALTER FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) OWNER TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION tenant_under_ended_franchise(p_tenant_id uuid); Type: COMMENT; Schema: core; Owner: fn_core_tenancy
+--
+
+COMMENT ON FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) IS 'Whether a tenant is or is below a terminated, expired or exited franchise, not a master franchise (task 51).';
 
 --
 -- Name: ticket_handling_tenant(uuid); Type: FUNCTION; Schema: core; Owner: fn_core_grants
@@ -19349,6 +19514,29 @@ ALTER FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_acc
 --
 
 COMMENT ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) IS 'The provider clearing account through a statement''s last day, each posting dated by what it belongs to (FINF-05).';
+
+--
+-- Name: copy_invoice_line_intake(); Type: FUNCTION; Schema: finance; Owner: app_migrator
+--
+
+CREATE FUNCTION finance.copy_invoice_line_intake() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  NEW.intake_id := (SELECT fi.intake_id FROM finance.fee_items fi
+                     WHERE fi.tenant_id = NEW.fee_tenant_id AND fi.id = NEW.fee_item_id);
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION finance.copy_invoice_line_intake() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION copy_invoice_line_intake(); Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION finance.copy_invoice_line_intake() IS 'BEFORE INSERT trigger: an invoice line keeps its fee item''s intake (CMS-FIN-06, Milestone 2 task 8).';
 
 --
 -- Name: disable_offboarded_accounts(uuid); Type: FUNCTION; Schema: finance; Owner: fn_tenant_offboarding
@@ -22060,6 +22248,7 @@ CREATE TABLE finance.invoice_lines (
     student_award_id uuid,
     amount_minor bigint NOT NULL,
     tax_code_id uuid,
+    intake_id uuid,
     CONSTRAINT invoice_lines_amount_rule CHECK (((amount_minor >= 0) AND (amount_minor < '1000000000000000'::bigint) AND ((amount_minor)::numeric = (((quantity)::numeric * (unit_amount_minor)::numeric) - (discount_minor)::numeric)))),
     CONSTRAINT invoice_lines_discount_needs_award CHECK (((discount_minor = 0) OR (student_award_id IS NOT NULL))),
     CONSTRAINT invoice_lines_discount_range CHECK ((discount_minor >= 0)),
@@ -22161,6 +22350,12 @@ COMMENT ON COLUMN finance.invoice_lines.amount_minor IS 'class=confidential';
 --
 
 COMMENT ON COLUMN finance.invoice_lines.tax_code_id IS 'class=internal';
+
+--
+-- Name: COLUMN invoice_lines.intake_id; Type: COMMENT; Schema: finance; Owner: app_migrator
+--
+
+COMMENT ON COLUMN finance.invoice_lines.intake_id IS 'class=internal';
 
 --
 -- Name: invoice_total_minor(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -26424,20 +26619,34 @@ CREATE FUNCTION franchise.check_remediation_evidence() RETURNS trigger
 DECLARE
   v_case uuid;
   v_status text;
+  v_assigned text;
+  v_franchise boolean := franchise.remediation_franchise_writer(TG_RELID, NEW.tenant_id);
 BEGIN
-  IF NOT franchise.renewal_writer(TG_RELID, NEW.tenant_id) THEN
+  IF NOT v_franchise AND NOT franchise.renewal_writer(TG_RELID, NEW.tenant_id) THEN
     RETURN NEW;
   END IF;
   IF NEW.submitted_by IS DISTINCT FROM app.person_id() THEN
     RAISE EXCEPTION 'franchise.remediation_evidence_start: the caller submits the evidence'
       USING ERRCODE = '23514';
   END IF;
-  SELECT i.case_id, i.status INTO v_case, v_status FROM franchise.remediation_items i
+  -- The franchise's row lock sees only its open, franchise-assigned items
+  -- (its UPDATE policy); HQ's sees every item in its scope.
+  SELECT i.case_id, i.status, i.assigned_to INTO v_case, v_status, v_assigned
+    FROM franchise.remediation_items i
    WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.item_id
      FOR UPDATE;
-  IF NOT FOUND THEN
+  IF NOT FOUND OR (v_franchise AND v_assigned <> 'franchise') THEN
     RAISE EXCEPTION 'franchise.permission_denied: the item is not in the caller''s scope'
       USING ERRCODE = '42501';
+  END IF;
+  -- The franchise's evidence is its own checked upload in the tenant.
+  IF v_franchise AND NOT EXISTS (
+       SELECT 1 FROM core.files f
+        WHERE f.tenant_id = NEW.tenant_id AND f.id = NEW.file_id
+          AND f.purpose = 'franchise.remediation_evidence' AND f.status = 'available'
+          AND f.uploaded_by = app.person_id()) THEN
+    RAISE EXCEPTION 'franchise.evidence_not_checked: the evidence is the caller''s own checked upload'
+      USING ERRCODE = '23514';
   END IF;
   PERFORM franchise.lock_open_renewal_case(NEW.tenant_id, v_case);
   IF v_status <> 'open' THEN
@@ -26460,7 +26669,7 @@ ALTER FUNCTION franchise.check_remediation_evidence() OWNER TO app_migrator;
 -- Name: FUNCTION check_remediation_evidence(); Type: COMMENT; Schema: franchise; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION franchise.check_remediation_evidence() IS 'Row trigger before inserts: HQ submits evidence for an open item of an open case (task 50).';
+COMMENT ON FUNCTION franchise.check_remediation_evidence() IS 'Row trigger before inserts: HQ, or the franchise for its own assigned item, submits evidence for an open item of an open case (task 50).';
 
 --
 -- Name: check_remediation_item(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
@@ -26479,9 +26688,40 @@ BEGIN
     IF TG_OP <> 'UPDATE' OR OLD.escalated_at IS NOT NULL OR NEW.escalated_at IS NULL
        OR NEW.status IS DISTINCT FROM OLD.status OR NEW.due_on IS DISTINCT FROM OLD.due_on
        OR NEW.owner_person_id IS DISTINCT FROM OLD.owner_person_id
+       OR NEW.assigned_to IS DISTINCT FROM OLD.assigned_to
        OR NEW.closed_by IS DISTINCT FROM OLD.closed_by
        OR NEW.row_version IS DISTINCT FROM OLD.row_version THEN
       RAISE EXCEPTION 'franchise.remediation_item_fixed: the job only marks an overdue item escalated'
+        USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
+  -- The franchise: only an item assigned to it, only open -> evidence_submitted
+  -- on its own new evidence (the evidence trigger locked the open case).
+  IF franchise.remediation_franchise_writer(TG_RELID, NEW.tenant_id) THEN
+    IF TG_OP <> 'UPDATE' OR OLD.assigned_to <> 'franchise'
+       OR OLD.status <> 'open' OR NEW.status <> 'evidence_submitted'
+       OR NEW.case_id IS DISTINCT FROM OLD.case_id OR NEW.category IS DISTINCT FROM OLD.category
+       OR NEW.description IS DISTINCT FROM OLD.description
+       OR NEW.owner_person_id IS DISTINCT FROM OLD.owner_person_id
+       OR NEW.assigned_to IS DISTINCT FROM OLD.assigned_to
+       OR NEW.due_on IS DISTINCT FROM OLD.due_on OR NEW.created_by IS DISTINCT FROM OLD.created_by
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at
+       OR NEW.escalated_at IS DISTINCT FROM OLD.escalated_at
+       OR NEW.closed_by IS NOT NULL OR NEW.closed_at IS NOT NULL
+       OR NEW.close_evidence_id IS NOT NULL THEN
+      RAISE EXCEPTION 'franchise.permission_denied: the franchise only submits evidence for its own items'
+        USING ERRCODE = '42501';
+    END IF;
+    PERFORM franchise.lock_open_renewal_case(NEW.tenant_id, NEW.case_id);
+    SELECT e.id, e.submitted_by, e.submitted_at INTO v_latest
+      FROM franchise.remediation_evidence e
+     WHERE e.tenant_id = NEW.tenant_id AND e.item_id = NEW.id
+     ORDER BY e.submitted_at DESC, e.id DESC
+     LIMIT 1;
+    IF v_latest.id IS NULL OR v_latest.submitted_by IS DISTINCT FROM v_me
+       OR v_latest.submitted_at <= OLD.updated_at THEN
+      RAISE EXCEPTION 'franchise.remediation_evidence_missing: the caller submits evidence first'
         USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
@@ -26508,6 +26748,7 @@ BEGIN
   IF NEW.case_id IS DISTINCT FROM OLD.case_id OR NEW.category IS DISTINCT FROM OLD.category
      OR NEW.description IS DISTINCT FROM OLD.description
      OR NEW.owner_person_id IS DISTINCT FROM OLD.owner_person_id
+     OR NEW.assigned_to IS DISTINCT FROM OLD.assigned_to
      OR NEW.due_on IS DISTINCT FROM OLD.due_on OR NEW.created_by IS DISTINCT FROM OLD.created_by
      OR NEW.created_at IS DISTINCT FROM OLD.created_at
      OR NEW.escalated_at IS DISTINCT FROM OLD.escalated_at THEN
@@ -26561,7 +26802,7 @@ ALTER FUNCTION franchise.check_remediation_item() OWNER TO app_migrator;
 -- Name: FUNCTION check_remediation_item(); Type: COMMENT; Schema: franchise; Owner: app_migrator
 --
 
-COMMENT ON FUNCTION franchise.check_remediation_item() IS 'Row trigger before writes: HQ records items on an open case; evidence is accepted by another person (FMS-10, task 50).';
+COMMENT ON FUNCTION franchise.check_remediation_item() IS 'Row trigger before writes: HQ records items on an open case; the franchise submits evidence for its own items; evidence is accepted by another person (FMS-10, task 50).';
 
 --
 -- Name: check_renewal_case(); Type: FUNCTION; Schema: franchise; Owner: app_migrator
@@ -28137,6 +28378,35 @@ ALTER FUNCTION franchise.refuse_late_child_row() OWNER TO fn_core_refdata;
 COMMENT ON FUNCTION franchise.refuse_late_child_row() IS 'Child rows of approved reference rows arrive only with a new parent (task 1, B1).';
 
 --
+-- Name: remediation_franchise_writer(oid, uuid); Type: FUNCTION; Schema: franchise; Owner: app_migrator
+--
+
+CREATE FUNCTION franchise.remediation_franchise_writer(p_relid oid, p_tenant_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
+                       FROM pg_catalog.pg_class c WHERE c.oid = p_relid) THEN
+    RETURN false;
+  END IF;
+  RETURN app.person_id() IS NOT NULL
+    AND NOT (app.hq_tenant_id() = ANY (app.tenant_ids()))
+    AND p_tenant_id = ANY (app.tenant_ids())
+    AND core.caller_holds_remediation_permission(p_tenant_id,
+                                                 'franchise.remediation_evidence.submit');
+END
+$$;
+
+ALTER FUNCTION franchise.remediation_franchise_writer(p_relid oid, p_tenant_id uuid) OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION remediation_franchise_writer(p_relid oid, p_tenant_id uuid); Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION franchise.remediation_franchise_writer(p_relid oid, p_tenant_id uuid) IS 'True for a franchise caller who submits remediation evidence on the tenant (task 50, owner decision 2026-12-24).';
+
+--
 -- Name: renewal_milestone_due(date, date, date); Type: FUNCTION; Schema: franchise; Owner: app_migrator
 --
 
@@ -29506,6 +29776,42 @@ ALTER FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) OWNER TO f
 --
 
 COMMENT ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) IS 'Whether a converted lead is under an active legal hold of its person or its tenant (task 24, SEC-08).';
+
+--
+-- Name: person_on_hold(uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
+--
+
+CREATE FUNCTION privacy.person_on_hold(p_person_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF p_person_id IS NULL THEN
+    RETURN false;
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(738685, 24);
+  -- A hold of the person, or of a tenant handling one of their submitted
+  -- applications, withdrawn ones included (the tenant rule of
+  -- privacy.lead_on_hold(), task 24: a tenant hold keeps its applicants'
+  -- records as they are).
+  RETURN EXISTS (SELECT 1 FROM privacy.legal_holds h
+                  WHERE h.tenant_id = app.hq_tenant_id() AND h.released_at IS NULL
+                    AND ((h.scope_type = 'person' AND h.scope_id = p_person_id)
+                         OR (h.scope_type = 'tenant'
+                             AND h.scope_id IN (SELECT a.handling_tenant_id
+                                                  FROM admissions.applications a
+                                                 WHERE a.person_id = p_person_id
+                                                   AND a.status <> 'draft'))));
+END
+$$;
+
+ALTER FUNCTION privacy.person_on_hold(p_person_id uuid) OWNER TO fn_privacy_requests;
+
+--
+-- Name: FUNCTION person_on_hold(p_person_id uuid); Type: COMMENT; Schema: privacy; Owner: fn_privacy_requests
+--
+
+COMMENT ON FUNCTION privacy.person_on_hold(p_person_id uuid) IS 'Whether a person is under an active legal hold (task 25: held persons never match as duplicates; SEC-08).';
 
 --
 -- Name: purge_expired_export_packages(integer); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_retention
@@ -35803,6 +36109,174 @@ ALTER FUNCTION sis.add_course_enrollment(p_program_enrollment_id uuid, p_course_
 COMMENT ON FUNCTION sis.add_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid) IS 'The HQ registrar adds (or repeats) a course within the add window, its requisites, attempts and seats (CMS-SIS-03; task 29).';
 
 --
+-- Name: add_own_course_enrollment(uuid, uuid, uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.add_own_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.now();
+  v_enrollment record;
+  v_offering record;
+  v_course uuid;
+  v_open timestamptz;
+  v_add timestamptz;
+  v_entry record;
+  v_prior integer;
+  v_max integer;
+  v_section_capacity integer;
+  v_entry_id uuid;
+  v_id uuid;
+BEGIN
+  PERFORM sis.require_own_change();
+  SELECT e.student_id, e.status, e.program_version_id, e.enrolled_via_tenant_id INTO v_enrollment
+    FROM sis.program_enrollments e WHERE e.id = p_program_enrollment_id;
+  -- Another student's program enrollment is not found (no enumeration).
+  IF NOT FOUND OR v_enrollment.student_id IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'sis.program_enrollment_not_found: no such program enrollment'
+      USING ERRCODE = 'P0002';
+  END IF;
+  IF v_enrollment.status <> 'active' THEN
+    RAISE EXCEPTION 'sis.program_enrollment_not_active: the program enrollment is not active'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM sis.refuse_self_change_flood();
+  SELECT o.course_version_id, o.session_id, o.capacity INTO v_offering
+    FROM sis.course_offerings o WHERE o.id = p_course_offering_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.course_offering_not_found: no such offering' USING ERRCODE = 'P0002';
+  END IF;
+  v_course := sis.course_of_version(v_offering.course_version_id);
+  IF NOT sis.course_in_program(v_enrollment.program_version_id, v_course) THEN
+    RAISE EXCEPTION 'sis.course_not_in_program: the course is not part of the program version'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The offering's seats (advisory key 70).
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868570, pg_catalog.hashtext(p_course_offering_id::text));
+  -- A seat offered from the waitlist is taken up only while the offer is open.
+  IF p_waitlist_entry_id IS NOT NULL THEN
+    SELECT w.status, w.offer_expires_at INTO v_entry
+      FROM sis.waitlist_entries w
+     WHERE w.id = p_waitlist_entry_id AND w.student_id = v_enrollment.student_id
+       AND w.program_enrollment_id = p_program_enrollment_id
+       AND w.course_offering_id = p_course_offering_id
+       FOR UPDATE;
+    IF NOT FOUND OR v_entry.status <> 'offered' OR v_entry.offer_expires_at <= v_now THEN
+      RAISE EXCEPTION 'sis.waitlist_offer_not_open: no open waitlist offer for this offering'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    v_entry_id := p_waitlist_entry_id;
+  END IF;
+  -- The add window (CMS-SIS-03 deadlines); never a late-add override.
+  v_open := sis.course_session_date(v_offering.session_id, 'registration_open');
+  v_add := sis.course_session_date(v_offering.session_id, 'add_deadline');
+  IF v_add IS NULL OR sis.course_session_date(v_offering.session_id, 'drop_deadline') IS NULL THEN
+    RAISE EXCEPTION 'sis.deadlines_not_set: the session has no add_deadline and drop_deadline'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_open IS NOT NULL AND v_now < v_open THEN
+    RAISE EXCEPTION 'sis.registration_not_open: registration has not opened'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- An open waitlist offer never runs past the add deadline (its expiry).
+  IF v_now >= v_add AND v_entry_id IS NULL THEN
+    RAISE EXCEPTION 'sis.add_deadline_passed: the add deadline has passed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- No second active enrollment in the offering or the course.
+  PERFORM 1 FROM sis.course_enrollments c
+   WHERE c.status = 'enrolled'
+     AND ((c.student_id = v_enrollment.student_id AND c.course_offering_id = p_course_offering_id)
+          OR (c.program_enrollment_id = p_program_enrollment_id AND c.course_id = v_course));
+  IF FOUND THEN
+    RAISE EXCEPTION 'sis.course_enrollment_duplicate: the student is already enrolled in this course'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Repeats count attempts that counted, up to the program's academic rules.
+  SELECT pg_catalog.count(*) INTO v_prior FROM sis.course_enrollments c
+   WHERE c.program_enrollment_id = p_program_enrollment_id AND c.course_id = v_course
+     AND c.status IN ('withdrawn', 'completed');
+  SELECT r.max_course_attempts INTO v_max
+    FROM curriculum.program_versions v
+    JOIN curriculum.academic_rules_versions r ON r.id = v.academic_rules_version_id
+   WHERE v.id = v_enrollment.program_version_id;
+  IF v_max IS NULL OR v_prior + 1 > v_max THEN
+    RAISE EXCEPTION 'sis.attempt_limit_reached: no attempt of this course is left'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The curriculum's requisites; never a requisites override.
+  IF sis.unmet_requisite_groups(v_enrollment.student_id, v_offering.course_version_id,
+                                v_offering.session_id) > 0 THEN
+    RAISE EXCEPTION 'sis.requisites_not_met: a prerequisite, corequisite or antirequisite rule is not met'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The queue first: a freed seat goes to the oldest waiting entry.
+  IF v_entry_id IS NULL THEN
+    PERFORM sis.offer_waitlist_seats(p_course_offering_id, p_correlation_id);
+  END IF;
+  IF v_offering.capacity IS NOT NULL
+     AND sis.offering_seats_taken(p_course_offering_id, v_entry_id) >= v_offering.capacity THEN
+    RAISE EXCEPTION 'sis.offering_full: the offering has no free seat'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_section_id IS NOT NULL THEN
+    SELECT s.capacity INTO v_section_capacity
+      FROM sis.sections s WHERE s.id = p_section_id AND s.course_offering_id = p_course_offering_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'sis.section_not_in_offering: the section is not of this offering'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_section_capacity IS NOT NULL
+       AND (SELECT pg_catalog.count(*) FROM sis.section_memberships m
+             WHERE m.section_id = p_section_id AND m.valid_to IS NULL) >= v_section_capacity THEN
+      RAISE EXCEPTION 'sis.section_full: the section has no free seat'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF EXISTS (SELECT 1 FROM sis.sections s WHERE s.course_offering_id = p_course_offering_id) THEN
+    RAISE EXCEPTION 'sis.section_required: the offering has sections; name one'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- The delivering tenant as the registrar's step takes it.
+  -- TODO(M1-30): take it from the student's current delivering, successor
+  -- or teach-out link once the registrar's step does (data model 3.2).
+  INSERT INTO sis.course_enrollments (student_id, program_enrollment_id, course_offering_id,
+                                      course_id, course_version_id, session_id,
+                                      delivering_tenant_id, attempt_no, repeat_code,
+                                      waitlist_entry_id, created_by)
+  VALUES (v_enrollment.student_id, p_program_enrollment_id, p_course_offering_id, v_course,
+          v_offering.course_version_id, v_offering.session_id,
+          v_enrollment.enrolled_via_tenant_id, v_prior + 1,
+          CASE WHEN v_prior = 0 THEN 'first' ELSE 'repeat' END, v_entry_id, app.person_id())
+  RETURNING id INTO v_id;
+  IF p_section_id IS NOT NULL THEN
+    INSERT INTO sis.section_memberships (student_id, course_enrollment_id, section_id)
+    VALUES (v_enrollment.student_id, v_id, p_section_id);
+  END IF;
+  PERFORM sis.course_history(v_enrollment.student_id, 'sis.course_enrollment', v_id, NULL,
+                             'enrolled',
+                             CASE WHEN v_prior = 0 THEN 'first_attempt' ELSE 'repeat_attempt' END);
+  PERFORM sis.settle_course_waitlist(v_enrollment.student_id, p_program_enrollment_id, v_course,
+                                     p_course_offering_id, v_id, p_correlation_id);
+  PERFORM sis.course_audit('sis.course_enrollment.added',
+                           CASE WHEN v_prior = 0 THEN 'first_attempt' ELSE 'repeat_attempt' END,
+                           'sis.course_enrollment', v_id, v_enrollment.enrolled_via_tenant_id,
+                           v_enrollment.student_id, p_correlation_id);
+  PERFORM pg_catalog.set_config('sis.own_step', '', true);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION sis.add_own_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid) OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION add_own_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.add_own_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid) IS 'A student adds (or repeats) their own course within the add window, requisites, attempts and seats, never with an override (CMS-SIS-03; task 29b).';
+
+--
 -- Name: answer_transfer(uuid, boolean, text, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_transfers
 --
 
@@ -36561,6 +37035,35 @@ ALTER FUNCTION sis.course_audit(p_action text, p_reason_code text, p_target_type
 COMMENT ON FUNCTION sis.course_audit(p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_target_tenant_id uuid, p_student_id uuid, p_correlation_id uuid) IS 'Writes the HQ audit event of a course registration step (D12; task 29); for fn_sis_courses only.';
 
 --
+-- Name: course_enrollment_roster_state(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.course_enrollment_roster_state(p_course_enrollment_id uuid) RETURNS TABLE(course_enrollment_id uuid, tenant_id uuid, delivering_tenant_id uuid, student_id uuid, course_offering_id uuid, status text, section_id uuid, version bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT e.id, app.hq_tenant_id(), e.delivering_tenant_id, e.student_id, e.course_offering_id,
+         e.status,
+         (SELECT m.section_id FROM sis.section_memberships m
+           WHERE m.student_id = e.student_id AND m.course_enrollment_id = e.id
+             AND m.valid_to IS NULL
+           ORDER BY m.valid_from DESC LIMIT 1),
+         (SELECT pg_catalog.count(*) FROM sis.lms_events q
+           WHERE q.tenant_id = app.hq_tenant_id() AND q.aggregate_id = e.id)
+    FROM sis.course_enrollments e
+   WHERE e.id = p_course_enrollment_id
+     AND app.hq_tenant_id() = ANY (app.tenant_ids())
+$$;
+
+ALTER FUNCTION sis.course_enrollment_roster_state(p_course_enrollment_id uuid) OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION course_enrollment_roster_state(p_course_enrollment_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.course_enrollment_roster_state(p_course_enrollment_id uuid) IS 'The roster facts and their version of one course enrollment, for HQ (Milestone 2 task 16).';
+
+--
 -- Name: course_history(uuid, text, uuid, text, text, text); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -36757,6 +37260,30 @@ ALTER FUNCTION sis.course_of_version(p_course_version_id uuid) OWNER TO fn_sis_c
 --
 
 COMMENT ON FUNCTION sis.course_of_version(p_course_version_id uuid) IS 'The course of a course version (task 29); for fn_sis_courses only.';
+
+--
+-- Name: course_offering_lms_state(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.course_offering_lms_state(p_course_offering_id uuid) RETURNS TABLE(course_offering_id uuid, tenant_id uuid, course_version_id uuid, session_id uuid, delivery_mode text, version bigint)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT o.id, app.hq_tenant_id(), o.course_version_id, o.session_id, o.delivery_mode,
+         (SELECT pg_catalog.count(*) FROM sis.lms_events q
+           WHERE q.tenant_id = app.hq_tenant_id() AND q.aggregate_id = o.id)
+    FROM sis.course_offerings o
+   WHERE o.id = p_course_offering_id
+     AND app.hq_tenant_id() = ANY (app.tenant_ids())
+$$;
+
+ALTER FUNCTION sis.course_offering_lms_state(p_course_offering_id uuid) OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION course_offering_lms_state(p_course_offering_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.course_offering_lms_state(p_course_offering_id uuid) IS 'The delivery facts and their version of one course offering, for HQ (Milestone 2 task 16).';
 
 --
 -- Name: session_dates; Type: TABLE; Schema: sis; Owner: app_migrator
@@ -37459,6 +37986,91 @@ ALTER FUNCTION sis.end_franchise_student_links(p_tenant_id uuid, p_successor_ten
 COMMENT ON FUNCTION sis.end_franchise_student_links(p_tenant_id uuid, p_successor_tenant_id uuid, p_teach_out_plan_id uuid, p_correlation_id uuid) IS 'Moves every student of an ended franchise and its centres to the teach-out successor (HQ): a teach-out link opens, the franchise links close; academic rows untouched (FMS-10, REG-06; task 51).';
 
 --
+-- Name: end_own_course_enrollment(uuid, text, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.end_own_course_enrollment(p_course_enrollment_id uuid, p_action text, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.now();
+  v_owner record;
+  v_current record;
+  v_drop timestamptz;
+  v_last timestamptz;
+  v_to text;
+BEGIN
+  PERFORM sis.require_own_change();
+  IF p_action IS NULL OR p_action NOT IN ('drop_course', 'withdraw') THEN
+    RAISE EXCEPTION 'sis.request_invalid: unknown step' USING ERRCODE = '22023';
+  END IF;
+  SELECT c.course_offering_id, c.student_id INTO v_owner
+    FROM sis.course_enrollments c WHERE c.id = p_course_enrollment_id;
+  -- Another student's enrollment is not found (no enumeration).
+  IF NOT FOUND OR v_owner.student_id IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'sis.course_enrollment_not_found: no such course enrollment'
+      USING ERRCODE = 'P0002';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868570,
+                                           pg_catalog.hashtext(v_owner.course_offering_id::text));
+  SELECT c.session_id, c.status, c.delivering_tenant_id INTO v_current
+    FROM sis.course_enrollments c WHERE c.id = p_course_enrollment_id FOR UPDATE;
+  -- The lock sees only an active enrollment (the owner's update policy).
+  IF NOT FOUND OR v_current.status IS DISTINCT FROM 'enrolled' THEN
+    RAISE EXCEPTION 'sis.course_enrollment_not_active: the course enrollment has ended'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  v_drop := sis.course_session_date(v_current.session_id, 'drop_deadline');
+  v_last := sis.course_session_date(v_current.session_id, 'last_withdrawal');
+  IF p_action = 'drop_course' THEN
+    IF v_drop IS NULL THEN
+      RAISE EXCEPTION 'sis.deadlines_not_set: the session has no drop_deadline'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_now >= v_drop THEN
+      RAISE EXCEPTION 'sis.drop_deadline_passed: the drop_deadline has passed; withdraw instead'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    v_to := 'dropped';
+  ELSE
+    IF v_drop IS NULL OR v_last IS NULL THEN
+      RAISE EXCEPTION 'sis.deadlines_not_set: the session has no drop_deadline or last_withdrawal'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_now < v_drop THEN
+      RAISE EXCEPTION 'sis.withdrawal_before_drop_deadline: before the drop_deadline, remove the course instead'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF v_now >= v_last THEN
+      RAISE EXCEPTION 'sis.withdrawal_deadline_passed: the last withdrawal date has passed'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    v_to := 'withdrawn';
+  END IF;
+  UPDATE sis.course_enrollments SET status = v_to, ended_at = v_now
+   WHERE id = p_course_enrollment_id;
+  UPDATE sis.section_memberships SET valid_to = v_now
+   WHERE course_enrollment_id = p_course_enrollment_id AND valid_to IS NULL;
+  PERFORM sis.course_history(v_owner.student_id, 'sis.course_enrollment', p_course_enrollment_id,
+                             'enrolled', v_to, 'student_request');
+  PERFORM sis.course_audit('sis.course_enrollment.' || v_to, 'student_request',
+                           'sis.course_enrollment', p_course_enrollment_id,
+                           v_current.delivering_tenant_id, v_owner.student_id, p_correlation_id);
+  PERFORM sis.offer_waitlist_seats(v_owner.course_offering_id, p_correlation_id);
+  PERFORM pg_catalog.set_config('sis.own_step', '', true);
+END
+$$;
+
+ALTER FUNCTION sis.end_own_course_enrollment(p_course_enrollment_id uuid, p_action text, p_correlation_id uuid) OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION end_own_course_enrollment(p_course_enrollment_id uuid, p_action text, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.end_own_course_enrollment(p_course_enrollment_id uuid, p_action text, p_correlation_id uuid) IS 'A student removes their own course before the drop_deadline or withdraws until the last withdrawal date (CMS-SIS-03; task 29b).';
+
+--
 -- Name: enroll_accepted_application(uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
 --
 
@@ -37600,39 +38212,6 @@ ALTER FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_
 --
 
 COMMENT ON FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid) IS 'Turns an accepted, ready application into the student record, its program enrollment, history and delivering link, once (CMS-ADM-05; task 28).';
-
---
--- Name: enrolled_application_ids(uuid, uuid[]); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
---
-
-CREATE FUNCTION sis.enrolled_application_ids(p_tenant_id uuid, p_application_ids uuid[]) RETURNS SETOF uuid
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  -- Only the operator of this franchise's exit (franchise.exit.approve on
-  -- HQ, the franchise ended), as every exit step (D3).
-  IF core.caller_exit_tenants(p_tenant_id) IS NULL THEN
-    RAISE EXCEPTION 'sis.permission_denied: only the exit operator asks which applications are enrolled'
-      USING ERRCODE = '42501';
-  END IF;
-  IF pg_catalog.cardinality(p_application_ids) > 5000 THEN
-    RAISE EXCEPTION 'sis.input_too_large: at most 5000 application ids'
-      USING ERRCODE = '22023';
-  END IF;
-  RETURN QUERY
-    SELECT DISTINCT e.application_id FROM sis.program_enrollments e
-     WHERE e.application_id = ANY (COALESCE(p_application_ids, ARRAY[]::uuid[]));
-END
-$$;
-
-ALTER FUNCTION sis.enrolled_application_ids(p_tenant_id uuid, p_application_ids uuid[]) OWNER TO fn_sis_enrollment;
-
---
--- Name: FUNCTION enrolled_application_ids(p_tenant_id uuid, p_application_ids uuid[]); Type: COMMENT; Schema: sis; Owner: fn_sis_enrollment
---
-
-COMMENT ON FUNCTION sis.enrolled_application_ids(p_tenant_id uuid, p_application_ids uuid[]) IS 'The given application ids that have a program enrollment, for the exit operator (task M2-10).';
 
 --
 -- Name: enrollment_alert(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
@@ -38824,6 +39403,113 @@ ALTER FUNCTION sis.join_course_waitlist(p_program_enrollment_id uuid, p_course_o
 COMMENT ON FUNCTION sis.join_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid) IS 'The HQ registrar puts a student on the waitlist of a full offering within the add window (task 29).';
 
 --
+-- Name: join_own_course_waitlist(uuid, uuid, uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.join_own_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_now timestamptz := pg_catalog.now();
+  v_enrollment record;
+  v_offering record;
+  v_course uuid;
+  v_open timestamptz;
+  v_add timestamptz;
+  v_id uuid;
+BEGIN
+  PERFORM sis.require_own_change();
+  SELECT e.student_id, e.status, e.program_version_id, e.enrolled_via_tenant_id INTO v_enrollment
+    FROM sis.program_enrollments e WHERE e.id = p_program_enrollment_id;
+  -- Another student's program enrollment is not found (no enumeration).
+  IF NOT FOUND OR v_enrollment.student_id IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'sis.program_enrollment_not_found: no such program enrollment'
+      USING ERRCODE = 'P0002';
+  END IF;
+  IF v_enrollment.status <> 'active' THEN
+    RAISE EXCEPTION 'sis.program_enrollment_not_active: the program enrollment is not active'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM sis.refuse_self_change_flood();
+  SELECT o.course_version_id, o.session_id, o.capacity INTO v_offering
+    FROM sis.course_offerings o WHERE o.id = p_course_offering_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'sis.course_offering_not_found: no such offering' USING ERRCODE = 'P0002';
+  END IF;
+  v_course := sis.course_of_version(v_offering.course_version_id);
+  IF NOT sis.course_in_program(v_enrollment.program_version_id, v_course) THEN
+    RAISE EXCEPTION 'sis.course_not_in_program: the course is not part of the program version'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868570, pg_catalog.hashtext(p_course_offering_id::text));
+  v_open := sis.course_session_date(v_offering.session_id, 'registration_open');
+  v_add := sis.course_session_date(v_offering.session_id, 'add_deadline');
+  IF v_add IS NULL THEN
+    RAISE EXCEPTION 'sis.deadlines_not_set: the session has no add deadline'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF (v_open IS NOT NULL AND v_now < v_open) THEN
+    RAISE EXCEPTION 'sis.registration_not_open: registration has not opened'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_now >= v_add THEN
+    RAISE EXCEPTION 'sis.add_deadline_passed: the add deadline has passed'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM 1 FROM sis.course_enrollments c
+   WHERE c.status = 'enrolled'
+     AND ((c.student_id = v_enrollment.student_id AND c.course_offering_id = p_course_offering_id)
+          OR (c.program_enrollment_id = p_program_enrollment_id AND c.course_id = v_course));
+  IF FOUND THEN
+    RAISE EXCEPTION 'sis.course_enrollment_duplicate: the student is already enrolled in this course'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM 1 FROM sis.waitlist_entries w
+   WHERE w.student_id = v_enrollment.student_id AND w.course_offering_id = p_course_offering_id
+     AND w.status IN ('waiting', 'offered');
+  IF FOUND THEN
+    RAISE EXCEPTION 'sis.waitlist_entry_duplicate: the student already waits for this offering'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Only a full offering has a queue.
+  IF v_offering.capacity IS NULL
+     OR sis.offering_seats_taken(p_course_offering_id, NULL) < v_offering.capacity THEN
+    RAISE EXCEPTION 'sis.seats_available: the offering has free seats; add the course'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_section_id IS NOT NULL THEN
+    PERFORM 1 FROM sis.sections s
+     WHERE s.id = p_section_id AND s.course_offering_id = p_course_offering_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'sis.section_not_in_offering: the section is not of this offering'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  INSERT INTO sis.waitlist_entries (student_id, program_enrollment_id, course_offering_id,
+                                    section_id, created_by)
+  VALUES (v_enrollment.student_id, p_program_enrollment_id, p_course_offering_id, p_section_id,
+          app.person_id())
+  RETURNING id INTO v_id;
+  PERFORM sis.course_history(v_enrollment.student_id, 'sis.waitlist_entry', v_id, NULL, 'waiting',
+                             'offering_full');
+  PERFORM sis.course_audit('sis.waitlist_entry.joined', 'offering_full', 'sis.waitlist_entry', v_id,
+                           v_enrollment.enrolled_via_tenant_id, v_enrollment.student_id,
+                           p_correlation_id);
+  PERFORM pg_catalog.set_config('sis.own_step', '', true);
+  RETURN v_id;
+END
+$$;
+
+ALTER FUNCTION sis.join_own_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid) OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION join_own_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.join_own_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid) IS 'A student joins the waitlist of a full offering within the add window (task 29b).';
+
+--
 -- Name: letter_facts_sha256(uuid, text, text, text, integer, text, text, text, date, integer, date); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
 --
 
@@ -39429,6 +40115,26 @@ ALTER FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) OWNER
 --
 
 COMMENT ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) IS 'Marks a window alert published after its core outbox event (task 28c worker).';
+
+--
+-- Name: mark_lms_event_published(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.mark_lms_event_published(p_tenant_id uuid, p_event_id uuid) RETURNS void
+    LANGUAGE sql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  UPDATE sis.lms_events SET published_at = pg_catalog.now()
+   WHERE tenant_id = p_tenant_id AND id = p_event_id AND published_at IS NULL
+$$;
+
+ALTER FUNCTION sis.mark_lms_event_published(p_tenant_id uuid, p_event_id uuid) OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION mark_lms_event_published(p_tenant_id uuid, p_event_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.mark_lms_event_published(p_tenant_id uuid, p_event_id uuid) IS 'Marks a campus-to-learning event published (Milestone 2 task 16).';
 
 --
 -- Name: mark_transfer_notice_published(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_transfers
@@ -40245,6 +40951,28 @@ ALTER FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_accepted
 COMMENT ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) IS 'One page of accepted applications, flagged when still without an enrollment and their intake has not ended, for the worker''s repair sweep (task 28).';
 
 --
+-- Name: pending_lms_events(integer); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.pending_lms_events(p_limit integer) RETURNS TABLE(event_id uuid, tenant_id uuid, event text, aggregate_id uuid)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT q.id, q.tenant_id, q.event, q.aggregate_id FROM sis.lms_events q
+   WHERE q.published_at IS NULL
+   ORDER BY q.created_at, q.id
+   LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500)
+$$;
+
+ALTER FUNCTION sis.pending_lms_events(p_limit integer) OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION pending_lms_events(p_limit integer); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.pending_lms_events(p_limit integer) IS 'Unpublished campus-to-learning events for the worker (Milestone 2 task 16).';
+
+--
 -- Name: pending_transfer_notices(integer); Type: FUNCTION; Schema: sis; Owner: fn_sis_transfers
 --
 
@@ -40345,6 +41073,44 @@ ALTER FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) OWNER TO fn_s
 --
 
 COMMENT ON FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) IS 'Retention purge of sis.idempotency_keys (OBX-6): deletes up to p_limit expired rows.';
+
+--
+-- Name: queue_lms_event(); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.queue_lms_event() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_TABLE_NAME = 'course_offerings' THEN
+    INSERT INTO sis.lms_events (tenant_id, event, aggregate_id)
+    VALUES (app.hq_tenant_id(), 'offering_opened', NEW.id);
+  ELSIF TG_TABLE_NAME = 'course_enrollments' THEN
+    IF TG_OP = 'INSERT' THEN
+      INSERT INTO sis.lms_events (tenant_id, event, aggregate_id)
+      VALUES (app.hq_tenant_id(), 'enrollment_created', NEW.id);
+    ELSIF NEW.status IS DISTINCT FROM OLD.status THEN
+      INSERT INTO sis.lms_events (tenant_id, event, aggregate_id)
+      VALUES (app.hq_tenant_id(), 'enrollment_changed', NEW.id);
+    END IF;
+  ELSIF TG_TABLE_NAME = 'section_memberships' THEN
+    IF TG_OP = 'INSERT' OR NEW.valid_to IS DISTINCT FROM OLD.valid_to THEN
+      INSERT INTO sis.lms_events (tenant_id, event, aggregate_id)
+      VALUES (app.hq_tenant_id(), 'enrollment_changed', NEW.course_enrollment_id);
+    END IF;
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+ALTER FUNCTION sis.queue_lms_event() OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION queue_lms_event(); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.queue_lms_event() IS 'Queues one campus-to-learning event per course enrollment, membership or offering change (Milestone 2 task 16).';
 
 --
 -- Name: raise_enrollment_alert(uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_enrollment
@@ -40622,6 +41388,35 @@ ALTER FUNCTION sis.refuse_own_record(p_student_id uuid) OWNER TO fn_sis_courses;
 --
 
 COMMENT ON FUNCTION sis.refuse_own_record(p_student_id uuid) IS 'Refuses a registrar step on the caller''s own student record (task 29); for fn_sis_courses only.';
+
+--
+-- Name: refuse_self_change_flood(); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.refuse_self_change_flood() RETURNS void
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF (SELECT pg_catalog.count(*) FROM sis.course_enrollments c
+       WHERE c.student_id = app.person_id() AND c.created_by = app.person_id()
+         AND c.created_at > pg_catalog.now() - interval '24 hours')
+     + (SELECT pg_catalog.count(*) FROM sis.waitlist_entries w
+         WHERE w.student_id = app.person_id() AND w.created_by = app.person_id()
+           AND w.created_at > pg_catalog.now() - interval '24 hours') >= 20 THEN
+    RAISE EXCEPTION 'sis.self_change_limit: at most 20 own adds and waitlist places a day'
+      USING ERRCODE = 'check_violation';
+  END IF;
+END
+$$;
+
+ALTER FUNCTION sis.refuse_self_change_flood() OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION refuse_self_change_flood(); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.refuse_self_change_flood() IS 'Refuses a 21st own add or waitlist place in 24 hours (task 29b, security review); for fn_sis_courses only.';
 
 --
 -- Name: reject_enrolment_letter(uuid, integer, text); Type: FUNCTION; Schema: sis; Owner: fn_sis_letters
@@ -40916,6 +41711,32 @@ ALTER FUNCTION sis.request_transfer(p_program_enrollment_id uuid, p_to_tenant_id
 --
 
 COMMENT ON FUNCTION sis.request_transfer(p_program_enrollment_id uuid, p_to_tenant_id uuid, p_correlation_id uuid) IS 'The HQ registrar requests a transfer of an active program enrollment to another franchise (OPS-06; task 30).';
+
+--
+-- Name: require_own_change(); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.require_own_change() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- IS NOT TRUE: a NULL answer fails closed.
+  IF app.person_id() IS NULL OR core.student_may_change_own_enrolment() IS NOT TRUE THEN
+    RAISE EXCEPTION 'sis.permission_denied: students change only their own registration'
+      USING ERRCODE = '42501';
+  END IF;
+  PERFORM pg_catalog.set_config('sis.own_step', app.person_id()::text, true);
+END
+$$;
+
+ALTER FUNCTION sis.require_own_change() OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION require_own_change(); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.require_own_change() IS 'Refuses unless a signed-in person acts and the student role holds sis.enrolment.change_own (task 29b); for fn_sis_courses only.';
 
 --
 -- Name: require_registrar(); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
@@ -41729,6 +42550,56 @@ ALTER FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) OWNER TO fn
 --
 
 COMMENT ON FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) IS 'Public check of an enrolment letter reference: valid, revoked or unknown, nothing else (task 58).';
+
+--
+-- Name: withdraw_own_waitlist_entry(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
+--
+
+CREATE FUNCTION sis.withdraw_own_waitlist_entry(p_waitlist_entry_id uuid, p_correlation_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_owner record;
+  v_entry record;
+BEGIN
+  PERFORM sis.require_own_change();
+  SELECT w.course_offering_id, w.student_id INTO v_owner
+    FROM sis.waitlist_entries w WHERE w.id = p_waitlist_entry_id;
+  -- Another student's place is not found (no enumeration).
+  IF NOT FOUND OR v_owner.student_id IS DISTINCT FROM app.person_id() THEN
+    RAISE EXCEPTION 'sis.waitlist_entry_not_found: no such waitlist entry' USING ERRCODE = 'P0002';
+  END IF;
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868570,
+                                           pg_catalog.hashtext(v_owner.course_offering_id::text));
+  SELECT w.status INTO v_entry
+    FROM sis.waitlist_entries w WHERE w.id = p_waitlist_entry_id FOR UPDATE;
+  -- The lock sees only a live entry (the owner's update policy).
+  IF NOT FOUND OR v_entry.status NOT IN ('waiting', 'offered') THEN
+    RAISE EXCEPTION 'sis.waitlist_entry_not_live: the waitlist entry has ended'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  UPDATE sis.waitlist_entries SET status = 'withdrawn', decided_at = pg_catalog.now()
+   WHERE id = p_waitlist_entry_id;
+  PERFORM sis.course_history(v_owner.student_id, 'sis.waitlist_entry', p_waitlist_entry_id,
+                             v_entry.status, 'withdrawn', 'student_request');
+  PERFORM sis.course_audit('sis.waitlist_entry.withdrawn', 'student_request', 'sis.waitlist_entry',
+                           p_waitlist_entry_id, app.hq_tenant_id(), v_owner.student_id,
+                           p_correlation_id);
+  IF v_entry.status = 'offered' THEN
+    PERFORM sis.offer_waitlist_seats(v_owner.course_offering_id, p_correlation_id);
+  END IF;
+  PERFORM pg_catalog.set_config('sis.own_step', '', true);
+END
+$$;
+
+ALTER FUNCTION sis.withdraw_own_waitlist_entry(p_waitlist_entry_id uuid, p_correlation_id uuid) OWNER TO fn_sis_courses;
+
+--
+-- Name: FUNCTION withdraw_own_waitlist_entry(p_waitlist_entry_id uuid, p_correlation_id uuid); Type: COMMENT; Schema: sis; Owner: fn_sis_courses
+--
+
+COMMENT ON FUNCTION sis.withdraw_own_waitlist_entry(p_waitlist_entry_id uuid, p_correlation_id uuid) IS 'A student leaves their own waitlist place; a held seat goes to the next entry (task 29b).';
 
 --
 -- Name: withdraw_waitlist_entry(uuid, uuid); Type: FUNCTION; Schema: sis; Owner: fn_sis_courses
@@ -43962,6 +44833,22 @@ COMMENT ON COLUMN admissions.public_catalog_listings.published_to IS 'class=publ
 COMMENT ON COLUMN admissions.public_catalog_listings.synced_at IS 'class=internal';
 
 --
+-- Name: scope_course_enrollments; Type: VIEW; Schema: app; Owner: app_migrator
+--
+
+CREATE VIEW app.scope_course_enrollments WITH (security_invoker='true') AS
+ SELECT id AS course_enrollment_id
+   FROM sis.course_enrollments e;
+
+ALTER VIEW app.scope_course_enrollments OWNER TO app_migrator;
+
+--
+-- Name: VIEW scope_course_enrollments; Type: COMMENT; Schema: app; Owner: app_migrator
+--
+
+COMMENT ON VIEW app.scope_course_enrollments IS 'The course enrollments the caller may read under the sis policies (task M2-16).';
+
+--
 -- Name: section_memberships; Type: TABLE; Schema: sis; Owner: app_migrator
 --
 
@@ -44920,6 +45807,161 @@ COMMENT ON COLUMN audit.verifications.details IS 'class=internal';
 COMMENT ON COLUMN audit.verifications.created_at IS 'class=internal';
 
 --
+-- Name: course_offerings; Type: TABLE; Schema: classroom; Owner: app_migrator
+--
+
+CREATE TABLE classroom.course_offerings (
+    course_offering_id uuid NOT NULL,
+    course_version_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    delivery_mode text NOT NULL,
+    synced_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT course_offerings_mode_known CHECK ((delivery_mode = ANY (ARRAY['ai_live'::text, 'async'::text, 'hybrid'::text])))
+);
+
+ALTER TABLE classroom.course_offerings OWNER TO app_migrator;
+
+--
+-- Name: TABLE course_offerings; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON TABLE classroom.course_offerings IS 'Course offerings open for delivery, projected from the offering opening (task M2-16).';
+
+--
+-- Name: COLUMN course_offerings.course_offering_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.course_offerings.course_offering_id IS 'class=public';
+
+--
+-- Name: COLUMN course_offerings.course_version_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.course_offerings.course_version_id IS 'class=public';
+
+--
+-- Name: COLUMN course_offerings.session_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.course_offerings.session_id IS 'class=public';
+
+--
+-- Name: COLUMN course_offerings.delivery_mode; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.course_offerings.delivery_mode IS 'class=public';
+
+--
+-- Name: COLUMN course_offerings.synced_at; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.course_offerings.synced_at IS 'class=internal';
+
+--
+-- Name: projection_versions; Type: TABLE; Schema: classroom; Owner: app_migrator
+--
+
+CREATE TABLE classroom.projection_versions (
+    record_type text NOT NULL,
+    record_id uuid NOT NULL,
+    version bigint NOT NULL,
+    applied_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT projection_versions_type_known CHECK ((record_type = ANY (ARRAY['course_enrollment'::text, 'course_offering'::text]))),
+    CONSTRAINT projection_versions_version_positive CHECK ((version > 0))
+);
+
+ALTER TABLE classroom.projection_versions OWNER TO app_migrator;
+
+--
+-- Name: TABLE projection_versions; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON TABLE classroom.projection_versions IS 'The newest state version applied per record, so replayed events change nothing (task M2-16).';
+
+--
+-- Name: COLUMN projection_versions.record_type; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.projection_versions.record_type IS 'class=internal';
+
+--
+-- Name: COLUMN projection_versions.record_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.projection_versions.record_id IS 'class=internal';
+
+--
+-- Name: COLUMN projection_versions.version; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.projection_versions.version IS 'class=internal';
+
+--
+-- Name: COLUMN projection_versions.applied_at; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.projection_versions.applied_at IS 'class=internal';
+
+--
+-- Name: section_rosters; Type: TABLE; Schema: classroom; Owner: app_migrator
+--
+
+CREATE TABLE classroom.section_rosters (
+    course_enrollment_id uuid NOT NULL,
+    section_id uuid NOT NULL,
+    student_id uuid NOT NULL,
+    course_offering_id uuid NOT NULL,
+    delivering_tenant_id uuid NOT NULL,
+    synced_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE ONLY classroom.section_rosters FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE classroom.section_rosters OWNER TO app_migrator;
+
+--
+-- Name: TABLE section_rosters; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON TABLE classroom.section_rosters IS 'The students in a section now, projected from the campus events (SRS §19; task M2-16).';
+
+--
+-- Name: COLUMN section_rosters.course_enrollment_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.section_rosters.course_enrollment_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_rosters.section_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.section_rosters.section_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_rosters.student_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.section_rosters.student_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_rosters.course_offering_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.section_rosters.course_offering_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_rosters.delivering_tenant_id; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.section_rosters.delivering_tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN section_rosters.synced_at; Type: COMMENT; Schema: classroom; Owner: app_migrator
+--
+
+COMMENT ON COLUMN classroom.section_rosters.synced_at IS 'class=internal';
+
+--
 -- Name: country_policies; Type: TABLE; Schema: compliance; Owner: app_migrator
 --
 
@@ -45698,7 +46740,11 @@ CREATE TABLE core.invitations (
     row_version integer DEFAULT 1 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    email_enc bytea,
+    email_dek_id uuid,
+    token_attempt bigint DEFAULT 0 NOT NULL,
     CONSTRAINT invitations_accepted_fields CHECK ((((status = 'accepted'::text) = (accepted_at IS NOT NULL)) AND ((accepted_at IS NULL) = (accepted_person_id IS NULL)))),
+    CONSTRAINT invitations_email_enc_key CHECK (((email_enc IS NULL) OR (email_dek_id IS NOT NULL))),
     CONSTRAINT invitations_email_hmac_size CHECK ((length(email_hmac) = 32)),
     CONSTRAINT invitations_expiry CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '7 days'::interval)))),
     CONSTRAINT invitations_key_version_positive CHECK ((email_hmac_key_version >= 1)),
@@ -45706,6 +46752,7 @@ CREATE TABLE core.invitations (
     CONSTRAINT invitations_row_version_positive CHECK ((row_version > 0)),
     CONSTRAINT invitations_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'accepted'::text, 'revoked'::text, 'expired'::text]))),
     CONSTRAINT invitations_title_shape CHECK ((((char_length(title) >= 1) AND (char_length(title) <= 200)) AND (title !~ '[[:cntrl:]]'::text))),
+    CONSTRAINT invitations_token_attempt_nonnegative CHECK ((token_attempt >= 0)),
     CONSTRAINT invitations_token_size CHECK ((length(token_sha256) = 32))
 );
 
@@ -45808,6 +46855,24 @@ COMMENT ON COLUMN core.invitations.created_at IS 'class=internal';
 --
 
 COMMENT ON COLUMN core.invitations.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.email_enc; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.email_enc IS 'class=confidential; the invitee''s email, encrypted under email_dek_id until the invitation ends';
+
+--
+-- Name: COLUMN invitations.email_dek_id; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.email_dek_id IS 'class=internal';
+
+--
+-- Name: COLUMN invitations.token_attempt; Type: COMMENT; Schema: core; Owner: app_migrator
+--
+
+COMMENT ON COLUMN core.invitations.token_attempt IS 'class=internal';
 
 --
 -- Name: offboarding_requests; Type: TABLE; Schema: core; Owner: app_migrator
@@ -51720,6 +52785,8 @@ CREATE TABLE franchise.remediation_items (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     row_version integer DEFAULT 1 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    assigned_to text DEFAULT 'hq'::text NOT NULL,
+    CONSTRAINT remediation_items_assigned_to_known CHECK ((assigned_to = ANY (ARRAY['hq'::text, 'franchise'::text]))),
     CONSTRAINT remediation_items_category_known CHECK ((category = ANY (ARRAY['compliance'::text, 'finance'::text, 'academic_quality'::text, 'student_support'::text, 'safeguarding'::text, 'staffing'::text, 'teach_out'::text, 'other'::text]))),
     CONSTRAINT remediation_items_closed CHECK (((status = 'closed'::text) = ((closed_by IS NOT NULL) AND (closed_at IS NOT NULL) AND (close_evidence_id IS NOT NULL)))),
     CONSTRAINT remediation_items_description_shape CHECK ((((char_length(description) >= 1) AND (char_length(description) <= 500)) AND (description !~ '[[:cntrl:]]'::text))),
@@ -51832,6 +52899,12 @@ COMMENT ON COLUMN franchise.remediation_items.row_version IS 'class=internal';
 --
 
 COMMENT ON COLUMN franchise.remediation_items.updated_at IS 'class=internal';
+
+--
+-- Name: COLUMN remediation_items.assigned_to; Type: COMMENT; Schema: franchise; Owner: app_migrator
+--
+
+COMMENT ON COLUMN franchise.remediation_items.assigned_to IS 'class=internal';
 
 --
 -- Name: renewal_cases; Type: TABLE; Schema: franchise; Owner: app_migrator
@@ -56572,6 +57645,66 @@ COMMENT ON COLUMN sis.idempotency_keys.created_at IS 'class=internal';
 COMMENT ON COLUMN sis.idempotency_keys.expires_at IS 'class=internal';
 
 --
+-- Name: lms_events; Type: TABLE; Schema: sis; Owner: app_migrator
+--
+
+CREATE TABLE sis.lms_events (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    event text NOT NULL,
+    aggregate_id uuid NOT NULL,
+    published_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT lms_events_event_known CHECK ((event = ANY (ARRAY['enrollment_created'::text, 'enrollment_changed'::text, 'offering_opened'::text])))
+);
+
+ALTER TABLE ONLY sis.lms_events FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE sis.lms_events OWNER TO app_migrator;
+
+--
+-- Name: TABLE lms_events; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON TABLE sis.lms_events IS 'Queued campus-to-learning events (SRS §19; Milestone 2 task 16), published by the worker; never pruned.';
+
+--
+-- Name: COLUMN lms_events.tenant_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.lms_events.tenant_id IS 'class=internal';
+
+--
+-- Name: COLUMN lms_events.id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.lms_events.id IS 'class=internal';
+
+--
+-- Name: COLUMN lms_events.event; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.lms_events.event IS 'class=internal';
+
+--
+-- Name: COLUMN lms_events.aggregate_id; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.lms_events.aggregate_id IS 'class=internal';
+
+--
+-- Name: COLUMN lms_events.published_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.lms_events.published_at IS 'class=internal';
+
+--
+-- Name: COLUMN lms_events.created_at; Type: COMMENT; Schema: sis; Owner: app_migrator
+--
+
+COMMENT ON COLUMN sis.lms_events.created_at IS 'class=internal';
+
+--
 -- Name: sections; Type: TABLE; Schema: sis; Owner: app_migrator
 --
 
@@ -57317,6 +58450,27 @@ ALTER TABLE ONLY audit.seals
 
 ALTER TABLE ONLY audit.verifications
     ADD CONSTRAINT verifications_pkey PRIMARY KEY (id);
+
+--
+-- Name: course_offerings course_offerings_pkey; Type: CONSTRAINT; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE ONLY classroom.course_offerings
+    ADD CONSTRAINT course_offerings_pkey PRIMARY KEY (course_offering_id);
+
+--
+-- Name: projection_versions projection_versions_pkey; Type: CONSTRAINT; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE ONLY classroom.projection_versions
+    ADD CONSTRAINT projection_versions_pkey PRIMARY KEY (record_type, record_id);
+
+--
+-- Name: section_rosters section_rosters_pkey; Type: CONSTRAINT; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE ONLY classroom.section_rosters
+    ADD CONSTRAINT section_rosters_pkey PRIMARY KEY (course_enrollment_id);
 
 --
 -- Name: country_policies country_policies_no_unique; Type: CONSTRAINT; Schema: compliance; Owner: app_migrator
@@ -59552,6 +60706,13 @@ ALTER TABLE ONLY sis.intakes
     ADD CONSTRAINT intakes_program_session_unique UNIQUE (program_version_id, session_id);
 
 --
+-- Name: lms_events lms_events_pkey; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE ONLY sis.lms_events
+    ADD CONSTRAINT lms_events_pkey PRIMARY KEY (tenant_id, id);
+
+--
 -- Name: program_enrollments program_enrollments_application_unique; Type: CONSTRAINT; Schema: sis; Owner: app_migrator
 --
 
@@ -60065,6 +61226,30 @@ CREATE INDEX chain_entries_stream_seq_idx ON ONLY audit.chain_entries USING btre
 --
 
 CREATE INDEX events_stream_xid_idx ON ONLY audit.events USING btree (tenant_id, writer_xid, id);
+
+--
+-- Name: course_offerings_course_version_idx; Type: INDEX; Schema: classroom; Owner: app_migrator
+--
+
+CREATE INDEX course_offerings_course_version_idx ON classroom.course_offerings USING btree (course_version_id);
+
+--
+-- Name: section_rosters_delivering_idx; Type: INDEX; Schema: classroom; Owner: app_migrator
+--
+
+CREATE INDEX section_rosters_delivering_idx ON classroom.section_rosters USING btree (delivering_tenant_id, student_id);
+
+--
+-- Name: section_rosters_section_idx; Type: INDEX; Schema: classroom; Owner: app_migrator
+--
+
+CREATE INDEX section_rosters_section_idx ON classroom.section_rosters USING btree (section_id, student_id);
+
+--
+-- Name: section_rosters_student_idx; Type: INDEX; Schema: classroom; Owner: app_migrator
+--
+
+CREATE INDEX section_rosters_student_idx ON classroom.section_rosters USING btree (student_id, section_id);
 
 --
 -- Name: program_authorizations_lookup_idx; Type: INDEX; Schema: compliance; Owner: app_migrator
@@ -61189,6 +62374,18 @@ CREATE INDEX idempotency_keys_expiry_idx ON sis.idempotency_keys USING btree (te
 CREATE INDEX intakes_session_idx ON sis.intakes USING btree (session_id);
 
 --
+-- Name: lms_events_aggregate_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX lms_events_aggregate_idx ON sis.lms_events USING btree (tenant_id, aggregate_id);
+
+--
+-- Name: lms_events_pending_idx; Type: INDEX; Schema: sis; Owner: app_migrator
+--
+
+CREATE INDEX lms_events_pending_idx ON sis.lms_events USING btree (tenant_id, created_at) WHERE (published_at IS NULL);
+
+--
 -- Name: program_enrollments_intake_idx; Type: INDEX; Schema: sis; Owner: app_migrator
 --
 
@@ -61645,18 +62842,6 @@ CREATE TRIGGER record_status_change AFTER UPDATE OF status ON admissions.offers 
 CREATE TRIGGER refuse_enrolled_withdrawal BEFORE UPDATE OF status ON admissions.offers FOR EACH ROW WHEN (((old.status = 'accepted'::text) AND (new.status = 'withdrawn'::text))) EXECUTE FUNCTION sis.refuse_enrolled_offer_withdrawal();
 
 --
--- Name: applications refuse_under_ended_franchise; Type: TRIGGER; Schema: admissions; Owner: app_migrator
---
-
-CREATE TRIGGER refuse_under_ended_franchise BEFORE UPDATE OF status ON admissions.applications FOR EACH ROW WHEN (((old.status = 'draft'::text) AND (new.status = 'submitted'::text))) EXECUTE FUNCTION admissions.refuse_recruitment_under_ended_franchise();
-
---
--- Name: leads refuse_under_ended_franchise; Type: TRIGGER; Schema: admissions; Owner: app_migrator
---
-
-CREATE TRIGGER refuse_under_ended_franchise BEFORE UPDATE OF status ON admissions.leads FOR EACH ROW WHEN (((new.status = 'converted'::text) AND (old.status IS DISTINCT FROM 'converted'::text))) EXECUTE FUNCTION admissions.refuse_recruitment_under_ended_franchise();
-
---
 -- Name: duplicate_person_flags require_link_release; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -61891,6 +63076,12 @@ CREATE TRIGGER check_file_change BEFORE INSERT OR UPDATE ON core.files FOR EACH 
 CREATE TRIGGER check_lifecycle_preconditions BEFORE INSERT OR UPDATE OF state ON core.tenant_status_changes FOR EACH ROW EXECUTE FUNCTION core.check_lifecycle_preconditions();
 
 --
+-- Name: invitations clear_email_on_erasure; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER clear_email_on_erasure BEFORE UPDATE OF email_hmac ON core.invitations FOR EACH ROW EXECUTE FUNCTION core.clear_invitation_email_on_erasure();
+
+--
 -- Name: accounts erased_account_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
 --
 
@@ -62105,6 +63296,12 @@ CREATE TRIGGER refuse_under_ended_franchise BEFORE INSERT ON core.role_grants FO
 --
 
 CREATE TRIGGER refuse_unerase BEFORE UPDATE ON core.persons FOR EACH ROW EXECUTE FUNCTION core.refuse_person_unerase();
+
+--
+-- Name: invitations refuse_without_address; Type: TRIGGER; Schema: core; Owner: app_migrator
+--
+
+CREATE TRIGGER refuse_without_address BEFORE INSERT ON core.invitations FOR EACH ROW EXECUTE FUNCTION core.refuse_invitation_without_address();
 
 --
 -- Name: role_grants role_grants_catalog_guard; Type: TRIGGER; Schema: core; Owner: app_migrator
@@ -62591,6 +63788,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON finance.status_history
 --
 
 CREATE TRIGGER check_insert BEFORE INSERT ON finance.journal_entries FOR EACH ROW EXECUTE FUNCTION finance.check_journal_entry_insert();
+
+--
+-- Name: invoice_lines copy_intake; Type: TRIGGER; Schema: finance; Owner: app_migrator
+--
+
+CREATE TRIGGER copy_intake BEFORE INSERT ON finance.invoice_lines FOR EACH ROW EXECUTE FUNCTION finance.copy_invoice_line_intake();
 
 --
 -- Name: journal_lines entry_balanced; Type: TRIGGER; Schema: finance; Owner: app_migrator
@@ -64285,6 +65488,12 @@ CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON sis.enrollment_window_
 CREATE TRIGGER append_only_row BEFORE DELETE OR UPDATE ON sis.external_credits FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
+-- Name: lms_events append_only_row; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_row BEFORE DELETE ON sis.lms_events FOR EACH ROW EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
 -- Name: status_history append_only_row; Type: TRIGGER; Schema: sis; Owner: app_migrator
 --
 
@@ -64343,6 +65552,12 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sis.external_credits FOR 
 --
 
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sis.holds FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
+
+--
+-- Name: lms_events append_only_truncate; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON sis.lms_events FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
 -- Name: program_enrollments append_only_truncate; Type: TRIGGER; Schema: sis; Owner: app_migrator
@@ -64505,6 +65720,24 @@ CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.sections FOR
 --
 
 CREATE TRIGGER guard_structure_write BEFORE INSERT OR UPDATE ON sis.session_dates FOR EACH ROW EXECUTE FUNCTION sis.guard_structure_write();
+
+--
+-- Name: course_enrollments queue_lms_event; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER queue_lms_event AFTER INSERT OR UPDATE OF status ON sis.course_enrollments FOR EACH ROW EXECUTE FUNCTION sis.queue_lms_event();
+
+--
+-- Name: course_offerings queue_lms_event; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER queue_lms_event AFTER INSERT ON sis.course_offerings FOR EACH ROW EXECUTE FUNCTION sis.queue_lms_event();
+
+--
+-- Name: section_memberships queue_lms_event; Type: TRIGGER; Schema: sis; Owner: app_migrator
+--
+
+CREATE TRIGGER queue_lms_event AFTER INSERT OR UPDATE OF valid_to ON sis.section_memberships FOR EACH ROW EXECUTE FUNCTION sis.queue_lms_event();
 
 --
 -- Name: course_enrollments set_transfer_delivering_tenant; Type: TRIGGER; Schema: sis; Owner: app_migrator
@@ -66606,36 +67839,6 @@ CREATE POLICY equivalence_select ON admissions.eligibility_decisions FOR SELECT 
 CREATE POLICY equivalence_settled ON admissions.eligibility_checks AS RESTRICTIVE FOR SELECT TO fn_admissions_eligibility, fn_admissions_offers USING (((finding <> 'foreign_credential'::text) OR (NOT admissions.foreign_credential_settled(id))));
 
 --
--- Name: status_history exit_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
---
-
-CREATE POLICY exit_insert ON admissions.status_history FOR INSERT TO fn_admissions_exit WITH CHECK (((entity_type = 'admissions.application_handler'::text) AND (tenant_id = app.hq_tenant_id()) AND (reason_code = 'franchise_closed'::text) AND (actor_type = 'person'::text) AND (actor_id = ( SELECT app.person_id() AS person_id))));
-
---
--- Name: applications exit_select; Type: POLICY; Schema: admissions; Owner: app_migrator
---
-
-CREATE POLICY exit_select ON admissions.applications FOR SELECT TO fn_admissions_exit USING (((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text, 'accepted'::text])) AND (core.franchise_ended_for(handling_tenant_id) OR (handling_tenant_id = app.hq_tenant_id()))));
-
---
--- Name: catalog_entries exit_select; Type: POLICY; Schema: admissions; Owner: app_migrator
---
-
-CREATE POLICY exit_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_exit USING (core.franchise_ended_for(tenant_id));
-
---
--- Name: applications exit_update; Type: POLICY; Schema: admissions; Owner: app_migrator
---
-
-CREATE POLICY exit_update ON admissions.applications FOR UPDATE TO fn_admissions_exit USING (((status = ANY (ARRAY['submitted'::text, 'under_review'::text, 'waitlisted'::text, 'offer_made'::text, 'accepted'::text])) AND core.franchise_ended_for(handling_tenant_id))) WITH CHECK ((handling_tenant_id = app.hq_tenant_id()));
-
---
--- Name: catalog_entries exit_update; Type: POLICY; Schema: admissions; Owner: app_migrator
---
-
-CREATE POLICY exit_update ON admissions.catalog_entries FOR UPDATE TO fn_admissions_exit USING (((status = ANY (ARRAY['draft'::text, 'published'::text])) AND core.franchise_ended_for(tenant_id))) WITH CHECK ((status = 'withdrawn'::text));
-
---
 -- Name: applications handling_select; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -67720,6 +68923,50 @@ CREATE POLICY verifications_select_reader ON audit.verifications FOR SELECT TO a
 --
 
 CREATE POLICY verifications_select_sealer ON audit.verifications FOR SELECT TO app_audit_sealer USING (true);
+
+--
+-- Name: section_rosters hq_select; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY hq_select ON classroom.section_rosters FOR SELECT TO app_api_hq USING (( SELECT app.scope_all() AS scope_all));
+
+--
+-- Name: section_rosters roster_delete; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY roster_delete ON classroom.section_rosters FOR DELETE TO fn_classroom_roster USING (true);
+
+--
+-- Name: section_rosters roster_insert; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY roster_insert ON classroom.section_rosters FOR INSERT TO fn_classroom_roster WITH CHECK (true);
+
+--
+-- Name: section_rosters roster_select; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY roster_select ON classroom.section_rosters FOR SELECT TO fn_classroom_roster USING (true);
+
+--
+-- Name: section_rosters roster_update; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY roster_update ON classroom.section_rosters FOR UPDATE TO fn_classroom_roster USING (true) WITH CHECK (true);
+
+--
+-- Name: section_rosters; Type: ROW SECURITY; Schema: classroom; Owner: app_migrator
+--
+
+ALTER TABLE classroom.section_rosters ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: section_rosters section_select; Type: POLICY; Schema: classroom; Owner: app_migrator
+--
+
+CREATE POLICY section_select ON classroom.section_rosters FOR SELECT TO app_api USING (((section_id = ANY (( SELECT array_agg(s.section_id) AS array_agg
+   FROM app.scope_sections s)::uuid[])) OR (student_id = ( SELECT app.person_id() AS person_id)) OR ((delivering_tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (course_enrollment_id = ANY (( SELECT array_agg(e.course_enrollment_id) AS array_agg
+   FROM app.scope_course_enrollments e)::uuid[])))));
 
 --
 -- Name: accounts; Type: ROW SECURITY; Schema: core; Owner: app_migrator
@@ -69825,6 +71072,48 @@ CREATE POLICY exit_select ON franchise.exit_cases FOR SELECT TO fn_franchise_exi
 CREATE POLICY exit_select ON franchise.teach_out_plans FOR SELECT TO fn_franchise_exit USING (true);
 
 --
+-- Name: remediation_evidence franchise_insert; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY franchise_insert ON franchise.remediation_evidence FOR INSERT TO app_api WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.caller_holds_remediation_permission(tenant_id, 'franchise.remediation_evidence.submit'::text)));
+
+--
+-- Name: renewal_cases franchise_lock; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY franchise_lock ON franchise.renewal_cases FOR UPDATE TO app_api USING (((status = 'open'::text) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.caller_holds_remediation_permission(tenant_id, 'franchise.remediation_evidence.submit'::text))) WITH CHECK (false);
+
+--
+-- Name: remediation_evidence franchise_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY franchise_select ON franchise.remediation_evidence FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.caller_holds_remediation_permission(tenant_id, 'franchise.agreement.read'::text)));
+
+--
+-- Name: remediation_items franchise_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY franchise_select ON franchise.remediation_items FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.caller_holds_remediation_permission(tenant_id, 'franchise.agreement.read'::text)));
+
+--
+-- Name: renewal_cases franchise_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY franchise_select ON franchise.renewal_cases FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.caller_holds_remediation_permission(tenant_id, 'franchise.agreement.read'::text)));
+
+--
+-- Name: renewal_reminders franchise_select; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY franchise_select ON franchise.renewal_reminders FOR SELECT TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.caller_holds_remediation_permission(tenant_id, 'franchise.agreement.read'::text)));
+
+--
+-- Name: remediation_items franchise_update; Type: POLICY; Schema: franchise; Owner: app_migrator
+--
+
+CREATE POLICY franchise_update ON franchise.remediation_items FOR UPDATE TO app_api USING (((assigned_to = 'franchise'::text) AND (status = 'open'::text) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND core.caller_holds_remediation_permission(tenant_id, 'franchise.remediation_evidence.submit'::text))) WITH CHECK (((assigned_to = 'franchise'::text) AND (status = 'evidence_submitted'::text) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
 -- Name: agreement_programs hq_delete; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
@@ -70012,13 +71301,13 @@ CREATE POLICY hq_update ON franchise.exit_cases FOR UPDATE TO app_api USING (((t
 -- Name: remediation_items hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
-CREATE POLICY hq_update ON franchise.remediation_items FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY hq_update ON franchise.remediation_items FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
 
 --
 -- Name: renewal_cases hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
 --
 
-CREATE POLICY hq_update ON franchise.renewal_cases FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK ((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])));
+CREATE POLICY hq_update ON franchise.renewal_cases FOR UPDATE TO app_api USING (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])))) WITH CHECK (((tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[])) AND (app.hq_tenant_id() = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
 
 --
 -- Name: teach_out_funding_checks hq_update; Type: POLICY; Schema: franchise; Owner: app_migrator
@@ -71474,6 +72763,12 @@ CREATE POLICY courses_insert ON sis.external_credits FOR INSERT TO fn_sis_course
 CREATE POLICY courses_insert ON sis.holds FOR INSERT TO fn_sis_courses WITH CHECK (((placed_by = ( SELECT app.person_id() AS person_id)) AND (released_at IS NULL) AND (student_id <> ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: lms_events courses_insert; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY courses_insert ON sis.lms_events FOR INSERT TO fn_sis_courses WITH CHECK (true);
+
+--
 -- Name: section_memberships courses_insert; Type: POLICY; Schema: sis; Owner: app_migrator
 --
 
@@ -71490,6 +72785,30 @@ CREATE POLICY courses_insert ON sis.status_history FOR INSERT TO fn_sis_courses 
 --
 
 CREATE POLICY courses_insert ON sis.waitlist_entries FOR INSERT TO fn_sis_courses WITH CHECK (((status = 'waiting'::text) AND (row_version = 1) AND (created_by = ( SELECT app.person_id() AS person_id)) AND (student_id <> ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: course_enrollments courses_own_insert; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY courses_own_insert ON sis.course_enrollments FOR INSERT TO fn_sis_courses WITH CHECK (((status = 'enrolled'::text) AND (row_version = 1) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (created_by = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text)));
+
+--
+-- Name: waitlist_entries courses_own_insert; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY courses_own_insert ON sis.waitlist_entries FOR INSERT TO fn_sis_courses WITH CHECK (((status = 'waiting'::text) AND (row_version = 1) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (created_by = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text)));
+
+--
+-- Name: course_enrollments courses_own_update; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY courses_own_update ON sis.course_enrollments FOR UPDATE TO fn_sis_courses USING (((status = 'enrolled'::text) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text))) WITH CHECK (((status = ANY (ARRAY['dropped'::text, 'withdrawn'::text])) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text)));
+
+--
+-- Name: waitlist_entries courses_own_update; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY courses_own_update ON sis.waitlist_entries FOR UPDATE TO fn_sis_courses USING (((status = ANY (ARRAY['waiting'::text, 'offered'::text])) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text))) WITH CHECK (((status = ANY (ARRAY['offered'::text, 'accepted'::text, 'withdrawn'::text])) AND (student_id = ( SELECT app.person_id() AS person_id)) AND (current_setting('sis.own_step'::text, true) = (( SELECT app.person_id() AS person_id))::text)));
 
 --
 -- Name: course_enrollments courses_select; Type: POLICY; Schema: sis; Owner: app_migrator
@@ -71514,6 +72833,12 @@ CREATE POLICY courses_select ON sis.external_credits FOR SELECT TO fn_sis_course
 --
 
 CREATE POLICY courses_select ON sis.holds FOR SELECT TO fn_sis_courses USING (true);
+
+--
+-- Name: lms_events courses_select; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY courses_select ON sis.lms_events FOR SELECT TO fn_sis_courses USING (true);
 
 --
 -- Name: program_enrollments courses_select; Type: POLICY; Schema: sis; Owner: app_migrator
@@ -71550,6 +72875,12 @@ CREATE POLICY courses_update ON sis.course_enrollments FOR UPDATE TO fn_sis_cour
 --
 
 CREATE POLICY courses_update ON sis.holds FOR UPDATE TO fn_sis_courses USING ((released_at IS NULL)) WITH CHECK (((released_at IS NOT NULL) AND (released_by = ( SELECT app.person_id() AS person_id)) AND (student_id <> ( SELECT app.person_id() AS person_id))));
+
+--
+-- Name: lms_events courses_update; Type: POLICY; Schema: sis; Owner: app_migrator
+--
+
+CREATE POLICY courses_update ON sis.lms_events FOR UPDATE TO fn_sis_courses USING ((published_at IS NULL)) WITH CHECK (true);
 
 --
 -- Name: section_memberships courses_update; Type: POLICY; Schema: sis; Owner: app_migrator
@@ -71846,6 +73177,12 @@ CREATE POLICY links_select ON sis.student_tenant_links FOR SELECT TO app_api USI
 CREATE POLICY links_select ON sis.transfers FOR SELECT TO fn_sis_links USING ((status = 'completed'::text));
 
 --
+-- Name: lms_events; Type: ROW SECURITY; Schema: sis; Owner: app_migrator
+--
+
+ALTER TABLE sis.lms_events ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: program_enrollments offboarding_select; Type: POLICY; Schema: sis; Owner: app_migrator
 --
 
@@ -72089,7 +73426,6 @@ GRANT USAGE ON SCHEMA admissions TO fn_sis_record;
 GRANT USAGE ON SCHEMA admissions TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_release;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_inquiries;
-GRANT USAGE ON SCHEMA admissions TO fn_admissions_exit;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -72146,7 +73482,6 @@ GRANT USAGE ON SCHEMA app TO fn_admissions_release;
 GRANT USAGE ON SCHEMA app TO fn_sis_transfers;
 GRANT USAGE ON SCHEMA app TO fn_finance_notices;
 GRANT USAGE ON SCHEMA app TO fn_admissions_inquiries;
-GRANT USAGE ON SCHEMA app TO fn_admissions_exit;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -72176,6 +73511,15 @@ GRANT USAGE ON SCHEMA audit TO fn_sis_record;
 GRANT USAGE ON SCHEMA audit TO fn_sis_accommodations;
 GRANT USAGE ON SCHEMA audit TO fn_admissions_release;
 GRANT USAGE ON SCHEMA audit TO fn_sis_transfers;
+
+--
+-- Name: SCHEMA classroom; Type: ACL; Schema: -; Owner: app_migrator
+--
+
+GRANT USAGE ON SCHEMA classroom TO app_api;
+GRANT USAGE ON SCHEMA classroom TO app_api_hq;
+GRANT USAGE ON SCHEMA classroom TO app_worker;
+GRANT USAGE ON SCHEMA classroom TO fn_classroom_roster;
 
 --
 -- Name: SCHEMA compliance; Type: ACL; Schema: -; Owner: app_migrator
@@ -72228,7 +73572,6 @@ GRANT USAGE ON SCHEMA core TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA core TO fn_privacy_requests;
 GRANT USAGE ON SCHEMA core TO fn_admissions_release;
 GRANT USAGE ON SCHEMA core TO fn_sis_transfers;
-GRANT USAGE ON SCHEMA core TO fn_admissions_exit;
 
 --
 -- Name: SCHEMA curriculum; Type: ACL; Schema: -; Owner: app_migrator
@@ -72438,7 +73781,6 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_transfers;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_notices;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_inquiries;
-GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_exit;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72462,7 +73804,6 @@ GRANT SELECT(id) ON TABLE admissions.applications TO fn_core_identity;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT SELECT(id) ON TABLE admissions.applications TO fn_tenant_offboarding;
-GRANT SELECT(id) ON TABLE admissions.applications TO fn_admissions_exit;
 
 --
 -- Name: COLUMN applications.person_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72474,7 +73815,6 @@ GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_core_identity;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_tenant_offboarding;
-GRANT SELECT(person_id) ON TABLE admissions.applications TO fn_admissions_exit;
 
 --
 -- Name: COLUMN applications.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72492,7 +73832,6 @@ GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_privacy_
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT SELECT(handling_tenant_id) ON TABLE admissions.applications TO fn_tenant_offboarding;
-GRANT SELECT(handling_tenant_id),UPDATE(handling_tenant_id) ON TABLE admissions.applications TO fn_admissions_exit;
 
 --
 -- Name: COLUMN applications.lead_tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72542,7 +73881,6 @@ GRANT UPDATE(status) ON TABLE admissions.applications TO fn_admissions_offers;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_safeguarding;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_services_helpdesk;
 GRANT SELECT(status) ON TABLE admissions.applications TO fn_tenant_offboarding;
-GRANT SELECT(status) ON TABLE admissions.applications TO fn_admissions_exit;
 
 --
 -- Name: COLUMN applications.submitted_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72622,13 +73960,6 @@ GRANT ALL ON FUNCTION admissions.claim_offboarded_lead(p_tenant_id uuid, p_lead_
 
 REVOKE ALL ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.claim_offboarding_lead(p_tenant_id uuid, p_lead_id uuid) TO app_api;
-
---
--- Name: FUNCTION close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]); Type: ACL; Schema: admissions; Owner: fn_admissions_exit
---
-
-REVOKE ALL ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.close_ended_franchise_admissions(p_tenant_id uuid, p_correlation_id uuid, p_pending_accepted uuid[]) TO app_api;
 
 --
 -- Name: FUNCTION complete_link_release(p_release_id uuid, p_correlation_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_release
@@ -72774,13 +74105,6 @@ REVOKE ALL ON FUNCTION admissions.equivalence_application(p_application_id uuid)
 
 REVOKE ALL ON FUNCTION admissions.evaluate_eligibility(p_application_id uuid, p_program_authorization_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.evaluate_eligibility(p_application_id uuid, p_program_authorization_id uuid) TO app_api;
-
---
--- Name: FUNCTION exit_accepted_applications(p_tenant_id uuid, p_after uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_exit
---
-
-REVOKE ALL ON FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid, p_after uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.exit_accepted_applications(p_tenant_id uuid, p_after uuid) TO app_api;
 
 --
 -- Name: FUNCTION expire_offers(p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
@@ -72953,7 +74277,6 @@ GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_listing;
 
 GRANT INSERT(tenant_id) ON TABLE admissions.catalog_entries TO app_api;
 GRANT SELECT(tenant_id) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
-GRANT SELECT(tenant_id) ON TABLE admissions.catalog_entries TO fn_admissions_exit;
 
 --
 -- Name: COLUMN catalog_entries.id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72962,7 +74285,6 @@ GRANT SELECT(tenant_id) ON TABLE admissions.catalog_entries TO fn_admissions_exi
 GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_eligibility;
 GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_offers;
 GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
-GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_exit;
 
 --
 -- Name: COLUMN catalog_entries.program_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -73012,7 +74334,6 @@ GRANT SELECT(published_to) ON TABLE admissions.catalog_entries TO fn_admissions_
 
 GRANT UPDATE(status) ON TABLE admissions.catalog_entries TO app_api;
 GRANT SELECT(status) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
-GRANT SELECT(status),UPDATE(status) ON TABLE admissions.catalog_entries TO fn_admissions_exit;
 
 --
 -- Name: COLUMN catalog_entries.program_authorization_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -73025,7 +74346,6 @@ GRANT UPDATE(program_authorization_id) ON TABLE admissions.catalog_entries TO ap
 --
 
 GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO app_api;
-GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION inquiry_entry_tenant(p_catalog_entry_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_inquiries
@@ -73107,7 +74427,6 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_accommodations;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_transfers;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_exit;
 
 --
 -- Name: TABLE duplicate_link_releases; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -73355,12 +74674,6 @@ REVOKE ALL ON FUNCTION admissions.record_offer_status() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.refresh_public_catalog_listing(p_tenant_id uuid, p_entry_id uuid) FROM PUBLIC;
 
 --
--- Name: FUNCTION refuse_recruitment_under_ended_franchise(); Type: ACL; Schema: admissions; Owner: fn_admissions_exit
---
-
-REVOKE ALL ON FUNCTION admissions.refuse_recruitment_under_ended_franchise() FROM PUBLIC;
-
---
 -- Name: FUNCTION request_condition_waiver(p_condition_id uuid, p_reason_code text); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
 --
 
@@ -73546,7 +74859,6 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_transfers;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_inquiries;
-GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -73685,6 +74997,26 @@ REVOKE ALL ON FUNCTION audit.maintain_partitions() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION audit.refuse_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION apply_offering_state(p_course_offering_id uuid, p_version bigint, p_course_version_id uuid, p_session_id uuid, p_delivery_mode text); Type: ACL; Schema: classroom; Owner: fn_classroom_roster
+--
+
+REVOKE ALL ON FUNCTION classroom.apply_offering_state(p_course_offering_id uuid, p_version bigint, p_course_version_id uuid, p_session_id uuid, p_delivery_mode text) FROM PUBLIC;
+GRANT ALL ON FUNCTION classroom.apply_offering_state(p_course_offering_id uuid, p_version bigint, p_course_version_id uuid, p_session_id uuid, p_delivery_mode text) TO app_worker;
+
+--
+-- Name: FUNCTION apply_roster_state(p_course_enrollment_id uuid, p_version bigint, p_student_id uuid, p_course_offering_id uuid, p_delivering_tenant_id uuid, p_status text, p_section_id uuid); Type: ACL; Schema: classroom; Owner: fn_classroom_roster
+--
+
+REVOKE ALL ON FUNCTION classroom.apply_roster_state(p_course_enrollment_id uuid, p_version bigint, p_student_id uuid, p_course_offering_id uuid, p_delivering_tenant_id uuid, p_status text, p_section_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION classroom.apply_roster_state(p_course_enrollment_id uuid, p_version bigint, p_student_id uuid, p_course_offering_id uuid, p_delivering_tenant_id uuid, p_status text, p_section_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION claim_projection_version(p_record_type text, p_record_id uuid, p_version bigint); Type: ACL; Schema: classroom; Owner: fn_classroom_roster
+--
+
+REVOKE ALL ON FUNCTION classroom.claim_projection_version(p_record_type text, p_record_id uuid, p_version bigint) FROM PUBLIC;
 
 --
 -- Name: FUNCTION country_launch_refusal(p_country_code text); Type: ACL; Schema: compliance; Owner: app_migrator
@@ -74128,51 +75460,6 @@ REVOKE ALL ON FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_i
 GRANT ALL ON FUNCTION core.break_glass_reviews_view(p_review_id uuid, p_after_id uuid, p_status text, p_limit integer) TO app_api;
 
 --
--- Name: TABLE tenants; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE core.tenants TO app_api;
-GRANT SELECT ON TABLE core.tenants TO app_api_hq;
-GRANT SELECT,INSERT ON TABLE core.tenants TO fn_core_tenancy;
-
---
--- Name: COLUMN tenants.id; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE core.tenants TO fn_core_grants;
-
---
--- Name: COLUMN tenants.type; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT SELECT(type) ON TABLE core.tenants TO fn_core_grants;
-
---
--- Name: COLUMN tenants.status; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(status) ON TABLE core.tenants TO fn_core_tenancy;
-
---
--- Name: COLUMN tenants.row_version; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(row_version) ON TABLE core.tenants TO fn_core_tenancy;
-
---
--- Name: COLUMN tenants.updated_at; Type: ACL; Schema: core; Owner: app_migrator
---
-
-GRANT UPDATE(updated_at) ON TABLE core.tenants TO fn_core_tenancy;
-
---
--- Name: FUNCTION franchise_has_ended(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
---
-
-REVOKE ALL ON FUNCTION core.franchise_has_ended(p_tenant_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.franchise_has_ended(p_tenant_id uuid) TO fn_core_identity;
-
---
 -- Name: TABLE privileged_removal_requests; Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -74266,42 +75553,6 @@ GRANT SELECT ON TABLE core.tenant_closure TO fn_core_memberships;
 GRANT SELECT ON TABLE core.tenant_closure TO fn_core_identity;
 
 --
--- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
---
-
-REVOKE ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
-
---
--- Name: FUNCTION caller_may_exit_franchise(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
---
-
-REVOKE ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_core_memberships;
-GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_core_grants;
-GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_sis_links;
-GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_franchise_exit;
-GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO app_api;
-
---
--- Name: FUNCTION exit_tenants(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
---
-
-REVOKE ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_core_memberships;
-GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_core_grants;
-GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_core_identity;
-GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_sis_links;
-
---
--- Name: FUNCTION caller_exit_tenants(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
---
-
-REVOKE ALL ON FUNCTION core.caller_exit_tenants(p_tenant_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.caller_exit_tenants(p_tenant_id uuid) TO fn_admissions_exit;
-GRANT ALL ON FUNCTION core.caller_exit_tenants(p_tenant_id uuid) TO fn_sis_enrollment;
-
---
 -- Name: FUNCTION has_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
 --
 
@@ -74387,6 +75638,13 @@ REVOKE ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_pe
 GRANT ALL ON FUNCTION core.caller_holds_offer_permission(p_tenant_id uuid, p_permission_code text) TO fn_admissions_offers;
 
 --
+-- Name: FUNCTION holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.holds_standard_permission(p_person_id uuid, p_tenant_id uuid, p_permission_code text) TO fn_core_identity;
+
+--
 -- Name: FUNCTION caller_holds_privacy_request_permission(); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -74407,6 +75665,13 @@ GRANT ALL ON FUNCTION core.caller_holds_record_permission(p_permission_code text
 
 REVOKE ALL ON FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_holds_refund_permission(p_tenant_id uuid, p_permission_code text) TO app_api;
+
+--
+-- Name: FUNCTION caller_holds_remediation_permission(p_tenant_id uuid, p_permission_code text); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_holds_remediation_permission(p_tenant_id uuid, p_permission_code text) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_holds_remediation_permission(p_tenant_id uuid, p_permission_code text) TO app_api;
 
 --
 -- Name: FUNCTION caller_holds_renewal_permission(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -74464,6 +75729,62 @@ REVOKE ALL ON FUNCTION core.caller_may_approve_letters() FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_may_approve_letters() TO fn_sis_letters;
 
 --
+-- Name: TABLE tenants; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE core.tenants TO app_api;
+GRANT SELECT ON TABLE core.tenants TO app_api_hq;
+GRANT SELECT,INSERT ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenants.id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE core.tenants TO fn_core_grants;
+
+--
+-- Name: COLUMN tenants.type; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(type) ON TABLE core.tenants TO fn_core_grants;
+
+--
+-- Name: COLUMN tenants.status; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenants.row_version; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(row_version) ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: COLUMN tenants.updated_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(updated_at) ON TABLE core.tenants TO fn_core_tenancy;
+
+--
+-- Name: FUNCTION franchise_has_ended(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.franchise_has_ended(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.franchise_has_ended(p_tenant_id uuid) TO fn_core_identity;
+
+--
+-- Name: FUNCTION caller_may_exit_franchise(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_core_grants;
+GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_sis_links;
+GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO fn_franchise_exit;
+GRANT ALL ON FUNCTION core.caller_may_exit_franchise(p_tenant_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION offboarding_franchise_of(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
 --
 
@@ -74496,6 +75817,13 @@ GRANT ALL ON FUNCTION core.caller_may_review_offboarding() TO app_api;
 
 REVOKE ALL ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.caller_may_set_lead_cap(p_tenant_id uuid) TO fn_admissions_lead_cap;
+
+--
+-- Name: FUNCTION caller_reads_staff_names(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.caller_reads_staff_names(p_tenant_id uuid) TO app_api;
 
 --
 -- Name: TABLE role_grantability; Type: ACL; Schema: core; Owner: app_migrator
@@ -74573,6 +75901,19 @@ REVOKE ALL ON FUNCTION core.check_file_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION core.check_lifecycle_preconditions() FROM PUBLIC;
+
+--
+-- Name: FUNCTION clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.clear_invitation_email(p_tenant_id uuid, p_invitation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION clear_invitation_email_on_erasure(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.clear_invitation_email_on_erasure() FROM PUBLIC;
 
 --
 -- Name: FUNCTION confirm_privileged_removal_suspension(p_request_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -74709,6 +76050,16 @@ REVOKE ALL ON FUNCTION core.erased_account_guard() FROM PUBLIC;
 REVOKE ALL ON FUNCTION core.erased_membership_guard() FROM PUBLIC;
 
 --
+-- Name: FUNCTION exit_tenants(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_core_memberships;
+GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_core_grants;
+GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_core_identity;
+GRANT ALL ON FUNCTION core.exit_tenants(p_tenant_id uuid) TO fn_sis_links;
+
+--
 -- Name: FUNCTION expire_data_exports(p_limit integer); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -74737,19 +76088,6 @@ GRANT ALL ON FUNCTION core.find_account(p_idp_issuer text, p_idp_subject text) T
 REVOKE ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) TO app_api;
 GRANT ALL ON FUNCTION core.find_service_principal(p_idp_issuer text, p_client_id text) TO app_api_hq;
-
---
--- Name: FUNCTION tenant_under_ended_franchise(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
---
-
-REVOKE ALL ON FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) FROM PUBLIC;
-
---
--- Name: FUNCTION franchise_ended_for(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
---
-
-REVOKE ALL ON FUNCTION core.franchise_ended_for(p_tenant_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.franchise_ended_for(p_tenant_id uuid) TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION franchise_exit_members(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
@@ -74862,12 +76200,34 @@ REVOKE ALL ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hm
 GRANT ALL ON FUNCTION core.index_applicant_identity(p_application_id uuid, p_hmac bytea, p_key_version integer) TO app_api;
 
 --
+-- Name: FUNCTION invitation_email_facts(p_invitation_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.invitation_email_facts(p_invitation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.invitation_email_facts(p_invitation_id uuid) TO app_worker;
+
+--
+-- Name: FUNCTION invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.invitation_emails_to_clear(p_after_tenant uuid, p_after_id uuid, p_limit integer) TO app_worker;
+
+--
 -- Name: FUNCTION invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea); Type: ACL; Schema: core; Owner: fn_core_memberships
 --
 
 REVOKE ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api;
 GRANT ALL ON FUNCTION core.invite_member(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_token_sha256 bytea) TO app_api_hq;
+
+--
+-- Name: FUNCTION invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) TO app_api;
+GRANT ALL ON FUNCTION core.invite_member_v2(p_tenant_id uuid, p_kind text, p_title text, p_email_hmac bytea, p_email_hmac_key_version integer, p_email_enc bytea, p_email_dek_id uuid) TO app_api_hq;
 
 --
 -- Name: FUNCTION is_eligible_removal_approver(p_person_id uuid); Type: ACL; Schema: core; Owner: app_migrator
@@ -74898,6 +76258,13 @@ GRANT ALL ON FUNCTION core.is_session_revoked(p_idp_issuer text, p_idp_subject t
 REVOKE ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) TO app_api;
 GRANT ALL ON FUNCTION core.is_session_revoked_at(p_idp_issuer text, p_idp_subject text, p_session_id text, p_issued_at timestamp with time zone, p_authenticated_at timestamp with time zone) TO app_api_hq;
+
+--
+-- Name: FUNCTION issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer); Type: ACL; Schema: core; Owner: fn_core_memberships
+--
+
+REVOKE ALL ON FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION core.issue_invitation_token(p_invitation_id uuid, p_token_sha256 bytea, p_attempt integer) TO app_worker;
 
 --
 -- Name: FUNCTION issue_offboarding_export_link(p_export_id uuid, p_token_sha256 bytea); Type: ACL; Schema: core; Owner: fn_core_identity
@@ -75435,21 +76802,6 @@ REVOKE ALL ON FUNCTION core.person_has_live_application(p_person_id uuid) FROM P
 GRANT ALL ON FUNCTION core.person_has_live_application(p_person_id uuid) TO fn_admissions_dedupe;
 
 --
--- Name: FUNCTION person_on_hold(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
---
-
-REVOKE ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_admissions_dedupe;
-GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_core_identity;
-
---
--- Name: FUNCTION person_held_for_admissions(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
---
-
-REVOKE ALL ON FUNCTION core.person_held_for_admissions(p_person_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION core.person_held_for_admissions(p_person_id uuid) TO fn_admissions_exit;
-
---
 -- Name: FUNCTION person_holds_safeguarding_handle(p_person_id uuid); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -75857,6 +77209,12 @@ REVOKE ALL ON FUNCTION core.refuse_access_under_ended_franchise() FROM PUBLIC;
 REVOKE ALL ON FUNCTION core.refuse_exited_checkout() FROM PUBLIC;
 
 --
+-- Name: FUNCTION refuse_invitation_without_address(); Type: ACL; Schema: core; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION core.refuse_invitation_without_address() FROM PUBLIC;
+
+--
 -- Name: FUNCTION refuse_offboarded_resource(); Type: ACL; Schema: core; Owner: fn_core_tenancy
 --
 
@@ -76083,6 +77441,13 @@ REVOKE ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_member
 GRANT ALL ON FUNCTION core.staff_provisioning_target(p_tenant_id uuid, p_membership_id uuid, p_idp_issuer text) TO app_worker;
 
 --
+-- Name: FUNCTION student_may_change_own_enrolment(); Type: ACL; Schema: core; Owner: fn_core_identity
+--
+
+REVOKE ALL ON FUNCTION core.student_may_change_own_enrolment() FROM PUBLIC;
+GRANT ALL ON FUNCTION core.student_may_change_own_enrolment() TO fn_sis_courses;
+
+--
 -- Name: FUNCTION student_may_open_ticket(); Type: ACL; Schema: core; Owner: fn_core_identity
 --
 
@@ -76160,6 +77525,12 @@ REVOKE ALL ON FUNCTION core.tenant_status_guard() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION core.tenant_subtree(p_tenant_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION core.tenant_subtree(p_tenant_id uuid) TO fn_services_helpdesk;
+
+--
+-- Name: FUNCTION tenant_under_ended_franchise(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_tenancy
+--
+
+REVOKE ALL ON FUNCTION core.tenant_under_ended_franchise(p_tenant_id uuid) FROM PUBLIC;
 
 --
 -- Name: FUNCTION ticket_handling_tenant(p_tenant_id uuid); Type: ACL; Schema: core; Owner: fn_core_grants
@@ -76565,6 +77936,12 @@ REVOKE ALL ON FUNCTION finance.check_journal_entry_insert() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.clearing_balance_through(p_tenant_id uuid, p_provider_account_id uuid, p_through date) TO app_api;
+
+--
+-- Name: FUNCTION copy_invoice_line_intake(); Type: ACL; Schema: finance; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION finance.copy_invoice_line_intake() FROM PUBLIC;
 
 --
 -- Name: FUNCTION disable_offboarded_accounts(p_tenant_id uuid); Type: ACL; Schema: finance; Owner: fn_tenant_offboarding
@@ -78390,6 +79767,13 @@ REVOKE ALL ON FUNCTION franchise.refdata_register_parent() FROM PUBLIC;
 REVOKE ALL ON FUNCTION franchise.refuse_late_child_row() FROM PUBLIC;
 
 --
+-- Name: FUNCTION remediation_franchise_writer(p_relid oid, p_tenant_id uuid); Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION franchise.remediation_franchise_writer(p_relid oid, p_tenant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION franchise.remediation_franchise_writer(p_relid oid, p_tenant_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION renewal_milestone_due(p_expires_on date, p_notice_on date, p_today date); Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -78587,6 +79971,14 @@ GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO 
 GRANT ALL ON FUNCTION privacy.lead_on_hold(p_tenant_id uuid, p_lead_id uuid) TO fn_admissions_submit;
 
 --
+-- Name: FUNCTION person_on_hold(p_person_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
+--
+
+REVOKE ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_admissions_dedupe;
+GRANT ALL ON FUNCTION privacy.person_on_hold(p_person_id uuid) TO fn_core_identity;
+
+--
 -- Name: FUNCTION purge_expired_export_packages(p_limit integer); Type: ACL; Schema: privacy; Owner: fn_privacy_retention
 --
 
@@ -78726,7 +80118,6 @@ GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_dedu
 GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_offers;
 GRANT SELECT(tenant_id) ON TABLE admissions.status_history TO fn_services_safeguarding;
-GRANT INSERT(tenant_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.entity_type; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78736,7 +80127,6 @@ GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_de
 GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_offers;
 GRANT SELECT(entity_type) ON TABLE admissions.status_history TO fn_services_safeguarding;
-GRANT INSERT(entity_type) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.entity_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78746,7 +80136,6 @@ GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_dedu
 GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_offers;
 GRANT SELECT(entity_id) ON TABLE admissions.status_history TO fn_services_safeguarding;
-GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.from_status; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78755,7 +80144,6 @@ GRANT INSERT(entity_id) ON TABLE admissions.status_history TO fn_admissions_exit
 GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_offers;
-GRANT INSERT(from_status) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.to_status; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78765,7 +80153,6 @@ GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_dedu
 GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_offers;
 GRANT SELECT(to_status) ON TABLE admissions.status_history TO fn_services_safeguarding;
-GRANT INSERT(to_status) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.effective_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78780,7 +80167,6 @@ GRANT SELECT(effective_at) ON TABLE admissions.status_history TO fn_services_saf
 GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_offers;
-GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.actor_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78789,7 +80175,6 @@ GRANT INSERT(actor_type) ON TABLE admissions.status_history TO fn_admissions_exi
 GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_offers;
-GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.reason_code; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78798,7 +80183,6 @@ GRANT INSERT(actor_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_dedupe;
 GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_offers;
-GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: COLUMN status_history.correlation_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -78806,7 +80190,6 @@ GRANT INSERT(reason_code) ON TABLE admissions.status_history TO fn_admissions_ex
 
 GRANT INSERT(correlation_id) ON TABLE admissions.status_history TO fn_admissions_history;
 GRANT INSERT(correlation_id) ON TABLE admissions.status_history TO fn_admissions_dedupe;
-GRANT INSERT(correlation_id) ON TABLE admissions.status_history TO fn_admissions_exit;
 
 --
 -- Name: FUNCTION applicant_report_tenant_v2(); Type: ACL; Schema: services; Owner: fn_services_safeguarding
@@ -80038,6 +81421,13 @@ REVOKE ALL ON FUNCTION sis.add_course_enrollment(p_program_enrollment_id uuid, p
 GRANT ALL ON FUNCTION sis.add_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION add_own_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.add_own_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.add_own_course_enrollment(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_waitlist_entry_id uuid, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION answer_transfer(p_transfer_id uuid, p_accept boolean, p_reason_code text, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_transfers
 --
 
@@ -80233,6 +81623,13 @@ REVOKE ALL ON FUNCTION sis.copy_external_credits(p_application_id uuid, p_after_
 REVOKE ALL ON FUNCTION sis.course_audit(p_action text, p_reason_code text, p_target_type text, p_target_id uuid, p_target_tenant_id uuid, p_student_id uuid, p_correlation_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION course_enrollment_roster_state(p_course_enrollment_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.course_enrollment_roster_state(p_course_enrollment_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.course_enrollment_roster_state(p_course_enrollment_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION course_history(p_student_id uuid, p_entity_type text, p_entity_id uuid, p_from text, p_to text, p_reason_code text); Type: ACL; Schema: sis; Owner: fn_sis_courses
 --
 
@@ -80271,6 +81668,13 @@ REVOKE ALL ON FUNCTION sis.course_in_program(p_program_version_id uuid, p_course
 --
 
 REVOKE ALL ON FUNCTION sis.course_of_version(p_course_version_id uuid) FROM PUBLIC;
+
+--
+-- Name: FUNCTION course_offering_lms_state(p_course_offering_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.course_offering_lms_state(p_course_offering_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.course_offering_lms_state(p_course_offering_id uuid) TO app_worker;
 
 --
 -- Name: TABLE session_dates; Type: ACL; Schema: sis; Owner: app_migrator
@@ -80384,19 +81788,19 @@ REVOKE ALL ON FUNCTION sis.end_franchise_student_links(p_tenant_id uuid, p_succe
 GRANT ALL ON FUNCTION sis.end_franchise_student_links(p_tenant_id uuid, p_successor_tenant_id uuid, p_teach_out_plan_id uuid, p_correlation_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION end_own_course_enrollment(p_course_enrollment_id uuid, p_action text, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.end_own_course_enrollment(p_course_enrollment_id uuid, p_action text, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.end_own_course_enrollment(p_course_enrollment_id uuid, p_action text, p_correlation_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
 --
 
 REVOKE ALL ON FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid) TO app_api;
 GRANT ALL ON FUNCTION sis.enroll_accepted_application(p_application_id uuid, p_program_authorization_id uuid, p_correlation_id uuid) TO app_worker;
-
---
--- Name: FUNCTION enrolled_application_ids(p_tenant_id uuid, p_application_ids uuid[]); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
---
-
-REVOKE ALL ON FUNCTION sis.enrolled_application_ids(p_tenant_id uuid, p_application_ids uuid[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION sis.enrolled_application_ids(p_tenant_id uuid, p_application_ids uuid[]) TO app_api;
 
 --
 -- Name: FUNCTION enrollment_alert(p_alert_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
@@ -80629,6 +82033,13 @@ GRANT ALL ON FUNCTION sis.issue_enrolment_letter(p_letter_id uuid, p_row_version
 
 REVOKE ALL ON FUNCTION sis.join_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.join_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION join_own_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.join_own_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.join_own_course_waitlist(p_program_enrollment_id uuid, p_course_offering_id uuid, p_section_id uuid, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION letter_facts_sha256(p_letter_id uuid, p_student_number text, p_program_code text, p_program_name text, p_program_version_no integer, p_qualification_level text, p_awarding_body text, p_delivery_mode text, p_started_on date, p_duration_months integer, p_issued_on date); Type: ACL; Schema: sis; Owner: fn_sis_letters
@@ -80975,6 +82386,13 @@ REVOKE ALL ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uui
 GRANT ALL ON FUNCTION sis.mark_enrollment_window_alert_published(p_alert_id uuid) TO app_worker;
 
 --
+-- Name: FUNCTION mark_lms_event_published(p_tenant_id uuid, p_event_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.mark_lms_event_published(p_tenant_id uuid, p_event_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.mark_lms_event_published(p_tenant_id uuid, p_event_id uuid) TO app_worker;
+
+--
 -- Name: FUNCTION mark_transfer_notice_published(p_notice_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_transfers
 --
 
@@ -81135,6 +82553,13 @@ REVOKE ALL ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_
 GRANT ALL ON FUNCTION sis.pending_enrollments(p_after uuid, p_limit integer, p_accepted_since timestamp with time zone) TO app_worker;
 
 --
+-- Name: FUNCTION pending_lms_events(p_limit integer); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.pending_lms_events(p_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.pending_lms_events(p_limit integer) TO app_worker;
+
+--
 -- Name: FUNCTION pending_transfer_notices(p_limit integer); Type: ACL; Schema: sis; Owner: fn_sis_transfers
 --
 
@@ -81154,6 +82579,12 @@ GRANT ALL ON FUNCTION sis.place_hold(p_student_id uuid, p_hold_type text, p_reas
 
 REVOKE ALL ON FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.purge_expired_idempotency_keys(p_limit integer) TO app_worker;
+
+--
+-- Name: FUNCTION queue_lms_event(); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.queue_lms_event() FROM PUBLIC;
 
 --
 -- Name: FUNCTION raise_enrollment_alert(p_application_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_enrollment
@@ -81198,6 +82629,12 @@ REVOKE ALL ON FUNCTION sis.refuse_enrolled_offer_withdrawal() FROM PUBLIC;
 REVOKE ALL ON FUNCTION sis.refuse_own_record(p_student_id uuid) FROM PUBLIC;
 
 --
+-- Name: FUNCTION refuse_self_change_flood(); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.refuse_self_change_flood() FROM PUBLIC;
+
+--
 -- Name: FUNCTION reject_enrolment_letter(p_letter_id uuid, p_row_version integer, p_reason_code text); Type: ACL; Schema: sis; Owner: fn_sis_letters
 --
 
@@ -81238,6 +82675,12 @@ GRANT ALL ON FUNCTION sis.request_enrolment_letter(p_program_enrollment_id uuid,
 
 REVOKE ALL ON FUNCTION sis.request_transfer(p_program_enrollment_id uuid, p_to_tenant_id uuid, p_correlation_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.request_transfer(p_program_enrollment_id uuid, p_to_tenant_id uuid, p_correlation_id uuid) TO app_api;
+
+--
+-- Name: FUNCTION require_own_change(); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.require_own_change() FROM PUBLIC;
 
 --
 -- Name: FUNCTION require_registrar(); Type: ACL; Schema: sis; Owner: fn_sis_courses
@@ -81382,6 +82825,13 @@ REVOKE ALL ON FUNCTION sis.unmet_requisite_groups(p_student_id uuid, p_course_ve
 
 REVOKE ALL ON FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) FROM PUBLIC;
 GRANT ALL ON FUNCTION sis.verify_enrolment_letter(p_reference_sha256 bytea) TO app_api;
+
+--
+-- Name: FUNCTION withdraw_own_waitlist_entry(p_waitlist_entry_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
+--
+
+REVOKE ALL ON FUNCTION sis.withdraw_own_waitlist_entry(p_waitlist_entry_id uuid, p_correlation_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION sis.withdraw_own_waitlist_entry(p_waitlist_entry_id uuid, p_correlation_id uuid) TO app_api;
 
 --
 -- Name: FUNCTION withdraw_waitlist_entry(p_waitlist_entry_id uuid, p_correlation_id uuid); Type: ACL; Schema: sis; Owner: fn_sis_courses
@@ -82738,6 +84188,12 @@ GRANT UPDATE(published_to) ON TABLE admissions.public_catalog_listings TO fn_adm
 GRANT UPDATE(synced_at) ON TABLE admissions.public_catalog_listings TO fn_admissions_listing;
 
 --
+-- Name: TABLE scope_course_enrollments; Type: ACL; Schema: app; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE app.scope_course_enrollments TO app_api;
+
+--
 -- Name: TABLE section_memberships; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
@@ -83626,6 +85082,57 @@ GRANT SELECT,INSERT ON TABLE audit.verifications TO app_audit_sealer;
 GRANT SELECT ON TABLE audit.verifications TO app_audit_reader;
 
 --
+-- Name: TABLE course_offerings; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE classroom.course_offerings TO app_api;
+GRANT SELECT ON TABLE classroom.course_offerings TO app_api_hq;
+GRANT SELECT,INSERT,UPDATE ON TABLE classroom.course_offerings TO fn_classroom_roster;
+
+--
+-- Name: TABLE projection_versions; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE classroom.projection_versions TO fn_classroom_roster;
+
+--
+-- Name: TABLE section_rosters; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE classroom.section_rosters TO app_api_hq;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE classroom.section_rosters TO fn_classroom_roster;
+
+--
+-- Name: COLUMN section_rosters.course_enrollment_id; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT(course_enrollment_id) ON TABLE classroom.section_rosters TO app_api;
+
+--
+-- Name: COLUMN section_rosters.section_id; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT(section_id) ON TABLE classroom.section_rosters TO app_api;
+
+--
+-- Name: COLUMN section_rosters.student_id; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT(student_id) ON TABLE classroom.section_rosters TO app_api;
+
+--
+-- Name: COLUMN section_rosters.course_offering_id; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT(course_offering_id) ON TABLE classroom.section_rosters TO app_api;
+
+--
+-- Name: COLUMN section_rosters.synced_at; Type: ACL; Schema: classroom; Owner: app_migrator
+--
+
+GRANT SELECT(synced_at) ON TABLE classroom.section_rosters TO app_api;
+
+--
 -- Name: TABLE country_policies; Type: ACL; Schema: compliance; Owner: app_migrator
 --
 
@@ -83858,8 +85365,6 @@ GRANT INSERT(resource_id) ON TABLE core.idempotency_keys TO app_api_hq;
 -- Name: TABLE invitations; Type: ACL; Schema: core; Owner: app_migrator
 --
 
-GRANT SELECT ON TABLE core.invitations TO app_api;
-GRANT SELECT ON TABLE core.invitations TO app_api_hq;
 GRANT SELECT,INSERT ON TABLE core.invitations TO fn_core_memberships;
 
 --
@@ -83868,6 +85373,8 @@ GRANT SELECT,INSERT ON TABLE core.invitations TO fn_core_memberships;
 
 GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_person_links;
 GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(tenant_id) ON TABLE core.invitations TO app_api;
+GRANT SELECT(tenant_id) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.id; Type: ACL; Schema: core; Owner: app_migrator
@@ -83875,18 +85382,58 @@ GRANT SELECT(tenant_id) ON TABLE core.invitations TO fn_core_identity;
 
 GRANT SELECT(id) ON TABLE core.invitations TO fn_core_person_links;
 GRANT SELECT(id) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(id) ON TABLE core.invitations TO app_api;
+GRANT SELECT(id) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.kind; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(kind) ON TABLE core.invitations TO app_api;
+GRANT SELECT(kind) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.title; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(title) ON TABLE core.invitations TO app_api;
+GRANT SELECT(title) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.email_hmac; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT(email_hmac),UPDATE(email_hmac) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(email_hmac) ON TABLE core.invitations TO app_api;
+GRANT SELECT(email_hmac) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.email_hmac_key_version; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO app_api;
+GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.token_sha256; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(token_sha256) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.invited_by; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(invited_by) ON TABLE core.invitations TO app_api;
+GRANT SELECT(invited_by) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.expires_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(expires_at) ON TABLE core.invitations TO app_api;
+GRANT SELECT(expires_at) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.status; Type: ACL; Schema: core; Owner: app_migrator
@@ -83894,12 +85441,16 @@ GRANT SELECT(email_hmac_key_version) ON TABLE core.invitations TO fn_core_identi
 
 GRANT UPDATE(status) ON TABLE core.invitations TO fn_core_memberships;
 GRANT SELECT(status),UPDATE(status) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(status) ON TABLE core.invitations TO app_api;
+GRANT SELECT(status) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.accepted_at; Type: ACL; Schema: core; Owner: app_migrator
 --
 
 GRANT UPDATE(accepted_at) ON TABLE core.invitations TO fn_core_memberships;
+GRANT SELECT(accepted_at) ON TABLE core.invitations TO app_api;
+GRANT SELECT(accepted_at) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.accepted_person_id; Type: ACL; Schema: core; Owner: app_migrator
@@ -83908,6 +85459,8 @@ GRANT UPDATE(accepted_at) ON TABLE core.invitations TO fn_core_memberships;
 GRANT UPDATE(accepted_person_id) ON TABLE core.invitations TO fn_core_memberships;
 GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_person_links;
 GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO app_api;
+GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.row_version; Type: ACL; Schema: core; Owner: app_migrator
@@ -83915,6 +85468,15 @@ GRANT SELECT(accepted_person_id) ON TABLE core.invitations TO fn_core_identity;
 
 GRANT UPDATE(row_version) ON TABLE core.invitations TO fn_core_memberships;
 GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(row_version) ON TABLE core.invitations TO app_api;
+GRANT SELECT(row_version) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.created_at; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT SELECT(created_at) ON TABLE core.invitations TO app_api;
+GRANT SELECT(created_at) ON TABLE core.invitations TO app_api_hq;
 
 --
 -- Name: COLUMN invitations.updated_at; Type: ACL; Schema: core; Owner: app_migrator
@@ -83922,6 +85484,26 @@ GRANT SELECT(row_version),UPDATE(row_version) ON TABLE core.invitations TO fn_co
 
 GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_memberships;
 GRANT UPDATE(updated_at) ON TABLE core.invitations TO fn_core_identity;
+GRANT SELECT(updated_at) ON TABLE core.invitations TO app_api;
+GRANT SELECT(updated_at) ON TABLE core.invitations TO app_api_hq;
+
+--
+-- Name: COLUMN invitations.email_enc; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(email_enc) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.email_dek_id; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(email_dek_id) ON TABLE core.invitations TO fn_core_memberships;
+
+--
+-- Name: COLUMN invitations.token_attempt; Type: ACL; Schema: core; Owner: app_migrator
+--
+
+GRANT UPDATE(token_attempt) ON TABLE core.invitations TO fn_core_memberships;
 
 --
 -- Name: TABLE offboarding_requests; Type: ACL; Schema: core; Owner: app_migrator
@@ -86514,6 +88096,12 @@ GRANT UPDATE(row_version) ON TABLE franchise.remediation_items TO app_api;
 GRANT UPDATE(updated_at) ON TABLE franchise.remediation_items TO app_api;
 
 --
+-- Name: COLUMN remediation_items.assigned_to; Type: ACL; Schema: franchise; Owner: app_migrator
+--
+
+GRANT INSERT(assigned_to) ON TABLE franchise.remediation_items TO app_api;
+
+--
 -- Name: TABLE renewal_cases; Type: ACL; Schema: franchise; Owner: app_migrator
 --
 
@@ -88504,6 +90092,18 @@ GRANT INSERT(resource_type) ON TABLE sis.idempotency_keys TO app_api;
 GRANT INSERT(resource_id) ON TABLE sis.idempotency_keys TO app_api;
 
 --
+-- Name: TABLE lms_events; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT SELECT,INSERT ON TABLE sis.lms_events TO fn_sis_courses;
+
+--
+-- Name: COLUMN lms_events.published_at; Type: ACL; Schema: sis; Owner: app_migrator
+--
+
+GRANT UPDATE(published_at) ON TABLE sis.lms_events TO fn_sis_courses;
+
+--
 -- Name: TABLE sections; Type: ACL; Schema: sis; Owner: app_migrator
 --
 
@@ -88626,7 +90226,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_exit [admin], fn_admissions_exit [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_deposits [admin], fn_finance_deposits [set], fn_finance_franchise_view [admin], fn_finance_franchise_view [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_quality_reports [admin], fn_quality_reports [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_classroom_roster [admin], fn_classroom_roster [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -88636,7 +90236,6 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_admissions_dedupe NOLOGIN NOINHERIT
 -- fn_admissions_eligibility NOLOGIN NOINHERIT
 -- fn_admissions_equivalence NOLOGIN NOINHERIT
--- fn_admissions_exit NOLOGIN NOINHERIT
 -- fn_admissions_history NOLOGIN NOINHERIT
 -- fn_admissions_inquiries NOLOGIN NOINHERIT
 -- fn_admissions_lead_cap NOLOGIN NOINHERIT
@@ -88655,8 +90254,6 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_core_self_profile NOLOGIN NOINHERIT
 -- fn_core_tenancy NOLOGIN NOINHERIT
 -- fn_finance_catalog NOLOGIN NOINHERIT
--- fn_finance_deposits NOLOGIN NOINHERIT
--- fn_finance_franchise_view NOLOGIN NOINHERIT
 -- fn_finance_ledger NOLOGIN NOINHERIT
 -- fn_finance_notices NOLOGIN NOINHERIT
 -- fn_finance_payments NOLOGIN NOINHERIT
@@ -88671,7 +90268,6 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_notifications_retention NOLOGIN NOINHERIT
 -- fn_privacy_requests NOLOGIN NOINHERIT
 -- fn_privacy_retention NOLOGIN NOINHERIT
--- fn_quality_reports NOLOGIN NOINHERIT
 -- fn_services_helpdesk NOLOGIN NOINHERIT
 -- fn_services_retention NOLOGIN NOINHERIT
 -- fn_services_safeguarding NOLOGIN NOINHERIT

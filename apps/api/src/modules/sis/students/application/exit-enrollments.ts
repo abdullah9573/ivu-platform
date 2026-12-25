@@ -6,7 +6,7 @@ import {
 } from '../../../../platform/index.js';
 
 // Which accepted applications already became a program enrollment
-// (Milestone 2 task 10; migration 20270126000060), for a franchise's exit:
+// (Milestone 2 task 10; migration 20270133000060), for a franchise's exit:
 // admissions moves an accepted application to HQ only while it still waits
 // for its enrollment. In a sis transaction of its own (D9); ids only.
 

@@ -47,6 +47,7 @@ export type {
 export {
   currentStaffMembershipIds,
   findActiveMembershipId,
+  isCurrentMember,
   membershipBelongsTo,
 } from './memberships/application/membership-reads.js';
 // Ending an ended franchise's access at exit (Milestone 1 task 51).
@@ -104,3 +105,12 @@ export {
   readSafeguardingOfficerAddress,
 } from './notices/application/notification-reads.js';
 export type { HqAccessAlertNotice } from './notices/application/notification-reads.js';
+// The staff invitation email (Milestone 2 task 3): the notification job's
+// reads and its one-time token, and the daily clearing of ended addresses.
+export {
+  decryptInvitationAddress,
+  INVITATION_EMAIL_KEY_SWEEP,
+  issueInvitationToken,
+  readInvitationEmailFacts,
+} from './memberships/application/invitation-email.js';
+export type { InvitationEmailFacts } from './memberships/application/invitation-email.js';

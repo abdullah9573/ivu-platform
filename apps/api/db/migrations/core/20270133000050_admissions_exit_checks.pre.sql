@@ -14,9 +14,9 @@
 --   (task 25, SEC-08), which fn_core_identity already runs; owner
 --   fn_core_identity.
 --
--- All three are for fn_admissions_exit (20270126000000), the dedicated
--- owner of the exit's admissions step (20270126000100); the exit caller
--- check also for fn_sis_enrollment (20270126000060).
+-- All three are for fn_admissions_exit (20270133000000), the dedicated
+-- owner of the exit's admissions step (20270133000100); the exit caller
+-- check also for fn_sis_enrollment (20270133000060).
 --
 -- migration-safety: allow GRANT, SECURITY_DEFINER, OWNER_TO -- reason: two definers handed to the NOLOGIN owners of the functions they call (D3), executable only by fn_admissions_exit (and the caller check by fn_sis_enrollment) as FUNCTION_GRANTS lists; the temporary CREATE for the hand-over
 
