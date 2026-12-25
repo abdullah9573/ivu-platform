@@ -16,7 +16,8 @@ import {
   type FinanceCaller,
   type FinanceWriteRequest,
 } from '../../shared/application/finance-access.js';
-import { REPORT_LINK_WINDOW_MS } from './report-export-core.js';
+import { readDataExport } from '../../../identity/index.js';
+import { coreMapped, REPORT_LINK_WINDOW_MS } from './report-export-core.js';
 import { exportRow } from './report-export-rows.js';
 
 // Step 4 of a report export (Milestone 1 task 66; TEN-05, SEC-08): a
@@ -28,8 +29,40 @@ function tokenHash(token: string): Buffer {
 }
 
 /**
+ * Refuses a link once 24 hours have passed since core released the export
+ * (Milestone 2 task 8; decision log 2026-12-27): core's release comes
+ * first, and finance's own `released_at`, set when the export is marked
+ * ready, may be later (a retried packaging), so the window counts from
+ * core. Core is read in a transaction of its own (D9); an export the
+ * caller cannot see is not found.
+ */
+async function requireCoreWindow(
+  db: Database,
+  request: FinanceWriteRequest,
+  exportId: string,
+  now: () => Date,
+): Promise<void> {
+  const found = await withTransactionContext(db, financeContext(request.caller), (tx) =>
+    exportRow(tx, request.tenantId, exportId),
+  );
+  if (found === undefined || found.requested_by !== request.caller.personId) {
+    throw new NotFoundException();
+  }
+  if (found.status !== 'ready') {
+    throw new ConflictException({ code: 'finance.report_export_not_ready' });
+  }
+  const core = await coreMapped(() => readDataExport(db, request.caller, found.data_export_id));
+  if (core.releasedAt === null) {
+    throw new ConflictException({ code: 'finance.report_export_not_ready' });
+  }
+  if (Date.parse(core.releasedAt) <= now().getTime() - REPORT_LINK_WINDOW_MS) {
+    throw new ConflictException({ code: 'finance.report_export_link_window_over' });
+  }
+}
+
+/**
  * A five-minute, single-use download link of a ready export, for its
- * requester, within 24 hours of the release. The token is returned once
+ * requester, within 24 hours of core's release. The token is returned once
  * and stored only as its hash; a replay of the same key answers 409 (ask
  * with a new key).
  */
@@ -37,7 +70,9 @@ export async function createReportExportLink(
   db: Database,
   request: FinanceWriteRequest,
   exportId: string,
+  now: () => Date = () => new Date(),
 ): Promise<ReportExportLink> {
+  await requireCoreWindow(db, request, exportId, now);
   const token = randomBytes(32).toString('base64url');
   let expiresAt = '';
   const outcome = await financeWrite(
@@ -53,7 +88,10 @@ export async function createReportExportLink(
         throw new ConflictException({ code: 'finance.report_export_not_ready' });
       }
       // Links are made for 24 hours after the release (the guard checks it too).
-      if (found.released_ms === null || found.released_ms <= Date.now() - REPORT_LINK_WINDOW_MS) {
+      if (
+        found.released_ms === null ||
+        found.released_ms <= now().getTime() - REPORT_LINK_WINDOW_MS
+      ) {
         throw new ConflictException({ code: 'finance.report_export_link_window_over' });
       }
       // The guard checks the requester, the ready status and the 24 hours.

@@ -289,6 +289,12 @@ export const InvoiceLineSchema = z.strictObject({
   studentAwardId: UUID.nullable(),
   amountMinor: MinorUnitsSchema,
   taxCodeId: UUID.nullable(),
+  /**
+   * The tuition intake copied from the fee item when the line was written
+   * (Milestone 2 task 8); null for fees of no cohort and for lines written
+   * before the copy, whose intake the fee item still holds.
+   */
+  intakeId: UUID.nullable(),
   taxes: z.array(
     z.strictObject({
       taxRateVersionId: UUID,
@@ -403,6 +409,18 @@ export const CreditNoteSchema = z.strictObject({
     }),
   ),
   totalMinor: MinorUnitsSchema,
+  /**
+   * The facts a withdrawal's unpaid-rest note was computed from, for its
+   * approver (Milestone 2 task 6 follow-up); null on every other note.
+   */
+  withdrawal: z
+    .strictObject({
+      withdrawnOn: z.iso.date(),
+      termStartsOn: z.iso.date(),
+      termEndsOn: z.iso.date(),
+      entitlementMinor: MinorUnitsSchema,
+    })
+    .nullable(),
 });
 
 /** Path of the routes of a book. */

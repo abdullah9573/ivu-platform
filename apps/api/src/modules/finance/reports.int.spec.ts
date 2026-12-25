@@ -19,7 +19,8 @@ import {
   registerFakePerson,
   seedTestCountry,
 } from '../../platform/db/testing/identity-fixtures.js';
-import { createTestClients } from '../../platform/db/testing/test-database.js';
+import { connect, createTestClients } from '../../platform/db/testing/test-database.js';
+import { MIGRATOR_ROLE } from '../../platform/db/roles.js';
 import { makeTestStudent } from '../../platform/db/testing/student-fixtures.js';
 import { LocalKeyStore } from '../../platform/key-store/testing/local-key-store.js';
 import {
@@ -44,7 +45,7 @@ import {
 } from './reports/application/report-export-downloads.js';
 import { readReportExport } from './reports/application/report-export-rows.js';
 import { packageReportExport, requestReportExport } from './reports/application/report-exports.js';
-import { readReport } from './reports/application/reports.js';
+import { computeReport, readReport } from './reports/application/reports.js';
 import { decideRefund, requestRefund } from './refunds/application/refunds.js';
 import { readDataExport } from '../identity/index.js';
 import type { FinanceWriteRequest } from './shared/application/finance-access.js';
@@ -186,11 +187,16 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
     return { tenantId, accountRef };
   }
 
-  /** An issued invoice of `tuition` minor units (due 2026-07-01), paid when `paid` is set. */
+  /**
+   * An issued invoice of `tuition` minor units (due 2026-07-01, or with
+   * `plan` two halves due on the issue day and 30 days later), paid in full
+   * when `paid` is true or by that many minor units when it is a string.
+   */
   async function invoice(
     book: Book,
     tuition: string,
-    paid: boolean,
+    paid: boolean | string,
+    plan = false,
   ): Promise<{ readonly invoiceId: string; readonly student: string }> {
     const student = randomUUID();
     const tenantId = book.tenantId;
@@ -215,7 +221,18 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
             amountMinor: tuition,
           },
         ],
-        installmentPlans: [],
+        installmentPlans: plan
+          ? [
+              {
+                code: 'halves',
+                name: 'Two halves',
+                installments: [
+                  { dueOffsetDays: 0, shareBp: 5_000 },
+                  { dueOffsetDays: 30, shareBp: 5_000 },
+                ],
+              },
+            ]
+          : [],
       },
     );
     await stepFeeVersion(api.writer, writeRequest(feeOfficer, tenantId), draft.version.id, {
@@ -231,7 +248,9 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
       studentPersonId: student,
       feeTenantId: tenantId,
       feeScheduleVersionId: approved.version.id,
-      dueOn: '2026-07-01',
+      ...(plan
+        ? { installmentPlanId: approved.version.installmentPlans[0]!.id }
+        : { dueOn: '2026-07-01' }),
       lines: [{ feeItemId: approved.version.items[0]!.id, quantity: 1 }],
       billTo: { legalName: 'Example Student', address: '1 Example Street, Example Land' },
     });
@@ -242,13 +261,14 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
       DAY,
       now,
     );
-    if (paid) {
+    if (paid !== false) {
+      const amount = paid === true ? tuition : paid;
       const { start } = await startCheckout(
         { db: api.writer, provider },
         { personId: student },
         idem(),
         drafted.invoice.id,
-        { amountMinor: tuition, disclosureId: DISCLOSURE },
+        { amountMinor: amount, disclosureId: DISCLOSURE },
       );
       const { body, headers } = signedFakeWebhook(
         SECRET,
@@ -260,7 +280,7 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
             session: `fake_cs_${start.sessionId.replaceAll('-', '')}`,
             reference: start.sessionId,
             payment: `fake_pi_${randomUUID().replaceAll('-', '')}`,
-            amount_minor: tuition,
+            amount_minor: amount,
             currency: XTS,
             captured_at: String(Math.floor(CLOCK.getTime() / 1000) - 60),
           },
@@ -456,6 +476,54 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
       expect(unmatched.rows).toEqual([]);
     });
 
+    it('ages each installment by its own due date, settling the earliest first (M2-8, CMS-FIN-06)', async () => {
+      const bookP = await newBook();
+      // Two halves of 50000 due 2026-06-10 and 2026-07-10; the first is paid.
+      await invoice(bookP, '100000', '50000', true);
+      const period = { periodFrom: '2026-01-01', periodTo: '2026-08-12' };
+      const ageing = await readReport(
+        api.reader,
+        hq(bookP),
+        bookP.tenantId,
+        'receivables_ageing',
+        period,
+      );
+      // The open half is 33 days late (by the invoice's first due date it
+      // would read 63 days).
+      expect(ageing.rows).toHaveLength(1);
+      expect(ageing.rows[0]!.slice(1)).toEqual([XTS, '0', '0', '50000', '0', '0', '50000']);
+      // Its total still equals the students' receivable at that day.
+      const trial = await readReport(
+        api.reader,
+        hq(bookP),
+        bookP.tenantId,
+        'trial_balance',
+        period,
+      );
+      expect(trial.rows.find((row) => row[0] === 'ar.student')!.slice(6)).toEqual([
+        '50000',
+        'debit',
+      ]);
+    });
+
+    it('reads one row past the cap in the reports with rows here and refuses a larger one (M2-8, CMS-FIN-06)', async () => {
+      // A cap of 0 makes any row too many: each query must read past it.
+      for (const code of [
+        'trial_balance',
+        'receivables_ageing',
+        'invoices_collected',
+        'deferred_revenue',
+      ] as const) {
+        const refusal = await asApi(hqOfficer, [HQ_TENANT_ID, bookA.tenantId], (tx) =>
+          computeReport(tx, bookA.tenantId, code, YEAR, 0),
+        ).then(
+          () => 'computed',
+          (error: HttpException) => (error.getResponse() as { code?: string }).code,
+        );
+        expect([code, refusal]).toEqual([code, 'finance.report_too_large']);
+      }
+    });
+
     it('reports a refund from its journal lines and keeps the totals equal to the export', async () => {
       const bookC = await newBook();
       const paid = await invoice(bookC, '50000', true);
@@ -486,6 +554,12 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
       expect(done.refund.status).toBe('succeeded');
       const refunds = await readReport(api.reader, hq(bookC), bookC.tenantId, 'refunds', YEAR);
       expect(refunds.rows).toEqual([['program_cancelled', XTS, '1', '20000']]);
+      // The refunds query reads one row past its cap too (M2-8).
+      await expect(
+        asApi(hqOfficer, [HQ_TENANT_ID, bookC.tenantId], (tx) =>
+          computeReport(tx, bookC.tenantId, 'refunds', YEAR, 0),
+        ),
+      ).rejects.toMatchObject({ response: { code: 'finance.report_too_large' } });
       const deferred = await readReport(
         api.reader,
         hq(bookC),
@@ -553,6 +627,16 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
           exportId,
         );
       expect(await problemOf(pack())).toEqual({ status: 409, code: 'core.export_not_approved' });
+      // No link before the export is ready.
+      expect(
+        await problemOf(
+          createReportExportLink(
+            api.writer,
+            writeRequest(hqOfficer, bookA.tenantId, [HQ_TENANT_ID, bookA.tenantId]),
+            exportId,
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'finance.report_export_not_ready' });
       // Nothing was put together before the approval.
       const unapproved = await readReportExport(api.reader, hq(bookA), bookA.tenantId, exportId);
       expect(unapproved.status).toBe('requested');
@@ -601,6 +685,35 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
       expect(
         await auditCount(bookA.tenantId, exportId, 'finance.report_export.downloaded', 'denied'),
       ).toBe(1);
+
+      // The window counts from core's release (M2-8): core released 25 hours
+      // ago while finance marked the export ready just now (a retried
+      // packaging), so finance's own window alone would still allow a link.
+      const owner = await connect(MIGRATOR_ROLE, DB);
+      try {
+        await owner.query('BEGIN');
+        await owner.query('ALTER TABLE core.data_exports NO FORCE ROW LEVEL SECURITY');
+        await owner.query('ALTER TABLE core.data_exports DISABLE TRIGGER USER');
+        const moved = await owner.query(
+          `UPDATE core.data_exports SET released_at = now() - interval '25 hours' WHERE id = $1`,
+          [requested.reportExport.dataExportId],
+        );
+        await owner.query('ALTER TABLE core.data_exports ENABLE TRIGGER USER');
+        await owner.query('ALTER TABLE core.data_exports FORCE ROW LEVEL SECURITY');
+        await owner.query('COMMIT');
+        expect(moved.rowCount).toBe(1);
+      } finally {
+        await owner.end();
+      }
+      expect(
+        await problemOf(
+          createReportExportLink(
+            api.writer,
+            writeRequest(hqOfficer, bookA.tenantId, [HQ_TENANT_ID, bookA.tenantId]),
+            exportId,
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'finance.report_export_link_window_over' });
     });
 
     it('exports only ended periods and refuses a reused key with another body before core', async () => {
@@ -623,6 +736,38 @@ describe('pilot financial reports with export controls (M1-66, CMS-FIN-06)', () 
           requestReportExport(api.writer, reused, { reportCode: 'deferred_revenue', ...ENDED }),
         ),
       ).toEqual({ status: 422, code: 'idempotency.request_mismatch' });
+    });
+
+    it('counts a period as ended only in the book`s own time zone (M2-8, D7)', async () => {
+      const bookZ = await newBook();
+      // As the table owner, the way a repair would set it (core.tenants, kind G).
+      const owner = await connect(MIGRATOR_ROLE, DB);
+      try {
+        // FORCE binds the owner too: unforced for this one transaction only.
+        await owner.query('BEGIN');
+        await owner.query('ALTER TABLE core.tenants NO FORCE ROW LEVEL SECURITY');
+        const updated = await owner.query(
+          `UPDATE core.tenants SET timezone = 'Pacific/Pago_Pago' WHERE id = $1`,
+          [bookZ.tenantId],
+        );
+        await owner.query('ALTER TABLE core.tenants FORCE ROW LEVEL SECURITY');
+        await owner.query('COMMIT');
+        expect(updated.rowCount).toBe(1);
+      } finally {
+        await owner.end();
+      }
+      const request = () => writeRequest(hqOfficer, bookZ.tenantId, [HQ_TENANT_ID, bookZ.tenantId]);
+      const body = { reportCode: 'deferred_revenue', ...ENDED } as const;
+      // 05:00 UTC on 1 December is still 30 November in Pago Pago (UTC-11).
+      const early = () => new Date('2026-12-01T05:00:00Z');
+      expect(await problemOf(requestReportExport(api.writer, request(), body, early))).toEqual({
+        status: 422,
+        code: 'finance.report_period_not_ended',
+      });
+      // At 12:00 UTC it is 1 December there too: the period has ended.
+      const noon = () => new Date('2026-12-01T12:00:00Z');
+      const requested = await requestReportExport(api.writer, request(), body, noon);
+      expect(requested.reportExport.status).toBe('requested');
     });
 
     it('never lets anyone but the requester package or download an export', async () => {
