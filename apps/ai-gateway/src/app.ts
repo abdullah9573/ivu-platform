@@ -2,6 +2,8 @@ import { Module, type DynamicModule, type OnApplicationShutdown } from '@nestjs/
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import { ServiceAuthGuard } from './auth/service-auth.guard.js';
+import { CallScopeVerifier } from './auth/call-scope-verifier.js';
+import { SCOPE_REPLAY_GUARD, type ScopeReplayGuard } from './auth/scope-replay-guard.js';
 import { ServiceTokenVerifier } from './auth/service-token-verifier.js';
 import { HealthController } from './http/health.controller.js';
 import { ProblemFilter } from './http/problem.js';
@@ -21,6 +23,10 @@ export const BODY_LIMIT_BYTES = 1_500_000;
 export interface GatewayAppParts {
   readonly gateway: ModelGateway;
   readonly verifier: ServiceTokenVerifier;
+  /** Checks the API's signed per-request scope (task 18a). */
+  readonly scopes: CallScopeVerifier;
+  /** Accepts each scope token once. */
+  readonly replays: ScopeReplayGuard;
   /** Closes the pools and connections when the app shuts down. */
   readonly onShutdown?: () => Promise<unknown>;
 }
@@ -43,6 +49,8 @@ class GatewayModule {
       providers: [
         { provide: ModelGateway, useValue: parts.gateway },
         { provide: ServiceTokenVerifier, useValue: parts.verifier },
+        { provide: CallScopeVerifier, useValue: parts.scopes },
+        { provide: SCOPE_REPLAY_GUARD, useValue: parts.replays },
         ServiceAuthGuard,
         { provide: ShutdownHook, useValue: new ShutdownHook(parts.onShutdown) },
       ],

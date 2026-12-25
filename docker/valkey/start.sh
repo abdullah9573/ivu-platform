@@ -12,8 +12,8 @@
 #            INFO (version and maxmemory checks), CLIENT SETNAME/GETNAME/LIST/INFO
 #            (connection names, worker discovery); EVAL/EVALSHA, blocking and
 #            stream commands are already in the allowed categories
-#   ai_gateway  the AI gateway's tenant quotas and idempotency keys
-#            (Milestone 2 task 17): keys ivu:aigw:* only; GET, SET, DEL,
+#   ai_gateway  the AI gateway's tenant quotas, idempotency keys and claimed
+#            scope token ids (Milestone 2 tasks 17, 18a): keys ivu:aigw:* only; GET, SET, DEL,
 #            INCRBY, PEXPIRE in MULTI/EXEC, PING and INFO (the client's ready
 #            check); created only when VALKEY_AI_GATEWAY_PASSWORD is set
 #   health   PING only, for the container health check

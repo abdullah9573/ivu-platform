@@ -14,6 +14,9 @@ export function gatewayEnv(overrides: Record<string, string | undefined> = {}): 
     AWS_ENDPOINT_URL: 'http://localhost:4566',
     AI_PAYLOAD_BUCKET: 'ivu-local-ai-payloads',
     AI_MODEL_PROVIDER: 'fake',
+    AI_CALL_SCOPE_JWKS: JSON.stringify({
+      keys: [{ kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43), kid: 'scope-local-1' }],
+    }),
     ...overrides,
   };
 }

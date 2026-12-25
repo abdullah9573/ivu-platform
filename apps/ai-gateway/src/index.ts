@@ -8,7 +8,7 @@ export { ModelGateway, type ModelCall } from './model-calls/application/model-ga
 export type {
   AgentConfigRegistry,
   AgentRunRecord,
-  ApprovedAgentVersion,
+  CallableAgentVersion,
   IdempotencyClaim,
   IdempotencyStore,
   PayloadStore,
@@ -18,3 +18,4 @@ export { TenantQuota } from './model-calls/domain/tenant-quota.js';
 export { ModelCallError } from './model-calls/domain/model-call-error.js';
 export { FakeModelProvider } from './providers/fake-model-provider.js';
 export { PostgresRunStore } from './infrastructure/postgres-run-store.js';
+export { PostgresAgentRegistry } from './infrastructure/postgres-agent-registry.js';
