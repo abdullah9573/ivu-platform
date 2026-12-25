@@ -34,6 +34,7 @@ import {
 import { StatementFilesController } from './reconciliation/api/statement-files.controller.js';
 import { RefundRulesController } from './refunds/api/refund-rules.controller.js';
 import { RefundsController } from './refunds/api/refunds.controller.js';
+import { RoyaltyRulesController } from './royalties/api/royalty-rules.controller.js';
 import { ReportsController } from './reports/api/reports.controller.js';
 import { FranchiseHqViewController } from './reports/api/franchise-hq-view.controller.js';
 import type { StatementParser } from './reconciliation/domain/statement-parser.js';
@@ -92,6 +93,7 @@ export class FinanceModule {
         StatementFilesController,
         RefundsController,
         RefundRulesController,
+        RoyaltyRulesController,
         ReportsController,
         FranchiseHqViewController,
       ],
