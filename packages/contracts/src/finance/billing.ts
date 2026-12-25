@@ -332,6 +332,24 @@ export const InvoiceSchema = z.strictObject({
     .strictObject({ scope: z.enum(['line', 'invoice']), mode: z.enum(['half_up', 'half_even']) })
     .nullable(),
   journalEntryId: UUID.nullable(),
+  /**
+   * The student's program enrollment of the invoice's program, recorded at
+   * issue (Milestone 2 task 7); null for a draft, a fee without a program,
+   * or a student with no enrollment of it.
+   */
+  programEnrollmentId: UUID.nullable(),
+  /**
+   * The award text recorded at issue, word for word from the program
+   * authorization (HEF-03; owner decision 2026-12-21). Checkout must confirm
+   * this `disclosureId`.
+   */
+  award: z
+    .strictObject({
+      disclosureId: UUID,
+      awardingBody: z.string(),
+      recognitionNotes: z.string(),
+    })
+    .nullable(),
   lines: z.array(InvoiceLineSchema),
   installments: z.array(
     z.strictObject({

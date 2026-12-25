@@ -114,7 +114,13 @@ export async function requestStudentAward(
   // The book awards only its own students (task 28b), asked of sis before
   // anything is written.
   await refusalsMapped(() =>
-    requireBillableStudent(db, request, body.studentPersonId, 'finance.student_award.request'),
+    requireBillableStudent(
+      db,
+      request,
+      body.studentPersonId,
+      body.feeTenantId,
+      'finance.student_award.request',
+    ),
   );
   const outcome = await financeWrite(
     db,

@@ -27,6 +27,7 @@ import {
 } from '../../shared/application/billed-deposit.js';
 import { requireBillableStudent } from '../../shared/application/billed-student.js';
 import { ensureBillingAccounts } from './billing-accounts.js';
+import { resolveInvoiceAward, type InvoiceAward } from './invoice-award.js';
 import { encryptBillTo, insertDraftHeader, insertDraftLine } from './invoice-draft-steps.js';
 import {
   finishIssue,
@@ -35,6 +36,7 @@ import {
   issueAmounts,
   lockDraft,
   postInvoiceEntry,
+  type DraftRow,
 } from './invoice-issue-steps.js';
 import { INVOICE_COLUMNS, readInvoiceIn, toSummary, type InvoiceRow } from './invoice-reads.js';
 
@@ -118,7 +120,13 @@ export async function draftInvoice(
   // 2 task 5), asked of admissions.
   await refusalsMapped(() =>
     body.depositConditionId === undefined
-      ? requireBillableStudent(db, request, body.studentPersonId, 'finance.invoice.draft')
+      ? requireBillableStudent(
+          db,
+          request,
+          body.studentPersonId,
+          body.feeTenantId,
+          'finance.invoice.draft',
+        )
       : requireBillableDeposit(
           db,
           request,
@@ -158,11 +166,10 @@ export async function draftInvoice(
   return reread(db, request, outcome);
 }
 
-/** What the issue checks read of a draft before its transaction. */
-interface PrepareRow extends Record<string, unknown> {
-  status: string;
-  bill_to_person_id: string;
-  currency: string;
+/** What prepareIssue() reads of a draft. */
+interface PreparedDraft extends Pick<DraftRow, 'status' | 'bill_to_person_id' | 'currency'> {
+  fee_tenant_id: string;
+  program_id: string | null;
   deposit_condition_id: string | null;
   fee_schedule_version_id: string;
   fee_item_ids: string[];
@@ -170,34 +177,47 @@ interface PrepareRow extends Record<string, unknown> {
 
 /**
  * Checks a draft before its issue transaction: still the book's student,
- * and the billing accounts exist (billing-accounts.ts). An invoice that is
- * no longer a draft goes on to the transaction, which refuses it.
+ * and the billing accounts exist (billing-accounts.ts); answers the award
+ * text the invoice records (invoice-award.ts, Milestone 2 task 7). An
+ * invoice that is no longer a draft goes on to the transaction, which
+ * refuses it.
  */
 async function prepareIssue(
   db: Database,
   request: FinanceWriteRequest,
   invoiceId: string,
   readFacts: DepositFactsReader | null,
-): Promise<void> {
+): Promise<InvoiceAward | null> {
   const draft = await financeRead(db, request.caller, async (tx) => {
-    const result = await tx.execute<PrepareRow>(
-      sql`SELECT i.status, i.bill_to_person_id::text, i.currency,
-                 i.deposit_condition_id::text, i.fee_schedule_version_id::text,
+    const result = await tx.execute<PreparedDraft>(
+      sql`SELECT i.status, i.bill_to_person_id::text, i.currency, i.fee_tenant_id::text,
+                 s.program_id::text, i.deposit_condition_id::text,
+                 i.fee_schedule_version_id::text,
                  ARRAY(SELECT l.fee_item_id::text FROM finance.invoice_lines l
                         WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id
                         ORDER BY l.line_no) AS fee_item_ids
             FROM finance.invoices i
+            JOIN finance.fee_schedule_versions v
+              ON v.tenant_id = i.fee_tenant_id AND v.id = i.fee_schedule_version_id
+            JOIN finance.fee_schedules s
+              ON s.tenant_id = v.tenant_id AND s.id = v.fee_schedule_id
            WHERE i.tenant_id = ${request.tenantId}::uuid AND i.id = ${invoiceId}::uuid`,
     );
     return result.rows[0];
   });
   if (draft === undefined) throw notFound();
-  if (draft.status !== 'draft') return;
+  if (draft.status !== 'draft') return null;
   // Still the book's student at issue (a link may have closed since the
-  // draft, task 28b).
+  // draft, task 28b), through the fee owner on the HQ book (task 7).
   await refusalsMapped(() =>
     draft.deposit_condition_id === null
-      ? requireBillableStudent(db, request, draft.bill_to_person_id, 'finance.invoice.issue')
+      ? requireBillableStudent(
+          db,
+          request,
+          draft.bill_to_person_id,
+          draft.fee_tenant_id,
+          'finance.invoice.issue',
+        )
       : requireBillableDeposit(
           db,
           request,
@@ -220,6 +240,14 @@ async function prepareIssue(
       draft.currency,
     ),
   );
+  return refusalsMapped(() =>
+    resolveInvoiceAward(db, request.caller, {
+      bookTenantId: request.tenantId,
+      personId: draft.bill_to_person_id,
+      feeTenantId: draft.fee_tenant_id,
+      programId: draft.program_id,
+    }),
+  );
 }
 
 /**
@@ -237,7 +265,7 @@ export async function issueInvoice(
 ): Promise<InvoiceOutcome> {
   await refusalsMapped(async () => requireIssueDate(issuedOn, now()));
   // The accounts exist before the posting transaction (billing-accounts.ts).
-  await prepareIssue(db, request, invoiceId, readFacts);
+  const award = await prepareIssue(db, request, invoiceId, readFacts);
   const outcome = await financeWrite(
     db,
     request,
@@ -267,6 +295,7 @@ export async function issueInvoice(
         dueOn,
         rounding: taxes[0],
         journalEntryId,
+        award,
       });
       return { id: invoiceId, value: undefined };
     },
