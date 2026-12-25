@@ -178,7 +178,6 @@ const OVERSIZED_FILES = [
 // TODO(SIZE-1): files that had a function over 60 lines when the limit came
 // in. Split those functions and remove the file from this list; never add one.
 const LONG_FUNCTION_FILES = [
-  'apps/api/src/app.module.ts',
   'apps/api/src/modules/compliance/enrollment-gate/application/enrollment-gate.ts',
   'apps/api/src/modules/franchise/applications/application/applicant-applications.ts',
   'apps/api/src/modules/franchise/applications/application/review-applications.ts',
