@@ -11,9 +11,10 @@ import {
 // Publishing the campus-to-learning events of SRS §19 (Milestone 2 task 16;
 // migration 20270112000100). Triggers queue one sis.lms_events row per
 // change; the worker publishes each as a core outbox event on its tenant in
-// a core transaction (D9), then marks it published. A crash between the two
-// publishes it again: consumers deduplicate on the event id (OBX-4) and the
-// state version makes a second delivery change nothing.
+// a core transaction on HQ's stream (D9), then marks it published. A crash
+// between the two publishes it again as a new outbox event (a new id), so
+// the consumers' state version, not the event id, makes that second
+// delivery change nothing (OBX-4).
 
 const logger = new Logger('Sis');
 
@@ -32,10 +33,13 @@ const MAX_EVENT_PAGES = 20;
 export const ENROLLMENT_CREATED_EVENT = 'sis.course_enrollment.created';
 /** A course enrollment that ended or changed section. */
 export const ENROLLMENT_CHANGED_EVENT = 'sis.course_enrollment.changed';
-/** CoursePublished (SRS §19): a course offering open for delivery. */
-export const COURSE_PUBLISHED_EVENT = 'sis.course_offering.published';
+/**
+ * A course offering open for delivery. Not SRS CoursePublished, which is
+ * the curriculum release of task M2-24 (milestone row 24).
+ */
+export const OFFERING_OPENED_EVENT = 'sis.course_offering.opened';
 
-type QueuedEvent = 'enrollment_created' | 'enrollment_changed' | 'course_published';
+type QueuedEvent = 'enrollment_created' | 'enrollment_changed' | 'offering_opened';
 
 interface PendingEvent {
   readonly event_id: string;
@@ -50,9 +54,9 @@ export function lmsOutboxEvent(row: Pick<PendingEvent, 'event' | 'aggregate_id'>
   readonly aggregateType: string;
   readonly payload: Readonly<Record<string, string>>;
 } {
-  if (row.event === 'course_published') {
+  if (row.event === 'offering_opened') {
     return {
-      eventType: COURSE_PUBLISHED_EVENT,
+      eventType: OFFERING_OPENED_EVENT,
       aggregateType: 'sis.course_offering',
       payload: { course_offering_id: row.aggregate_id },
     };
@@ -81,7 +85,9 @@ async function publishOne(db: Database, row: PendingEvent): Promise<void> {
       }),
   );
   await withTransactionContext(db, WORKER_CONTEXT, (tx) =>
-    tx.execute(sql`SELECT sis.mark_lms_event_published(${row.event_id}::uuid)`),
+    tx.execute(
+      sql`SELECT sis.mark_lms_event_published(${row.tenant_id}::uuid, ${row.event_id}::uuid)`,
+    ),
   );
 }
 

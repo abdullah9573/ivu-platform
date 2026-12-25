@@ -50,6 +50,7 @@ export async function applyRosterState(
         sql`SELECT classroom.apply_roster_state(
                      ${state.courseEnrollmentId}::uuid, ${state.version}::bigint,
                      ${state.studentId}::uuid, ${state.courseOfferingId}::uuid,
+                     ${state.deliveringTenantId}::uuid,
                      ${state.status}::text, ${state.sectionId}::uuid) AS outcome`,
       );
       return result.rows[0]!.outcome;

@@ -7,7 +7,7 @@ import type {
   TenantSourceRow,
 } from '../../platform/index.js';
 import {
-  COURSE_PUBLISHED_EVENT,
+  OFFERING_OPENED_EVENT,
   ENROLLMENT_CHANGED_EVENT,
   ENROLLMENT_CREATED_EVENT,
 } from '../sis/index.js';
@@ -21,9 +21,10 @@ import {
 // The classroom module's work in the worker (Milestone 2 task 16;
 // module-jobs.ts): one tenant job queue `classroom` (tenant-fair, API-7).
 // EnrollmentCreated and the enrollment change start the roster job of the
-// course enrollment; CoursePublished starts the offering job. Job ids are
-// `<consumer>--<event id>`, so one delivery queues one job (OBX-4); the
-// jobs themselves are idempotent through the state version.
+// course enrollment; the opening of an offering starts the offering job.
+// Job ids are `<consumer>--<event id>`, so one delivery queues one job
+// (OBX-4); the jobs themselves are idempotent through the state version.
+// TODO(M2-24): consume CoursePublished once the curriculum release emits it.
 
 /** The tenant job queue of the classroom module. */
 export const CLASSROOM_QUEUE = 'classroom';
@@ -40,7 +41,7 @@ export function classroomSubscriptions(queue: ConsumerQueue): readonly EventSubs
     },
     {
       consumer: OFFERING_SYNC_JOB,
-      eventTypes: [COURSE_PUBLISHED_EVENT],
+      eventTypes: [OFFERING_OPENED_EVENT],
       jobName: OFFERING_SYNC_JOB,
       sourceId: (event: OutboxEnvelope) => event.aggregateId,
       queue,

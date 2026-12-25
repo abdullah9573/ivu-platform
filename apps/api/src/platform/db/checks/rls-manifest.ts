@@ -4187,11 +4187,21 @@ const CLASSROOM_TABLES: readonly ManifestTable[] = [
   {
     table: 'classroom.section_rosters',
     kind: 'C',
-    scopeColumns: ['section_id', 'student_id'],
+    scopeColumns: ['section_id', 'student_id', 'delivering_tenant_id'],
     grants: {
-      app_api: ['SELECT'],
       app_api_hq: ['SELECT'],
       [CLASSROOM_ROSTER_OWNER]: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+    },
+    // Classmates never learn a student's franchise: app_api reads every
+    // column but the delivering tenant (cross-tenant review, task M2-16).
+    columnGrants: {
+      app_api: columns('SELECT', [
+        'course_enrollment_id',
+        'section_id',
+        'student_id',
+        'course_offering_id',
+        'synced_at',
+      ]),
     },
   },
   {
@@ -5606,11 +5616,11 @@ export const FUNCTION_GRANTS: Readonly<Record<string, readonly string[]>> = {
   // classroom definers apply it (the version claim only as their owner).
   'sis.queue_lms_event()': [],
   'sis.pending_lms_events(integer)': ['app_worker'],
-  'sis.mark_lms_event_published(uuid)': ['app_worker'],
+  'sis.mark_lms_event_published(uuid, uuid)': ['app_worker'],
   'sis.course_enrollment_roster_state(uuid)': ['app_worker'],
   'sis.course_offering_lms_state(uuid)': ['app_worker'],
   'classroom.claim_projection_version(text, uuid, bigint)': [],
-  'classroom.apply_roster_state(uuid, bigint, uuid, uuid, text, uuid)': ['app_worker'],
+  'classroom.apply_roster_state(uuid, bigint, uuid, uuid, uuid, text, uuid)': ['app_worker'],
   'classroom.apply_offering_state(uuid, bigint, uuid, uuid, text)': ['app_worker'],
   'sis.mark_transfer_notice_published(uuid)': ['app_worker'],
   'sis.transfer_notice(uuid)': ['app_worker'],

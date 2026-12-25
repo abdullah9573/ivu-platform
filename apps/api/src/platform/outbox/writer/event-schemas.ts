@@ -308,10 +308,11 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
   // enrollments, section memberships and course offerings). Thin: the
   // classroom jobs re-read the state through the sis definers, whose version
   // makes a replayed or reordered event change nothing.
-  // `sis.course_enrollment.created` is EnrollmentCreated (delivering tenant);
+  // All on HQ's stream (the academic record is HQ's).
+  // `sis.course_enrollment.created` is EnrollmentCreated;
   // `sis.course_enrollment.changed` an enrollment that ended or changed
-  // section (delivering tenant); `sis.course_offering.published` is
-  // CoursePublished (HQ).
+  // section; `sis.course_offering.opened` a new offering open for delivery.
+  // CoursePublished is the curriculum release of task M2-24, which adds it.
   'sis.course_enrollment.created@1': {
     eventType: 'sis.course_enrollment.created',
     schemaVersion: 1,
@@ -324,8 +325,8 @@ export const OUTBOX_EVENT_SCHEMAS: Readonly<Record<string, OutboxEventSchema>> =
     aggregateType: 'sis.course_enrollment',
     fields: { course_enrollment_id: 'uuid' },
   },
-  'sis.course_offering.published@1': {
-    eventType: 'sis.course_offering.published',
+  'sis.course_offering.opened@1': {
+    eventType: 'sis.course_offering.opened',
     schemaVersion: 1,
     aggregateType: 'sis.course_offering',
     fields: { course_offering_id: 'uuid' },

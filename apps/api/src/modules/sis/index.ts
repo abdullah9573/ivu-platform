@@ -128,7 +128,7 @@ export type { AccommodationErasure } from './student-record/application/accommod
 // The campus-to-learning events of SRS §19 (Milestone 2 task 16): their
 // event types and the state the classroom jobs re-read.
 export {
-  COURSE_PUBLISHED_EVENT,
+  OFFERING_OPENED_EVENT,
   ENROLLMENT_CHANGED_EVENT,
   ENROLLMENT_CREATED_EVENT,
   publishLmsEvents,

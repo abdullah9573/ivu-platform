@@ -47,8 +47,8 @@ import {
 // minutes) closes a link of a franchise a transfer left once it serves no
 // program of the student.
 // `sis-lms-events` (every minute, Milestone 2 task 16) publishes each queued
-// campus-to-learning event (SRS §19: EnrollmentCreated, CoursePublished and
-// the enrollment change) as a core outbox event (D9).
+// campus-to-learning event (SRS §19 EnrollmentCreated, the enrollment
+// change and the offering opening) as a core outbox event on HQ (D9).
 // `sis-accommodation-key-retention` (daily, task 67c; only with a key store)
 // destroys the own key of each accommodation past the retention rule
 // `accommodation` that no legal hold keeps (runRowKeySweep()).
