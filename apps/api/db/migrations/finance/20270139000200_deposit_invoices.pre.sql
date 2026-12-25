@@ -32,7 +32,7 @@
 -- ---------------------------------------------------------------------------
 
 -- The wider checks are added NOT VALID here; the narrower ones they replace
--- are dropped after the deploy, where these are validated (20270134000210,
+-- are dropped after the deploy, where these are validated (20270139000210,
 -- D20). Until then no deposit item can be saved, so the deposit stays off.
 ALTER TABLE finance.fee_items
   ADD CONSTRAINT fee_items_kind_known_v2 CHECK (kind = ANY (ARRAY[
@@ -108,7 +108,7 @@ ALTER TABLE finance.invoices
 COMMENT ON COLUMN finance.invoices.deposit_condition_id IS 'class=internal; the admissions deposit condition a deposit invoice bills (loose reference, D9)';
 
 -- One live deposit invoice per condition: the unique index of
--- 20270134000205 (built CONCURRENTLY, D20).
+-- 20270139000205 (built CONCURRENTLY, D20).
 
 GRANT INSERT (bill_to_kind, deposit_condition_id) ON finance.invoices TO app_api;
 
