@@ -225,6 +225,9 @@ export class AppModule {
           // (owner approval on PR #113, TODO(M1-12)).
           fileStorage,
           staffDownloads: config.NODE_ENV === 'development' || config.NODE_ENV === 'test',
+          // The public website inquiry (task 33); production refuses it
+          // until task 12's edge CAPTCHA and rate rule (TODO(M1-12)).
+          publicInquiries: config.PUBLIC_INQUIRIES_ENABLED,
           ...(options.alert === undefined ? {} : { alert: options.alert }),
         }),
         // Franchise applications and due diligence (Milestone 1 task 19).

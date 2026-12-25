@@ -422,7 +422,7 @@ describe('student transfer rules (M1-30)', () => {
     });
   });
 
-  describe('the delivering tenant of later courses (task 29 TODO(M1-30))', () => {
+  describe('the delivering tenant of later courses (the task 29 follow-up of task 30)', () => {
     it('is HQ once the receiving franchise left and HQ teaches the student out', async () => {
       const student = await w.newStudent(w.franchiseA);
       const { value } = await w.request(student, w.franchiseB);

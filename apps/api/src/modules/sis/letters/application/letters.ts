@@ -58,7 +58,7 @@ import { letterReferenceHash, newLetterReference } from '../domain/letter-refere
 // a checked file that no letter points at: nobody can download it (the
 // generic file routes refuse a generated purpose, and the student's route
 // serves only the issued letter's file), but it is kept until purged.
-// TODO(M1-46): purge `sis.enrolment_letter` files that no letter points at
+// TODO(M2-9): purge `sis.enrolment_letter` files that no letter points at
 // after a grace period, with the other retention purges.
 
 /** The signed-in staff member and their server-side scope. */

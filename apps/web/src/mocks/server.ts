@@ -13,6 +13,11 @@ import * as md from './more-data';
 import * as pd from './portal-data';
 import * as sm from './summaries';
 import { hqMockApi, resetHqMockStore } from './hq-server';
+import { hqAgreementsMockApi } from './hq-agreements-server';
+import { hqApplicationsMockApi } from './hq-applications-server';
+import { hqLifecycleMockApi } from './hq-lifecycle-server';
+import { hqServicesMockApi } from './hq-services-server';
+import { inAppMockApi, resetInAppMockStore } from './in-app-server';
 import { resetScreensMockStore, screensMockApi } from './screens-server';
 import { resetStudentStore, studentMockApi } from './student-server';
 
@@ -157,11 +162,13 @@ const OPTIONS: Record<string, () => string[]> = {
 
 let moderation: fx.ModItem[] = structuredClone(fx.modItems);
 let rows: Record<string, pd.Row[]> = structuredClone(pd.resources);
+
 /** Tests call this so one test's changes do not leak into the next. */
 export const resetMockStore = () => {
   moderation = structuredClone(fx.modItems);
   rows = structuredClone(pd.resources);
   resetHqMockStore();
+  resetInAppMockStore();
   resetScreensMockStore();
   resetStudentStore();
   resetFranchiseStore();
@@ -394,6 +401,11 @@ export const mockApi: Api = {
   },
   territories: () => copy(pd.territories),
   ...hqMockApi,
+  ...hqApplicationsMockApi,
+  ...hqAgreementsMockApi,
+  ...hqLifecycleMockApi,
+  ...hqServicesMockApi,
+  ...inAppMockApi,
   ...screensMockApi,
   ...franchiseMockApi,
 };

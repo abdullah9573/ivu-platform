@@ -1300,6 +1300,77 @@ ALTER FUNCTION admissions.confirm_applicant_identity(p_application_id uuid, p_me
 COMMENT ON FUNCTION admissions.confirm_applicant_identity(p_application_id uuid, p_method text, p_result text, p_reason_code text, p_document_id uuid) IS 'The HQ admissions officer confirms an applicant''s identity with the method (CMS-ADM-02, Decisions 51; task 26).';
 
 --
+-- Name: create_inquiry_lead(uuid, text, uuid, bytea, bytea, bytea, bytea, bytea, bytea, integer, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_inquiries
+--
+
+CREATE FUNCTION admissions.create_inquiry_lead(p_catalog_entry_id uuid, p_campaign_source text, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_notice_version_id uuid) RETURNS TABLE(tenant_id uuid, lead_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+#variable_conflict use_column
+DECLARE
+  v_tenant uuid;
+  v_lead uuid;
+  v_cap integer;
+  v_count bigint;
+BEGIN
+  SELECT e.tenant_id INTO v_tenant
+    FROM admissions.catalog_entries e
+   WHERE e.id = p_catalog_entry_id AND e.status = 'published'
+     AND e.published_from <= pg_catalog.now()
+     AND (e.published_to IS NULL OR e.published_to > pg_catalog.now());
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'admissions.catalog_entry_unknown: no published catalog entry'
+      USING ERRCODE = 'P0002';
+  END IF;
+  -- Website inquiries may fill at most half of the franchise's daily lead
+  -- limit (security review): an anonymous flood never takes the room its
+  -- counsellors need. Under the tenant's lead lock, as the guard's count.
+  PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(v_tenant::text));
+  SELECT c.daily_cap INTO v_cap FROM admissions.lead_daily_caps c
+   WHERE c.tenant_id = v_tenant
+   ORDER BY c.version DESC
+   LIMIT 1;
+  v_cap := COALESCE(v_cap, 500);
+  SELECT pg_catalog.count(*) INTO v_count FROM admissions.leads l
+   WHERE l.tenant_id = v_tenant
+     AND l.created_by = '019b2a00-0000-7000-8000-000000000033'::uuid
+     AND l.created_at > pg_catalog.clock_timestamp() - interval '1 day';
+  IF v_count >= GREATEST(v_cap / 2, 1) THEN
+    RAISE EXCEPTION 'admissions.inquiry_daily_cap: website inquiries reach half of the daily lead limit'
+      USING ERRCODE = 'program_limit_exceeded';
+  END IF;
+  BEGIN
+    INSERT INTO admissions.leads (tenant_id, catalog_entry_id, campaign_source, dek_id,
+                                  given_name_enc, family_name_enc, email_enc, email_hmac,
+                                  phone_enc, phone_hmac, hmac_key_version)
+    VALUES (v_tenant, p_catalog_entry_id, p_campaign_source, p_dek_id, p_given_name_enc,
+            p_family_name_enc, p_email_enc, p_email_hmac, p_phone_enc, p_phone_hmac,
+            p_hmac_key_version)
+    RETURNING id INTO v_lead;
+  EXCEPTION WHEN unique_violation THEN
+    -- An open lead with this email already exists in the franchise: the
+    -- duplicate changes nothing (OPS-02 deduplication), and the caller is
+    -- told nothing more than for a new inquiry.
+    RETURN QUERY SELECT v_tenant, NULL::uuid;
+    RETURN;
+  END;
+  INSERT INTO privacy.consent_events (tenant_id, subject_type, subject_id, purpose_code,
+                                      notice_version_id, action, method)
+  VALUES (v_tenant, 'lead', v_lead, 'recruitment_contact', p_notice_version_id, 'given', 'web');
+  RETURN QUERY SELECT v_tenant, v_lead;
+END
+$$;
+
+ALTER FUNCTION admissions.create_inquiry_lead(p_catalog_entry_id uuid, p_campaign_source text, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_notice_version_id uuid) OWNER TO fn_admissions_inquiries;
+
+--
+-- Name: FUNCTION create_inquiry_lead(p_catalog_entry_id uuid, p_campaign_source text, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_notice_version_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_inquiries
+--
+
+COMMENT ON FUNCTION admissions.create_inquiry_lead(p_catalog_entry_id uuid, p_campaign_source text, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_notice_version_id uuid) IS 'Creates one lead from the public website with its own web consent, in the published catalog entry''s tenant; NULL lead for a duplicate (task 33, OPS-02).';
+
+--
 -- Name: credit_transfer_course(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_equivalence
 --
 
@@ -2269,30 +2340,6 @@ ALTER FUNCTION admissions.decide_offer_condition(p_condition_id uuid, p_status t
 --
 
 COMMENT ON FUNCTION admissions.decide_offer_condition(p_condition_id uuid, p_status text, p_method text, p_document_id uuid) IS 'The counsellor finds an offer condition met or failed, with the method (CMS-ADM-04; task 27).';
-
---
--- Name: deposit_billing_facts(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
---
-
-CREATE FUNCTION admissions.deposit_billing_facts(p_condition_id uuid) RETURNS TABLE(person_id uuid, intake_id uuid)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-  SELECT a.person_id, a.intake_id
-    FROM admissions.offer_conditions c
-    JOIN admissions.offers o ON o.id = c.offer_id
-    JOIN admissions.applications a ON a.id = o.application_id
-   WHERE c.id = p_condition_id AND c.code = 'deposit' AND c.status = 'pending'
-     AND o.status = 'accepted'
-$$;
-
-ALTER FUNCTION admissions.deposit_billing_facts(p_condition_id uuid) OWNER TO fn_admissions_offers;
-
---
--- Name: FUNCTION deposit_billing_facts(p_condition_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
---
-
-COMMENT ON FUNCTION admissions.deposit_billing_facts(p_condition_id uuid) IS 'The applicant and intake of a pending deposit condition of an accepted offer, for the deposit invoice (Milestone 2 task 5).';
 
 --
 -- Name: eligibility_application(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_eligibility
@@ -3447,41 +3494,6 @@ ALTER FUNCTION admissions.guard_decision_appeal_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION admissions.guard_decision_appeal_change() IS 'Appeal guard: submitted first, then upheld or dismissed once, an eligibility uphold after a first officer''s approval (task 27).';
 
 --
--- Name: guard_deposit_condition(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
---
-
-CREATE FUNCTION admissions.guard_deposit_condition() RETURNS trigger
-    LANGUAGE plpgsql
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  IF CURRENT_USER = (SELECT pg_catalog.pg_get_userbyid(c.relowner)
-                         FROM pg_catalog.pg_class c WHERE c.oid = TG_RELID) THEN
-    RETURN NEW;
-  END IF;
-  IF NEW.status IS DISTINCT FROM OLD.status AND NEW.code = 'deposit'
-     AND NOT (NEW.status = 'met' AND NEW.method IN ('payment', 'waiver')) THEN
-    RAISE EXCEPTION 'admissions.deposit_condition_locked: a deposit is met only by its payment or an approved waiver'
-      USING ERRCODE = '42501';
-  END IF;
-  IF NEW.method IS NOT DISTINCT FROM 'payment' AND OLD.method IS DISTINCT FROM 'payment'
-     AND (NEW.code <> 'deposit' OR CURRENT_USER <> 'fn_admissions_offers') THEN
-    RAISE EXCEPTION 'admissions.deposit_condition_locked: only a deposit is met by payment'
-      USING ERRCODE = '42501';
-  END IF;
-  RETURN NEW;
-END
-$$;
-
-ALTER FUNCTION admissions.guard_deposit_condition() OWNER TO app_migrator;
-
---
--- Name: FUNCTION guard_deposit_condition(); Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON FUNCTION admissions.guard_deposit_condition() IS 'Offer condition guard: a deposit is met only by its payment or an approved waiver (Milestone 2 task 5).';
-
---
 -- Name: guard_duplicate_person_flag(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -3969,6 +3981,252 @@ ALTER FUNCTION admissions.guard_lead_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION admissions.guard_lead_change() IS 'Lead guard: actors and times from the context, the tenant''s daily lead limit, allowed steps only, first contact with evidence and a per-tenant limit (tasks 23, 23b); conversion and shredding of converted leads (task 24); the offboarding shred of unconverted leads (task 52).';
 
 --
+-- Name: guard_lead_change_v2(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
+--
+
+CREATE FUNCTION admissions.guard_lead_change_v2() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  v_dedupe boolean := CURRENT_USER = 'fn_admissions_dedupe';
+  v_submit boolean := CURRENT_USER = 'fn_admissions_submit';
+  -- Task 33: the public website inquiry definer, the only writer without a
+  -- signed-in person, and only of a new lead.
+  v_inquiry boolean := CURRENT_USER = 'fn_admissions_inquiries';
+  v_count bigint;
+  v_cap integer;
+BEGIN
+  -- The offboarding of an exited franchise shreds the leads that never
+  -- became an application (task 52, TEN-09, D14), once their data keys are
+  -- destroyed: both blind indexes are cleared and the shred and the key's
+  -- destruction are recorded, nothing else changes. Only its definers
+  -- (owner fn_tenant_offboarding): the offboarding step, with its caller,
+  -- and the worker's deferred deletion after a legal hold, without one.
+  IF CURRENT_USER = 'fn_tenant_offboarding' THEN
+    IF TG_OP <> 'UPDATE' OR OLD.status = 'converted'
+       OR OLD.pii_shredded_at IS NOT NULL
+       OR NEW.email_hmac IS NOT NULL OR NEW.phone_hmac IS NOT NULL
+       OR (pg_catalog.to_jsonb(NEW) - ARRAY['email_hmac', 'phone_hmac', 'pii_shredded_at',
+                                            'matching_disabled_at', 'dek_destroyed_at',
+                                            'updated_at', 'row_version'])
+          IS DISTINCT FROM
+          (pg_catalog.to_jsonb(OLD) - ARRAY['email_hmac', 'phone_hmac', 'pii_shredded_at',
+                                            'matching_disabled_at', 'dek_destroyed_at',
+                                            'updated_at', 'row_version']) THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: the offboarding only shreds a lead that never became an application, once'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.pii_shredded_at := pg_catalog.now();
+    NEW.matching_disabled_at := COALESCE(OLD.matching_disabled_at, pg_catalog.now());
+    NEW.dek_destroyed_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := OLD.row_version + 1;
+    RETURN NEW;
+  END IF;
+  -- A signed-in person, except the deferred shred of fn_admissions_submit,
+  -- which the worker runs after a legal hold ends (task 24), and the public
+  -- inquiry definer's new lead (task 33).
+  IF v_me IS NULL AND NOT v_submit AND NOT (v_inquiry AND TG_OP = 'INSERT') THEN
+    RAISE EXCEPTION 'admissions.lead_needs_person: leads are changed by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'INSERT' THEN
+    IF v_me IS NULL AND NOT v_inquiry THEN
+      RAISE EXCEPTION 'admissions.lead_needs_person: leads are added by a signed-in person'
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF NEW.status <> 'new' OR NEW.first_contact_at IS NOT NULL
+       OR NEW.first_contact_method IS NOT NULL OR NEW.converted_application_id IS NOT NULL
+       OR NEW.pii_shredded_at IS NOT NULL THEN
+      RAISE EXCEPTION 'admissions.lead_status_invalid: a lead starts as new'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- The tenant's daily lead limit (task 23b; owner decisions 2026-12-22
+    -- and 2026-12-23): HQ's latest setting for the tenant, else 500, read
+    -- after the tenant's lead lock (advisory key 11, keyed class 73868511)
+    -- so a parallel creation or limit change is seen; the new leads of the
+    -- last day (rolling) are counted under the same lock, so parallel
+    -- requests cannot pass the limit. The message carries the count and
+    -- the limit for the refusal's audit event; the API never shows it.
+    -- The limit is read as the inserting role (app_api in the tenant's
+    -- scope, and the public inquiry definer's owner through its own policy,
+    -- task 33): a new lead writer needs a SELECT policy on
+    -- admissions.lead_daily_caps for the same tenant (apps/api/AGENTS.md).
+    PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(NEW.tenant_id::text));
+    SELECT c.daily_cap INTO v_cap FROM admissions.lead_daily_caps c
+     WHERE c.tenant_id = NEW.tenant_id
+     ORDER BY c.version DESC
+     LIMIT 1;
+    v_cap := COALESCE(v_cap, 500);
+    SELECT pg_catalog.count(*) INTO v_count FROM admissions.leads l
+     WHERE l.tenant_id = NEW.tenant_id
+       AND l.created_at > pg_catalog.clock_timestamp() - interval '1 day';
+    IF v_count >= v_cap THEN
+      RAISE EXCEPTION 'admissions.lead_daily_cap: % new leads in the last day reach the limit of %',
+        v_count, v_cap
+        USING ERRCODE = 'program_limit_exceeded';
+    END IF;
+    -- An inquiry is created by the public website, a fixed id, never a person.
+    NEW.created_by := CASE WHEN v_inquiry THEN '019b2a00-0000-7000-8000-000000000033'::uuid
+                           ELSE v_me END;
+    NEW.created_at := pg_catalog.now();
+    NEW.updated_at := pg_catalog.now();
+    NEW.row_version := 1;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    IF v_submit THEN
+      -- The applicant's submission converts their contacted lead (task 24).
+      IF v_me IS NULL OR NOT (OLD.status IN ('contacted', 'qualified') AND NEW.status = 'converted'
+              AND NEW.converted_application_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'admissions.lead_status_invalid: not a conversion step'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      NEW.converted_at := pg_catalog.now();
+    ELSIF v_dedupe THEN
+      -- HQ's dispute decision closes the other open lead (decide_lead_dispute()).
+      IF NOT (OLD.status IN ('new', 'contacted', 'qualified') AND NEW.status = 'lost') THEN
+        RAISE EXCEPTION 'admissions.lead_status_invalid: not a dispute decision step'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    ELSIF OLD.status = 'new' AND NEW.status = 'contacted' THEN
+      -- First-contact evidence (PG-12): when and how, entered by the
+      -- counsellor, never before the lead (and its consent, written in the
+      -- same transaction) existed and never in the future.
+      IF NEW.first_contact_at IS NULL OR NEW.first_contact_method IS NULL
+         OR NEW.first_contact_at < OLD.created_at
+         OR NEW.first_contact_at > pg_catalog.now() THEN
+        RAISE EXCEPTION 'admissions.contact_evidence_invalid: a first contact needs its method and a time between the lead''s creation and now'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      -- Bulk flipping is blunted: 30 contacted steps per tenant per minute
+      -- and 200 per day, counted under the tenant's lead lock (advisory key
+      -- 11, keyed class 73868511).
+      PERFORM pg_catalog.pg_advisory_xact_lock(73868511, pg_catalog.hashtext(NEW.tenant_id::text));
+      SELECT pg_catalog.count(*) INTO v_count FROM admissions.status_history h
+       WHERE h.tenant_id = NEW.tenant_id AND h.to_status = 'contacted'
+         AND h.created_at > pg_catalog.clock_timestamp() - interval '1 minute';
+      IF v_count >= 30 THEN
+        RAISE EXCEPTION 'admissions.contact_rate_limited: 30 contacted steps per tenant per minute'
+          USING ERRCODE = 'program_limit_exceeded';
+      END IF;
+      SELECT pg_catalog.count(*) INTO v_count FROM admissions.status_history h
+       WHERE h.tenant_id = NEW.tenant_id AND h.to_status = 'contacted'
+         AND h.created_at > pg_catalog.clock_timestamp() - interval '1 day';
+      IF v_count >= 200 THEN
+        RAISE EXCEPTION 'admissions.contact_rate_limited: 200 contacted steps per tenant per day'
+          USING ERRCODE = 'program_limit_exceeded';
+      END IF;
+      NEW.first_contact_by := v_me;
+    ELSIF NOT ((OLD.status = 'contacted' AND NEW.status = 'qualified')
+               OR (OLD.status IN ('new', 'contacted', 'qualified') AND NEW.status = 'lost')) THEN
+      RAISE EXCEPTION 'admissions.lead_status_invalid: % to % is not an allowed step', OLD.status, NEW.status
+        USING ERRCODE = 'check_violation';
+    END IF;
+  ELSIF NEW.converted_application_id IS DISTINCT FROM OLD.converted_application_id
+        OR NEW.converted_at IS DISTINCT FROM OLD.converted_at THEN
+    RAISE EXCEPTION 'admissions.lead_status_invalid: a conversion is recorded by the conversion step'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- First contact is recorded once, with the contacted step only.
+  IF NOT (OLD.status = 'new' AND NEW.status = 'contacted' AND NOT v_dedupe AND NOT v_submit)
+     AND (NEW.first_contact_at IS DISTINCT FROM OLD.first_contact_at
+          OR NEW.first_contact_method IS DISTINCT FROM OLD.first_contact_method
+          OR NEW.first_contact_by IS DISTINCT FROM OLD.first_contact_by) THEN
+    RAISE EXCEPTION 'admissions.lead_status_invalid: first contact is recorded by the contacted step'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  -- Disabling a withdrawn converted lead for duplicate matching (task 24,
+  -- commit security review): the blind indexes are replaced by random
+  -- bytes, so admissions.check_duplicate_lead() (task 23, not replaced)
+  -- matches nothing, while the key and the encrypted data stay (a legal
+  -- hold may still need them). Once, before any shred; also allowed
+  -- during a hold.
+  IF NEW.matching_disabled_at IS DISTINCT FROM OLD.matching_disabled_at
+     AND NEW.pii_shredded_at IS NOT DISTINCT FROM OLD.pii_shredded_at THEN
+    IF NOT (OLD.matching_disabled_at IS NULL AND OLD.pii_shredded_at IS NULL
+            AND OLD.status = 'converted' AND NEW.status = 'converted') THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: only a converted lead is taken out of matching, once'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT v_submit THEN
+      IF NOT EXISTS (
+        SELECT 1 FROM privacy.current_consents c
+         WHERE c.tenant_id = OLD.tenant_id AND c.subject_type = 'lead' AND c.subject_id = OLD.id
+           AND c.purpose_code = 'recruitment_contact' AND c.subject_ref_type IS NULL
+           AND c.action = 'withdrawn'
+      ) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_invalid: staff take a converted lead out of matching only after the consent was withdrawn'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    NEW.matching_disabled_at := pg_catalog.now();
+    NEW.email_hmac := pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                      || pg_catalog.uuid_send(pg_catalog.gen_random_uuid());
+    NEW.phone_hmac := CASE WHEN OLD.phone_hmac IS NULL THEN NULL
+                           ELSE pg_catalog.uuid_send(pg_catalog.gen_random_uuid())
+                                || pg_catalog.uuid_send(pg_catalog.gen_random_uuid()) END;
+  -- Shredding a converted lead (D14; task 24): the blind indexes are
+  -- cleared together, once, and never otherwise changed.
+  ELSIF NEW.pii_shredded_at IS DISTINCT FROM OLD.pii_shredded_at
+     OR NEW.email_hmac IS DISTINCT FROM OLD.email_hmac
+     OR NEW.phone_hmac IS DISTINCT FROM OLD.phone_hmac THEN
+    IF NOT (OLD.pii_shredded_at IS NULL AND NEW.pii_shredded_at IS NOT NULL
+            AND NEW.email_hmac IS NULL AND NEW.phone_hmac IS NULL
+            AND OLD.status = 'converted' AND NEW.status = 'converted') THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: only a converted lead is shredded, once, with both indexes cleared'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Nested, so the erasure owner never reads privacy (no grant there).
+    IF NOT v_submit THEN
+      IF NOT EXISTS (
+        SELECT 1 FROM privacy.current_consents c
+         WHERE c.tenant_id = OLD.tenant_id AND c.subject_type = 'lead' AND c.subject_id = OLD.id
+           AND c.purpose_code = 'recruitment_contact' AND c.subject_ref_type IS NULL
+           AND c.action = 'withdrawn'
+      ) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_invalid: staff shred a converted lead only after the consent was withdrawn'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      -- Never while a legal hold covers the lead (its person or its
+      -- tenant; SEC-08, task 46): the worker completes it after release.
+      IF privacy.lead_on_hold(OLD.tenant_id, OLD.id) THEN
+        RAISE EXCEPTION 'admissions.lead_shred_held: the lead is under a legal hold'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+    NEW.pii_shredded_at := pg_catalog.now();
+    -- Every shredded lead carries the marker too, so a marker alone never
+    -- tells that a hold deferred the shred.
+    NEW.matching_disabled_at := COALESCE(OLD.matching_disabled_at, pg_catalog.now());
+  END IF;
+  -- The key's destruction is recorded once, by the worker's definer only,
+  -- after the shred (durable pending state, D14).
+  IF NEW.dek_destroyed_at IS DISTINCT FROM OLD.dek_destroyed_at THEN
+    IF NOT v_submit OR OLD.dek_destroyed_at IS NOT NULL OR OLD.pii_shredded_at IS NULL THEN
+      RAISE EXCEPTION 'admissions.lead_shred_invalid: a key is marked destroyed once, after the shred'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    NEW.dek_destroyed_at := pg_catalog.now();
+  END IF;
+  NEW.updated_at := pg_catalog.now();
+  NEW.row_version := OLD.row_version + 1;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION admissions.guard_lead_change_v2() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION guard_lead_change_v2(); Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION admissions.guard_lead_change_v2() IS 'Lead guard (tasks 23, 23b, 24, 52) with one exception: the public inquiry definer adds a new lead without a person (task 33).';
+
+--
 -- Name: guard_link_release_change(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
 --
 
@@ -4168,6 +4426,184 @@ ALTER FUNCTION admissions.has_live_offer(p_application_id uuid) OWNER TO fn_admi
 COMMENT ON FUNCTION admissions.has_live_offer(p_application_id uuid) IS 'Whether an application has an issued or accepted offer (task 27); owner only.';
 
 --
+-- Name: catalog_entries; Type: TABLE; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TABLE admissions.catalog_entries (
+    tenant_id uuid NOT NULL,
+    id uuid DEFAULT app.uuidv7() NOT NULL,
+    program_version_id uuid NOT NULL,
+    intake_id uuid NOT NULL,
+    country_code text NOT NULL,
+    delivery_mode text NOT NULL,
+    published_from timestamp with time zone NOT NULL,
+    published_to timestamp with time zone,
+    status text DEFAULT 'draft'::text NOT NULL,
+    program_authorization_id uuid,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    published_by uuid,
+    published_at timestamp with time zone,
+    withdrawn_by uuid,
+    withdrawn_at timestamp with time zone,
+    withdrawal_reason_code text,
+    row_version integer DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT catalog_entries_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
+    CONSTRAINT catalog_entries_from_range CHECK ((isfinite(published_from) AND ((published_from >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (published_from <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT catalog_entries_mode_known CHECK ((delivery_mode = ANY (ARRAY['online'::text, 'support_centre'::text, 'hybrid'::text]))),
+    CONSTRAINT catalog_entries_publication_record CHECK ((((published_by IS NULL) = (published_at IS NULL)) AND ((published_at IS NULL) = (program_authorization_id IS NULL)))),
+    CONSTRAINT catalog_entries_row_version_positive CHECK ((row_version > 0)),
+    CONSTRAINT catalog_entries_status_fields CHECK ((((status = 'draft'::text) AND (published_at IS NULL) AND (withdrawn_at IS NULL)) OR ((status = 'published'::text) AND (published_at IS NOT NULL) AND (withdrawn_at IS NULL)) OR ((status = 'withdrawn'::text) AND (withdrawn_at IS NOT NULL)))),
+    CONSTRAINT catalog_entries_status_known CHECK ((status = ANY (ARRAY['draft'::text, 'published'::text, 'withdrawn'::text]))),
+    CONSTRAINT catalog_entries_to_range CHECK ((isfinite(published_to) AND ((published_to >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (published_to <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
+    CONSTRAINT catalog_entries_window_order CHECK (((published_to IS NULL) OR (published_to > published_from))),
+    CONSTRAINT catalog_entries_withdrawal_reason_known CHECK ((withdrawal_reason_code = ANY (ARRAY['replaced'::text, 'intake_closed'::text, 'no_longer_offered'::text, 'error'::text, 'other'::text]))),
+    CONSTRAINT catalog_entries_withdrawal_record CHECK ((((withdrawn_by IS NULL) = (withdrawn_at IS NULL)) AND ((withdrawn_at IS NULL) = (withdrawal_reason_code IS NULL))))
+);
+
+ALTER TABLE ONLY admissions.catalog_entries FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE admissions.catalog_entries OWNER TO app_migrator;
+
+--
+-- Name: TABLE catalog_entries; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON TABLE admissions.catalog_entries IS 'What a tenant markets: an intake of a program version for a market, with its publication window (CMS-ADM-01).';
+
+--
+-- Name: COLUMN catalog_entries.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.tenant_id IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.id IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.program_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.program_version_id IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.intake_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.intake_id IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.country_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.country_code IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.delivery_mode; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.delivery_mode IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.published_from; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.published_from IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.published_to; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.published_to IS 'class=public';
+
+--
+-- Name: COLUMN catalog_entries.status; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.status IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.program_authorization_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.program_authorization_id IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.created_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.created_by IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.created_at IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.published_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.published_by IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.published_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.published_at IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.withdrawn_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.withdrawn_by IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.withdrawn_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.withdrawn_at IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.withdrawal_reason_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.withdrawal_reason_code IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.row_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.row_version IS 'class=internal';
+
+--
+-- Name: COLUMN catalog_entries.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
+--
+
+COMMENT ON COLUMN admissions.catalog_entries.updated_at IS 'class=internal';
+
+--
+-- Name: inquiry_entry_tenant(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_inquiries
+--
+
+CREATE FUNCTION admissions.inquiry_entry_tenant(p_catalog_entry_id uuid) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    RETURN (SELECT e.tenant_id FROM admissions.catalog_entries e WHERE ((e.id = inquiry_entry_tenant.p_catalog_entry_id) AND (e.status = 'published'::text) AND (e.published_from <= now()) AND ((e.published_to IS NULL) OR (e.published_to > now()))));
+
+ALTER FUNCTION admissions.inquiry_entry_tenant(p_catalog_entry_id uuid) OWNER TO fn_admissions_inquiries;
+
+--
+-- Name: FUNCTION inquiry_entry_tenant(p_catalog_entry_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_inquiries
+--
+
+COMMENT ON FUNCTION admissions.inquiry_entry_tenant(p_catalog_entry_id uuid) IS 'The tenant of a published catalog entry, or NULL (task 33, the public inquiry).';
+
+--
 -- Name: issue_offer(uuid, text[], integer, uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
 --
 
@@ -4241,81 +4677,6 @@ ALTER FUNCTION admissions.issue_offer(p_application_id uuid, p_conditions text[]
 --
 
 COMMENT ON FUNCTION admissions.issue_offer(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid) IS 'The counsellor issues an offer to an eligible, identity-confirmed applicant with the gate''s authorization (CMS-ADM-04; task 27).';
-
---
--- Name: issue_offer_v2(uuid, text[], integer, uuid, boolean); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
---
-
-CREATE FUNCTION admissions.issue_offer_v2(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid, p_deposit boolean) RETURNS uuid
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-DECLARE
-  v_app admissions.applications%ROWTYPE;
-  v_conditions text[] := COALESCE(p_conditions, ARRAY[]::text[]);
-  v_id uuid;
-BEGIN
-  v_app := admissions.offers_application(p_application_id);
-  PERFORM admissions.assert_offer_counsellor(v_app);
-  IF v_app.status NOT IN ('submitted', 'under_review', 'waitlisted', 'offer_made') THEN
-    RAISE EXCEPTION 'admissions.application_not_open: an offer needs an open application'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  IF admissions.has_live_offer(v_app.id) THEN
-    RAISE EXCEPTION 'admissions.offer_live: the application has a live offer'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  IF pg_catalog.cardinality(admissions.offer_blockers(v_app.id)) > 0 THEN
-    RAISE EXCEPTION 'admissions.offer_blocked: eligibility or identity is not settled'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  IF p_program_authorization_id IS NULL THEN
-    RAISE EXCEPTION 'admissions.gate_required: an offer keeps the gate''s authorization'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  IF p_deposit IS NULL OR p_response_days IS NULL OR p_response_days NOT BETWEEN 7 AND 60
-     OR pg_catalog.cardinality(v_conditions) > 4
-     OR EXISTS (SELECT 1 FROM pg_catalog.unnest(v_conditions) c(code)
-                 WHERE c.code IS NULL
-                    OR c.code NOT IN ('final_transcript', 'english_test_result',
-                                      'qualification_completion', 'original_documents'))
-     OR (SELECT pg_catalog.count(DISTINCT c.code) FROM pg_catalog.unnest(v_conditions) c(code))
-        <> pg_catalog.cardinality(v_conditions) THEN
-    RAISE EXCEPTION 'admissions.offer_invalid: response window or conditions'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  IF (SELECT pg_catalog.count(*) FROM admissions.offers o WHERE o.application_id = v_app.id) >= 5 THEN
-    RAISE EXCEPTION 'admissions.offer_limit: too many offers for this application'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  IF p_deposit THEN
-    v_conditions := v_conditions || 'deposit'::text;
-  END IF;
-  INSERT INTO admissions.offers (application_id, kind, response_days, expires_at, issued_by,
-                                 issued_for_tenant_id, program_authorization_id)
-  VALUES (v_app.id,
-          CASE WHEN pg_catalog.cardinality(v_conditions) > 0 THEN 'conditional'
-               ELSE 'unconditional' END,
-          p_response_days, pg_catalog.now() + pg_catalog.make_interval(days => p_response_days),
-          app.person_id(), v_app.handling_tenant_id, p_program_authorization_id)
-  RETURNING id INTO v_id;
-  INSERT INTO admissions.offer_conditions (offer_id, code)
-  SELECT v_id, c.code FROM pg_catalog.unnest(v_conditions) c(code);
-  IF v_app.status <> 'offer_made' THEN
-    UPDATE admissions.applications a SET status = 'offer_made' WHERE a.id = v_app.id;
-  END IF;
-  PERFORM admissions.queue_applicant_notice(v_app, 'offer_issued', v_id);
-  RETURN v_id;
-END
-$$;
-
-ALTER FUNCTION admissions.issue_offer_v2(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid, p_deposit boolean) OWNER TO fn_admissions_offers;
-
---
--- Name: FUNCTION issue_offer_v2(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid, p_deposit boolean); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
---
-
-COMMENT ON FUNCTION admissions.issue_offer_v2(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid, p_deposit boolean) IS 'The counsellor issues an offer, with the deposit condition when the intake asks for one (CMS-ADM-04; Milestone 2 task 5).';
 
 --
 -- Name: lead_dispute_decision_guard(); Type: FUNCTION; Schema: admissions; Owner: app_migrator
@@ -4817,43 +5178,6 @@ ALTER FUNCTION admissions.matching_equivalence_mappings(p_source_institution tex
 COMMENT ON FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) IS 'The approved equivalence mappings in force that fit a transfer (HEF-02; task 56).';
 
 --
--- Name: meet_deposit_condition(uuid); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
---
-
-CREATE FUNCTION admissions.meet_deposit_condition(p_condition_id uuid) RETURNS uuid
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-DECLARE
-  v_app admissions.applications%ROWTYPE;
-BEGIN
-  SELECT a.* INTO v_app
-    FROM admissions.offer_conditions c
-    JOIN admissions.offers o ON o.id = c.offer_id
-    JOIN admissions.applications a ON a.id = o.application_id
-   WHERE c.id = p_condition_id AND c.code = 'deposit' AND c.status = 'pending'
-     AND o.status = 'accepted'
-     FOR UPDATE OF c;
-  IF NOT FOUND THEN
-    RETURN NULL;
-  END IF;
-  UPDATE admissions.offer_conditions c
-     SET status = 'met', method = 'payment', decided_at = pg_catalog.now()
-   WHERE c.id = p_condition_id AND c.status = 'pending';
-  PERFORM admissions.queue_applicant_notice(v_app, 'condition_decided', p_condition_id);
-  RETURN v_app.id;
-END
-$$;
-
-ALTER FUNCTION admissions.meet_deposit_condition(p_condition_id uuid) OWNER TO fn_admissions_offers;
-
---
--- Name: FUNCTION meet_deposit_condition(p_condition_id uuid); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
---
-
-COMMENT ON FUNCTION admissions.meet_deposit_condition(p_condition_id uuid) IS 'The worker marks a pending deposit condition met once its invoice is paid through hosted checkout (Milestone 2 task 5).';
-
---
 -- Name: offboarding_export_rows(uuid, boolean); Type: FUNCTION; Schema: admissions; Owner: fn_tenant_offboarding
 --
 
@@ -5080,31 +5404,6 @@ ALTER FUNCTION admissions.pending_applicant_notices(p_limit integer) OWNER TO fn
 --
 
 COMMENT ON FUNCTION admissions.pending_applicant_notices(p_limit integer) IS 'Applicant notices not yet published to the core outbox, oldest first (task 27).';
-
---
--- Name: pending_deposit_conditions(uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_offers
---
-
-CREATE FUNCTION admissions.pending_deposit_conditions(p_after uuid, p_limit integer) RETURNS TABLE(condition_id uuid)
-    LANGUAGE sql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-  SELECT c.id
-    FROM admissions.offer_conditions c
-    JOIN admissions.offers o ON o.id = c.offer_id
-   WHERE c.code = 'deposit' AND c.status = 'pending' AND o.status = 'accepted'
-     AND (p_after IS NULL OR c.id > p_after)
-   ORDER BY c.id
-   LIMIT LEAST(GREATEST(COALESCE(p_limit, 0), 1), 500)
-$$;
-
-ALTER FUNCTION admissions.pending_deposit_conditions(p_after uuid, p_limit integer) OWNER TO fn_admissions_offers;
-
---
--- Name: FUNCTION pending_deposit_conditions(p_after uuid, p_limit integer); Type: COMMENT; Schema: admissions; Owner: fn_admissions_offers
---
-
-COMMENT ON FUNCTION admissions.pending_deposit_conditions(p_after uuid, p_limit integer) IS 'Pending deposit conditions of accepted offers, for the deposit job (Milestone 2 task 5).';
 
 --
 -- Name: pending_lead_key_destructions(timestamp with time zone, uuid, integer); Type: FUNCTION; Schema: admissions; Owner: fn_admissions_submit
@@ -18341,9 +18640,7 @@ CREATE TABLE finance.invoices (
     cancelled_at timestamp with time zone,
     row_version integer DEFAULT 1 NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    deposit_condition_id uuid,
-    CONSTRAINT invoices_applicant_deposit CHECK (((bill_to_kind = 'applicant'::text) = (deposit_condition_id IS NOT NULL))),
-    CONSTRAINT invoices_bill_to_kind_known_v2 CHECK ((bill_to_kind = ANY (ARRAY['student'::text, 'applicant'::text]))),
+    CONSTRAINT invoices_bill_to_kind_known CHECK ((bill_to_kind = 'student'::text)),
     CONSTRAINT invoices_cancelled_fields CHECK (((status = 'cancelled'::text) = ((cancelled_by IS NOT NULL) AND (cancelled_at IS NOT NULL)))),
     CONSTRAINT invoices_currency_format CHECK ((currency ~ '^[A-Z]{3}$'::text)),
     CONSTRAINT invoices_due_known CHECK (((installment_plan_id IS NOT NULL) OR (due_on IS NOT NULL))),
@@ -18512,12 +18809,6 @@ COMMENT ON COLUMN finance.invoices.row_version IS 'class=internal';
 --
 
 COMMENT ON COLUMN finance.invoices.updated_at IS 'class=internal';
-
---
--- Name: COLUMN invoices.deposit_condition_id; Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON COLUMN finance.invoices.deposit_condition_id IS 'class=internal; the admissions deposit condition a deposit invoice bills (loose reference, D9)';
 
 --
 -- Name: check_invoice_issue(finance.invoices); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -19191,69 +19482,6 @@ ALTER FUNCTION finance.guard_credit_note_content() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION finance.guard_credit_note_content() IS 'BEFORE INSERT trigger on credit note rows: only while the note is requested.';
-
---
--- Name: guard_deposit_invoice(); Type: FUNCTION; Schema: finance; Owner: app_migrator
---
-
-CREATE FUNCTION finance.guard_deposit_invoice() RETURNS trigger
-    LANGUAGE plpgsql
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  IF TG_OP = 'INSERT' THEN
-    IF NEW.bill_to_kind = 'applicant' AND NEW.tenant_id <> app.hq_tenant_id() THEN
-      RAISE EXCEPTION 'finance.deposit_invoice_invalid: a deposit is billed in the HQ book'
-        USING ERRCODE = 'check_violation';
-    END IF;
-    RETURN NEW;
-  END IF;
-  IF NEW.deposit_condition_id IS DISTINCT FROM OLD.deposit_condition_id THEN
-    RAISE EXCEPTION 'finance.document_immutable: a draft keeps its terms; cancel it and draft again'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NEW;
-END
-$$;
-
-ALTER FUNCTION finance.guard_deposit_invoice() OWNER TO app_migrator;
-
---
--- Name: FUNCTION guard_deposit_invoice(); Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON FUNCTION finance.guard_deposit_invoice() IS 'Invoice guard: an applicant is billed only by a deposit invoice of the HQ book, whose condition never changes (Milestone 2 task 5).';
-
---
--- Name: guard_deposit_invoice_line(); Type: FUNCTION; Schema: finance; Owner: app_migrator
---
-
-CREATE FUNCTION finance.guard_deposit_invoice_line() RETURNS trigger
-    LANGUAGE plpgsql
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-DECLARE
-  v_kind text;
-BEGIN
-  SELECT i.bill_to_kind INTO v_kind
-    FROM finance.invoices i
-   WHERE i.tenant_id = NEW.tenant_id AND i.id = NEW.invoice_id;
-  IF (v_kind = 'applicant') <> (NEW.fee_kind = 'deposit')
-     OR (v_kind = 'applicant' AND (NEW.quantity <> 1 OR NEW.line_no <> 1)) THEN
-    RAISE EXCEPTION 'finance.deposit_invoice_invalid: a deposit invoice holds one deposit line, a student invoice none'
-      USING ERRCODE = 'check_violation';
-  END IF;
-  RETURN NEW;
-END
-$$;
-
-ALTER FUNCTION finance.guard_deposit_invoice_line() OWNER TO app_migrator;
-
---
--- Name: FUNCTION guard_deposit_invoice_line(); Type: COMMENT; Schema: finance; Owner: app_migrator
---
-
-COMMENT ON FUNCTION finance.guard_deposit_invoice_line() IS 'Invoice line guard: a deposit invoice holds one deposit line, a student invoice none (Milestone 2 task 5).';
 
 --
 -- Name: guard_document_series_change(); Type: FUNCTION; Schema: finance; Owner: app_migrator
@@ -21366,48 +21594,6 @@ ALTER FUNCTION finance.guard_student_award_change() OWNER TO app_migrator;
 COMMENT ON FUNCTION finance.guard_student_award_change() IS 'BEFORE INSERT OR UPDATE OR DELETE trigger: requested -> approved/rejected by a second person (CMS-FIN-01, D16).';
 
 --
--- Name: intake_deposit(uuid, date); Type: FUNCTION; Schema: finance; Owner: fn_finance_deposits
---
-
-CREATE FUNCTION finance.intake_deposit(p_intake_id uuid, p_on date) RETURNS TABLE(fee_schedule_version_id uuid, fee_item_id uuid, currency text, amount_minor bigint)
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-DECLARE
-  v_hq uuid := app.hq_tenant_id();
-BEGIN
-  IF p_intake_id IS NULL OR p_on IS NULL THEN
-    RAISE EXCEPTION 'finance.request_invalid: intake and day are required'
-      USING ERRCODE = 'invalid_parameter_value';
-  END IF;
-  RETURN QUERY
-    WITH in_force AS (
-      SELECT DISTINCT ON (s.id) v.id AS v_id, v.currency AS v_currency
-        FROM finance.fee_schedules s
-        JOIN finance.fee_schedule_versions v
-          ON v.tenant_id = s.tenant_id AND v.fee_schedule_id = s.id
-       WHERE s.tenant_id = v_hq AND s.scope = 'hq_default'
-         AND v.status = 'approved' AND v.effective_from <= p_on
-       ORDER BY s.id, v.effective_from DESC
-    )
-    SELECT f.v_id, i.id, f.v_currency, i.amount_minor
-      FROM in_force f
-      JOIN finance.fee_items i ON i.tenant_id = v_hq AND i.fee_schedule_version_id = f.v_id
-     WHERE i.kind = 'deposit' AND i.intake_id = p_intake_id
-     ORDER BY i.created_at, i.id
-     LIMIT 1;
-END
-$$;
-
-ALTER FUNCTION finance.intake_deposit(p_intake_id uuid, p_on date) OWNER TO fn_finance_deposits;
-
---
--- Name: FUNCTION intake_deposit(p_intake_id uuid, p_on date); Type: COMMENT; Schema: finance; Owner: fn_finance_deposits
---
-
-COMMENT ON FUNCTION finance.intake_deposit(p_intake_id uuid, p_on date) IS 'The deposit an intake asks for, from HQ''s approved fee version in force; none when it asks for none (Milestone 2 task 5).';
-
---
 -- Name: invoice_has_credit_note(uuid, uuid); Type: FUNCTION; Schema: finance; Owner: app_migrator
 --
 
@@ -22479,45 +22665,6 @@ ALTER FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, 
 --
 
 COMMENT ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) IS 'Opens a book''s payment provider account and registers its reference globally (FMS-07, 02 D6).';
-
---
--- Name: paid_deposit_conditions(uuid[]); Type: FUNCTION; Schema: finance; Owner: fn_finance_deposits
---
-
-CREATE FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) RETURNS TABLE(condition_id uuid)
-    LANGUAGE plpgsql STABLE SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  IF p_condition_ids IS NULL OR pg_catalog.cardinality(p_condition_ids) > 500 THEN
-    RAISE EXCEPTION 'finance.request_invalid: at most 500 conditions'
-      USING ERRCODE = 'invalid_parameter_value';
-  END IF;
-  RETURN QUERY
-    SELECT DISTINCT i.deposit_condition_id
-      FROM finance.invoices i
-     WHERE i.deposit_condition_id = ANY (p_condition_ids)
-       AND i.bill_to_kind = 'applicant' AND i.status = 'issued'
-       AND (SELECT coalesce(sum(a.amount_minor), 0)
-              FROM finance.payment_allocations a
-              JOIN finance.payments p ON p.tenant_id = a.tenant_id AND p.id = a.payment_id
-             WHERE a.tenant_id = i.tenant_id AND a.invoice_id = i.id)
-           >= (SELECT coalesce(sum(l.amount_minor), 0) FROM finance.invoice_lines l
-                WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id)
-            + (SELECT coalesce(sum(t.tax_minor), 0) FROM finance.invoice_line_taxes t
-                WHERE t.tenant_id = i.tenant_id AND t.invoice_id = i.id)
-       AND EXISTS (SELECT 1 FROM finance.invoice_lines l
-                    WHERE l.tenant_id = i.tenant_id AND l.invoice_id = i.id);
-END
-$$;
-
-ALTER FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) OWNER TO fn_finance_deposits;
-
---
--- Name: FUNCTION paid_deposit_conditions(p_condition_ids uuid[]); Type: COMMENT; Schema: finance; Owner: fn_finance_deposits
---
-
-COMMENT ON FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) IS 'The deposit conditions whose deposit invoice is paid in full through hosted checkout (Milestone 2 task 5).';
 
 --
 -- Name: payer_checkout_session(uuid); Type: FUNCTION; Schema: finance; Owner: fn_finance_payments
@@ -28269,6 +28416,58 @@ ALTER FUNCTION privacy.check_consent_event_insert() OWNER TO app_migrator;
 --
 
 COMMENT ON FUNCTION privacy.check_consent_event_insert() IS 'Consent insert guard: published notice in effect for the purpose; captured by the signed-in person (task 23).';
+
+--
+-- Name: check_consent_event_insert_v2(); Type: FUNCTION; Schema: privacy; Owner: app_migrator
+--
+
+CREATE FUNCTION privacy.check_consent_event_insert_v2() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_me uuid := app.person_id();
+  -- Milestone 1 task 33: the public website inquiry definer records a lead's
+  -- own web consent without a signed-in person; nobody else may.
+  v_inquiry boolean := CURRENT_USER = 'fn_admissions_inquiries';
+BEGIN
+  IF v_me IS NULL AND NOT v_inquiry THEN
+    RAISE EXCEPTION 'privacy.consent_needs_person: a consent event is recorded by a signed-in person'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF v_inquiry AND (NEW.subject_type <> 'lead' OR NEW.method <> 'web' OR NEW.action <> 'given'
+                    OR NEW.given_by_person_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'privacy.consent_needs_person: the website records only a lead''s own web consent'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  NEW.captured_by := CASE WHEN v_inquiry THEN '019b2a00-0000-7000-8000-000000000033'::uuid
+                          ELSE v_me END;
+  NEW.occurred_at := pg_catalog.now();
+  IF NOT EXISTS (
+    SELECT 1
+      FROM privacy.notice_versions v
+      JOIN privacy.notice_version_purposes p ON p.notice_version_id = v.id
+      JOIN privacy.purposes u ON u.code = p.purpose_code
+     WHERE v.id = NEW.notice_version_id
+       AND p.purpose_code = NEW.purpose_code
+       AND v.status = 'published'
+       AND v.effective_from <= CURRENT_DATE
+       AND u.requires_consent
+  ) THEN
+    RAISE EXCEPTION 'privacy.notice_not_valid: the notice version is not published, not in effect or does not cover the purpose'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+ALTER FUNCTION privacy.check_consent_event_insert_v2() OWNER TO app_migrator;
+
+--
+-- Name: FUNCTION check_consent_event_insert_v2(); Type: COMMENT; Schema: privacy; Owner: app_migrator
+--
+
+COMMENT ON FUNCTION privacy.check_consent_event_insert_v2() IS 'Consent insert guard (task 23) with one exception: the public inquiry definer records a lead''s own web consent without a person (task 33).';
 
 --
 -- Name: erasure_allows_admissions(uuid, uuid); Type: FUNCTION; Schema: privacy; Owner: fn_privacy_requests
@@ -41467,167 +41666,6 @@ ALTER SEQUENCE admissions.application_number_seq OWNER TO app_migrator;
 COMMENT ON SEQUENCE admissions.application_number_seq IS 'Application numbers (task 24): used only by admissions.submit_application().';
 
 --
--- Name: catalog_entries; Type: TABLE; Schema: admissions; Owner: app_migrator
---
-
-CREATE TABLE admissions.catalog_entries (
-    tenant_id uuid NOT NULL,
-    id uuid DEFAULT app.uuidv7() NOT NULL,
-    program_version_id uuid NOT NULL,
-    intake_id uuid NOT NULL,
-    country_code text NOT NULL,
-    delivery_mode text NOT NULL,
-    published_from timestamp with time zone NOT NULL,
-    published_to timestamp with time zone,
-    status text DEFAULT 'draft'::text NOT NULL,
-    program_authorization_id uuid,
-    created_by uuid NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL,
-    published_by uuid,
-    published_at timestamp with time zone,
-    withdrawn_by uuid,
-    withdrawn_at timestamp with time zone,
-    withdrawal_reason_code text,
-    row_version integer DEFAULT 1 NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT catalog_entries_country_format CHECK ((country_code ~ '^[A-Z]{2}$'::text)),
-    CONSTRAINT catalog_entries_from_range CHECK ((isfinite(published_from) AND ((published_from >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (published_from <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
-    CONSTRAINT catalog_entries_mode_known CHECK ((delivery_mode = ANY (ARRAY['online'::text, 'support_centre'::text, 'hybrid'::text]))),
-    CONSTRAINT catalog_entries_publication_record CHECK ((((published_by IS NULL) = (published_at IS NULL)) AND ((published_at IS NULL) = (program_authorization_id IS NULL)))),
-    CONSTRAINT catalog_entries_row_version_positive CHECK ((row_version > 0)),
-    CONSTRAINT catalog_entries_status_fields CHECK ((((status = 'draft'::text) AND (published_at IS NULL) AND (withdrawn_at IS NULL)) OR ((status = 'published'::text) AND (published_at IS NOT NULL) AND (withdrawn_at IS NULL)) OR ((status = 'withdrawn'::text) AND (withdrawn_at IS NOT NULL)))),
-    CONSTRAINT catalog_entries_status_known CHECK ((status = ANY (ARRAY['draft'::text, 'published'::text, 'withdrawn'::text]))),
-    CONSTRAINT catalog_entries_to_range CHECK ((isfinite(published_to) AND ((published_to >= '2000-01-01 00:00:00+00'::timestamp with time zone) AND (published_to <= '2200-01-01 00:00:00+00'::timestamp with time zone)))),
-    CONSTRAINT catalog_entries_window_order CHECK (((published_to IS NULL) OR (published_to > published_from))),
-    CONSTRAINT catalog_entries_withdrawal_reason_known CHECK ((withdrawal_reason_code = ANY (ARRAY['replaced'::text, 'intake_closed'::text, 'no_longer_offered'::text, 'error'::text, 'other'::text]))),
-    CONSTRAINT catalog_entries_withdrawal_record CHECK ((((withdrawn_by IS NULL) = (withdrawn_at IS NULL)) AND ((withdrawn_at IS NULL) = (withdrawal_reason_code IS NULL))))
-);
-
-ALTER TABLE ONLY admissions.catalog_entries FORCE ROW LEVEL SECURITY;
-
-ALTER TABLE admissions.catalog_entries OWNER TO app_migrator;
-
---
--- Name: TABLE catalog_entries; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON TABLE admissions.catalog_entries IS 'What a tenant markets: an intake of a program version for a market, with its publication window (CMS-ADM-01).';
-
---
--- Name: COLUMN catalog_entries.tenant_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.tenant_id IS 'class=public';
-
---
--- Name: COLUMN catalog_entries.id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.id IS 'class=public';
-
---
--- Name: COLUMN catalog_entries.program_version_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.program_version_id IS 'class=public';
-
---
--- Name: COLUMN catalog_entries.intake_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.intake_id IS 'class=public';
-
---
--- Name: COLUMN catalog_entries.country_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.country_code IS 'class=public';
-
---
--- Name: COLUMN catalog_entries.delivery_mode; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.delivery_mode IS 'class=public';
-
---
--- Name: COLUMN catalog_entries.published_from; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.published_from IS 'class=public';
-
---
--- Name: COLUMN catalog_entries.published_to; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.published_to IS 'class=public';
-
---
--- Name: COLUMN catalog_entries.status; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.status IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.program_authorization_id; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.program_authorization_id IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.created_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.created_by IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.created_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.created_at IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.published_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.published_by IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.published_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.published_at IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.withdrawn_by; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.withdrawn_by IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.withdrawn_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.withdrawn_at IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.withdrawal_reason_code; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.withdrawal_reason_code IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.row_version; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.row_version IS 'class=internal';
-
---
--- Name: COLUMN catalog_entries.updated_at; Type: COMMENT; Schema: admissions; Owner: app_migrator
---
-
-COMMENT ON COLUMN admissions.catalog_entries.updated_at IS 'class=internal';
-
---
 -- Name: condition_waiver_decisions; Type: TABLE; Schema: admissions; Owner: app_migrator
 --
 
@@ -43259,11 +43297,10 @@ CREATE TABLE admissions.offer_conditions (
     decided_by uuid,
     decided_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT offer_conditions_code_known_v2 CHECK ((code = ANY (ARRAY['final_transcript'::text, 'english_test_result'::text, 'qualification_completion'::text, 'original_documents'::text, 'deposit'::text]))),
-    CONSTRAINT offer_conditions_decided_set_v2 CHECK ((((status = 'pending'::text) = (decided_at IS NULL)) AND ((status = 'pending'::text) = (method IS NULL)) AND (((status = 'pending'::text) OR (NOT (method IS DISTINCT FROM 'payment'::text))) = (decided_by IS NULL)))),
+    CONSTRAINT offer_conditions_code_known CHECK ((code = ANY (ARRAY['final_transcript'::text, 'english_test_result'::text, 'qualification_completion'::text, 'original_documents'::text]))),
+    CONSTRAINT offer_conditions_decided_set CHECK ((((status = 'pending'::text) = (decided_by IS NULL)) AND ((status = 'pending'::text) = (decided_at IS NULL)) AND ((status = 'pending'::text) = (method IS NULL)))),
     CONSTRAINT offer_conditions_document_method CHECK (((NOT (method IS DISTINCT FROM 'document'::text)) = (document_id IS NOT NULL))),
-    CONSTRAINT offer_conditions_method_known_v3 CHECK ((method = ANY (ARRAY['document'::text, 'video_call'::text, 'post'::text, 'waiver'::text, 'payment'::text]))),
-    CONSTRAINT offer_conditions_payment_deposit CHECK (((NOT (method IS DISTINCT FROM 'payment'::text)) <= ((code = 'deposit'::text) AND (status = 'met'::text)))),
+    CONSTRAINT offer_conditions_method_known_v2 CHECK ((method = ANY (ARRAY['document'::text, 'video_call'::text, 'post'::text, 'waiver'::text]))),
     CONSTRAINT offer_conditions_status_known CHECK ((status = ANY (ARRAY['pending'::text, 'met'::text, 'failed'::text])))
 );
 
@@ -48138,9 +48175,8 @@ CREATE TABLE finance.fee_items (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT fee_items_amount_range CHECK (((amount_minor > 0) AND (amount_minor < '1000000000000000'::bigint))),
     CONSTRAINT fee_items_code_format CHECK ((code ~ '^[a-z][a-z0-9_.-]{0,63}$'::text)),
-    CONSTRAINT fee_items_deposit_intake CHECK (((kind <> 'deposit'::text) OR (intake_id IS NOT NULL))),
     CONSTRAINT fee_items_description_shape CHECK ((((char_length(description) >= 1) AND (char_length(description) <= 200)) AND (description !~ '[[:cntrl:]]'::text))),
-    CONSTRAINT fee_items_kind_known_v2 CHECK ((kind = ANY (ARRAY['tuition'::text, 'application'::text, 'royalty'::text, 'marketing'::text, 'service'::text, 'initial'::text, 'renewal'::text, 'per_student'::text, 'deposit'::text])))
+    CONSTRAINT fee_items_kind_known CHECK ((kind = ANY (ARRAY['tuition'::text, 'application'::text, 'royalty'::text, 'marketing'::text, 'service'::text, 'initial'::text, 'renewal'::text, 'per_student'::text])))
 );
 
 ALTER TABLE ONLY finance.fee_items FORCE ROW LEVEL SECURITY;
@@ -60049,12 +60085,6 @@ CREATE INDEX idempotency_keys_expiry_idx ON finance.idempotency_keys USING btree
 CREATE INDEX invoice_lines_award_idx ON finance.invoice_lines USING btree (tenant_id, student_award_id) WHERE (student_award_id IS NOT NULL);
 
 --
--- Name: invoices_deposit_condition_live; Type: INDEX; Schema: finance; Owner: app_migrator
---
-
-CREATE UNIQUE INDEX invoices_deposit_condition_live ON finance.invoices USING btree (tenant_id, deposit_condition_id) WHERE ((deposit_condition_id IS NOT NULL) AND (status <> 'cancelled'::text));
-
---
 -- Name: invoices_person_idx; Type: INDEX; Schema: finance; Owner: app_migrator
 --
 
@@ -61069,12 +61099,6 @@ CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.decision_appea
 CREATE TRIGGER guard_change BEFORE DELETE OR UPDATE ON admissions.duplicate_link_releases FOR EACH ROW EXECUTE FUNCTION admissions.guard_link_release_change();
 
 --
--- Name: leads guard_change; Type: TRIGGER; Schema: admissions; Owner: app_migrator
---
-
-CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION admissions.guard_lead_change();
-
---
 -- Name: offer_conditions guard_change; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -61087,6 +61111,12 @@ CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.offer_conditio
 CREATE TRIGGER guard_change BEFORE INSERT OR UPDATE ON admissions.offers FOR EACH ROW EXECUTE FUNCTION admissions.guard_offer_change();
 
 --
+-- Name: leads guard_change_v2; Type: TRIGGER; Schema: admissions; Owner: app_migrator
+--
+
+CREATE TRIGGER guard_change_v2 BEFORE INSERT OR UPDATE ON admissions.leads FOR EACH ROW EXECUTE FUNCTION admissions.guard_lead_change_v2();
+
+--
 -- Name: credit_transfer_decisions guard_decision; Type: TRIGGER; Schema: admissions; Owner: app_migrator
 --
 
@@ -61097,12 +61127,6 @@ CREATE TRIGGER guard_decision BEFORE INSERT ON admissions.credit_transfer_decisi
 --
 
 CREATE TRIGGER guard_decision BEFORE INSERT ON admissions.eligibility_decisions FOR EACH ROW EXECUTE FUNCTION admissions.guard_eligibility_decision();
-
---
--- Name: offer_conditions guard_deposit; Type: TRIGGER; Schema: admissions; Owner: app_migrator
---
-
-CREATE TRIGGER guard_deposit BEFORE UPDATE ON admissions.offer_conditions FOR EACH ROW EXECUTE FUNCTION admissions.guard_deposit_condition();
 
 --
 -- Name: decision_appeals guard_equivalence_independence; Type: TRIGGER; Schema: admissions; Owner: app_migrator
@@ -62371,18 +62395,6 @@ CREATE TRIGGER guard_content BEFORE INSERT ON finance.invoice_line_taxes FOR EAC
 CREATE TRIGGER guard_content BEFORE INSERT ON finance.invoice_lines FOR EACH ROW EXECUTE FUNCTION finance.guard_invoice_content();
 
 --
--- Name: invoice_lines guard_deposit; Type: TRIGGER; Schema: finance; Owner: app_migrator
---
-
-CREATE TRIGGER guard_deposit BEFORE INSERT ON finance.invoice_lines FOR EACH ROW EXECUTE FUNCTION finance.guard_deposit_invoice_line();
-
---
--- Name: invoices guard_deposit; Type: TRIGGER; Schema: finance; Owner: app_migrator
---
-
-CREATE TRIGGER guard_deposit BEFORE INSERT OR UPDATE ON finance.invoices FOR EACH ROW EXECUTE FUNCTION finance.guard_deposit_invoice();
-
---
 -- Name: fee_schedules guard_insert; Type: TRIGGER; Schema: finance; Owner: app_migrator
 --
 
@@ -63379,10 +63391,10 @@ CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.legal_holds FOR E
 CREATE TRIGGER append_only_truncate BEFORE TRUNCATE ON privacy.status_history FOR EACH STATEMENT EXECUTE FUNCTION app.refuse_append_only_change();
 
 --
--- Name: consent_events check_insert; Type: TRIGGER; Schema: privacy; Owner: app_migrator
+-- Name: consent_events check_insert_v2; Type: TRIGGER; Schema: privacy; Owner: app_migrator
 --
 
-CREATE TRIGGER check_insert BEFORE INSERT ON privacy.consent_events FOR EACH ROW EXECUTE FUNCTION privacy.check_consent_event_insert();
+CREATE TRIGGER check_insert_v2 BEFORE INSERT ON privacy.consent_events FOR EACH ROW EXECUTE FUNCTION privacy.check_consent_event_insert_v2();
 
 --
 -- Name: dsr_export_links guard_change; Type: TRIGGER; Schema: privacy; Owner: app_migrator
@@ -66408,6 +66420,30 @@ ALTER TABLE admissions.identity_confirmations ENABLE ROW LEVEL SECURITY;
 CREATE POLICY identity_index_select ON admissions.applications FOR SELECT TO fn_core_identity USING ((status <> 'draft'::text));
 
 --
+-- Name: leads inquiries_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY inquiries_insert ON admissions.leads FOR INSERT TO fn_admissions_inquiries WITH CHECK (((status = 'new'::text) AND (assigned_membership_id IS NULL) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
+-- Name: catalog_entries inquiries_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY inquiries_select ON admissions.catalog_entries FOR SELECT TO fn_admissions_inquiries USING (true);
+
+--
+-- Name: lead_daily_caps inquiries_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY inquiries_select ON admissions.lead_daily_caps FOR SELECT TO fn_admissions_inquiries USING (true);
+
+--
+-- Name: leads inquiries_select; Type: POLICY; Schema: admissions; Owner: app_migrator
+--
+
+CREATE POLICY inquiries_select ON admissions.leads FOR SELECT TO fn_admissions_inquiries USING (true);
+
+--
 -- Name: lead_daily_caps lead_cap_insert; Type: POLICY; Schema: admissions; Owner: app_migrator
 --
 
@@ -66628,12 +66664,6 @@ CREATE POLICY offers_update ON admissions.offer_conditions FOR UPDATE TO fn_admi
 --
 
 CREATE POLICY offers_update ON admissions.offers FOR UPDATE TO fn_admissions_offers USING ((status = ANY (ARRAY['issued'::text, 'accepted'::text]))) WITH CHECK (((status <> 'issued'::text) AND ((decided_by IS NULL) OR (decided_by = ( SELECT app.person_id() AS person_id)))));
-
---
--- Name: offer_conditions offers_update_deposit; Type: POLICY; Schema: admissions; Owner: app_migrator
---
-
-CREATE POLICY offers_update_deposit ON admissions.offer_conditions FOR UPDATE TO fn_admissions_offers USING (((status = 'pending'::text) AND (code = 'deposit'::text))) WITH CHECK (((code = 'deposit'::text) AND (status = 'met'::text) AND (method = 'payment'::text) AND (decided_by IS NULL)));
 
 --
 -- Name: application_decisions parent_select; Type: POLICY; Schema: admissions; Owner: app_migrator
@@ -68415,12 +68445,6 @@ ALTER TABLE finance.fee_items ENABLE ROW LEVEL SECURITY;
 CREATE POLICY fee_items_catalog_select ON finance.fee_items FOR SELECT TO fn_finance_catalog USING ((kind = ANY (ARRAY['tuition'::text, 'application'::text, 'service'::text])));
 
 --
--- Name: fee_items fee_items_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
---
-
-CREATE POLICY fee_items_deposit_select ON finance.fee_items FOR SELECT TO fn_finance_deposits USING ((kind = 'deposit'::text));
-
---
 -- Name: fee_items fee_items_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -68443,12 +68467,6 @@ ALTER TABLE finance.fee_schedule_versions ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY fee_schedule_versions_catalog_select ON finance.fee_schedule_versions FOR SELECT TO fn_finance_catalog USING ((status = 'approved'::text));
-
---
--- Name: fee_schedule_versions fee_schedule_versions_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
---
-
-CREATE POLICY fee_schedule_versions_deposit_select ON finance.fee_schedule_versions FOR SELECT TO fn_finance_deposits USING ((status = 'approved'::text));
 
 --
 -- Name: fee_schedule_versions fee_schedule_versions_insert; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -68485,12 +68503,6 @@ ALTER TABLE finance.fee_schedules ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY fee_schedules_catalog_select ON finance.fee_schedules FOR SELECT TO fn_finance_catalog USING ((program_id IS NOT NULL));
-
---
--- Name: fee_schedules fee_schedules_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
---
-
-CREATE POLICY fee_schedules_deposit_select ON finance.fee_schedules FOR SELECT TO fn_finance_deposits USING ((scope = 'hq_default'::text));
 
 --
 -- Name: fee_schedules fee_schedules_insert; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -68637,12 +68649,6 @@ CREATE POLICY invoice_installments_select ON finance.invoice_installments FOR SE
 ALTER TABLE finance.invoice_line_taxes ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: invoice_line_taxes invoice_line_taxes_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
---
-
-CREATE POLICY invoice_line_taxes_deposit_select ON finance.invoice_line_taxes FOR SELECT TO fn_finance_deposits USING (true);
-
---
 -- Name: invoice_line_taxes invoice_line_taxes_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -68667,12 +68673,6 @@ CREATE POLICY invoice_line_taxes_select ON finance.invoice_line_taxes FOR SELECT
 ALTER TABLE finance.invoice_lines ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: invoice_lines invoice_lines_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
---
-
-CREATE POLICY invoice_lines_deposit_select ON finance.invoice_lines FOR SELECT TO fn_finance_deposits USING ((fee_kind = 'deposit'::text));
-
---
 -- Name: invoice_lines invoice_lines_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -68695,12 +68695,6 @@ CREATE POLICY invoice_lines_select ON finance.invoice_lines FOR SELECT TO app_ap
 --
 
 ALTER TABLE finance.invoices ENABLE ROW LEVEL SECURITY;
-
---
--- Name: invoices invoices_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
---
-
-CREATE POLICY invoices_deposit_select ON finance.invoices FOR SELECT TO fn_finance_deposits USING (((bill_to_kind = 'applicant'::text) AND (status = 'issued'::text)));
 
 --
 -- Name: invoices invoices_insert; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -68865,12 +68859,6 @@ CREATE POLICY offboarding_update ON finance.provider_accounts FOR UPDATE TO fn_t
 ALTER TABLE finance.payment_allocations ENABLE ROW LEVEL SECURITY;
 
 --
--- Name: payment_allocations payment_allocations_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
---
-
-CREATE POLICY payment_allocations_deposit_select ON finance.payment_allocations FOR SELECT TO fn_finance_deposits USING (true);
-
---
 -- Name: payment_allocations payment_allocations_insert; Type: POLICY; Schema: finance; Owner: app_migrator
 --
 
@@ -68893,12 +68881,6 @@ CREATE POLICY payment_allocations_select ON finance.payment_allocations FOR SELE
 --
 
 ALTER TABLE finance.payments ENABLE ROW LEVEL SECURITY;
-
---
--- Name: payments payments_deposit_select; Type: POLICY; Schema: finance; Owner: app_migrator
---
-
-CREATE POLICY payments_deposit_select ON finance.payments FOR SELECT TO fn_finance_deposits USING (((status = 'succeeded'::text) AND (checkout_session_id IS NOT NULL)));
 
 --
 -- Name: payments payments_insert; Type: POLICY; Schema: finance; Owner: app_migrator
@@ -70383,6 +70365,12 @@ CREATE POLICY idempotency_keys_select ON privacy.idempotency_keys FOR SELECT TO 
 CREATE POLICY idempotency_keys_select_self ON privacy.idempotency_keys FOR SELECT TO app_api USING (((tenant_id = app.hq_tenant_id()) AND (principal_id = ( SELECT app.person_id() AS person_id))));
 
 --
+-- Name: consent_events inquiries_insert; Type: POLICY; Schema: privacy; Owner: app_migrator
+--
+
+CREATE POLICY inquiries_insert ON privacy.consent_events FOR INSERT TO fn_admissions_inquiries WITH CHECK (((subject_type = 'lead'::text) AND (tenant_id = ANY (( SELECT app.tenant_ids() AS tenant_ids)::uuid[]))));
+
+--
 -- Name: legal_holds; Type: ROW SECURITY; Schema: privacy; Owner: app_migrator
 --
 
@@ -71680,6 +71668,7 @@ GRANT USAGE ON SCHEMA admissions TO fn_sis_courses;
 GRANT USAGE ON SCHEMA admissions TO fn_sis_record;
 GRANT USAGE ON SCHEMA admissions TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA admissions TO fn_admissions_release;
+GRANT USAGE ON SCHEMA admissions TO fn_admissions_inquiries;
 
 --
 -- Name: SCHEMA app; Type: ACL; Schema: -; Owner: app_migrator
@@ -71735,7 +71724,7 @@ GRANT USAGE ON SCHEMA app TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA app TO fn_admissions_release;
 GRANT USAGE ON SCHEMA app TO fn_sis_transfers;
 GRANT USAGE ON SCHEMA app TO fn_finance_notices;
-GRANT USAGE ON SCHEMA app TO fn_finance_deposits;
+GRANT USAGE ON SCHEMA app TO fn_admissions_inquiries;
 
 --
 -- Name: SCHEMA audit; Type: ACL; Schema: -; Owner: app_migrator
@@ -71849,7 +71838,6 @@ GRANT USAGE ON SCHEMA finance TO fn_finance_payments;
 GRANT USAGE ON SCHEMA finance TO fn_franchise_exit;
 GRANT USAGE ON SCHEMA finance TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA finance TO fn_finance_notices;
-GRANT USAGE ON SCHEMA finance TO fn_finance_deposits;
 
 --
 -- Name: SCHEMA franchise; Type: ACL; Schema: -; Owner: app_migrator
@@ -71896,6 +71884,7 @@ GRANT USAGE ON SCHEMA privacy TO fn_services_safeguarding;
 GRANT USAGE ON SCHEMA privacy TO fn_services_helpdesk;
 GRANT USAGE ON SCHEMA privacy TO fn_tenant_offboarding;
 GRANT USAGE ON SCHEMA privacy TO fn_sis_accommodations;
+GRANT USAGE ON SCHEMA privacy TO fn_admissions_inquiries;
 
 --
 -- Name: SCHEMA ref; Type: ACL; Schema: -; Owner: app_migrator
@@ -72025,6 +72014,7 @@ GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_accommodations;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_sis_transfers;
 GRANT ALL ON FUNCTION app.uuidv7() TO fn_finance_notices;
+GRANT ALL ON FUNCTION app.uuidv7() TO fn_admissions_inquiries;
 
 --
 -- Name: TABLE applications; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72220,6 +72210,13 @@ REVOKE ALL ON FUNCTION admissions.confirm_applicant_identity(p_application_id uu
 GRANT ALL ON FUNCTION admissions.confirm_applicant_identity(p_application_id uuid, p_method text, p_result text, p_reason_code text, p_document_id uuid) TO app_api;
 
 --
+-- Name: FUNCTION create_inquiry_lead(p_catalog_entry_id uuid, p_campaign_source text, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_notice_version_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_inquiries
+--
+
+REVOKE ALL ON FUNCTION admissions.create_inquiry_lead(p_catalog_entry_id uuid, p_campaign_source text, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_notice_version_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.create_inquiry_lead(p_catalog_entry_id uuid, p_campaign_source text, p_dek_id uuid, p_given_name_enc bytea, p_family_name_enc bytea, p_email_enc bytea, p_email_hmac bytea, p_phone_enc bytea, p_phone_hmac bytea, p_hmac_key_version integer, p_notice_version_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION credit_transfer_course(p_course_version_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_equivalence
 --
 
@@ -72295,14 +72292,6 @@ GRANT ALL ON FUNCTION admissions.decide_lead_dispute(p_dispute_id uuid, p_decisi
 
 REVOKE ALL ON FUNCTION admissions.decide_offer_condition(p_condition_id uuid, p_status text, p_method text, p_document_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.decide_offer_condition(p_condition_id uuid, p_status text, p_method text, p_document_id uuid) TO app_api;
-
---
--- Name: FUNCTION deposit_billing_facts(p_condition_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
---
-
-REVOKE ALL ON FUNCTION admissions.deposit_billing_facts(p_condition_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.deposit_billing_facts(p_condition_id uuid) TO app_api;
-GRANT ALL ON FUNCTION admissions.deposit_billing_facts(p_condition_id uuid) TO app_api_hq;
 
 --
 -- Name: FUNCTION eligibility_application(p_application_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_eligibility
@@ -72442,12 +72431,6 @@ REVOKE ALL ON FUNCTION admissions.guard_credit_transfer_decision() FROM PUBLIC;
 REVOKE ALL ON FUNCTION admissions.guard_decision_appeal_change() FROM PUBLIC;
 
 --
--- Name: FUNCTION guard_deposit_condition(); Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-REVOKE ALL ON FUNCTION admissions.guard_deposit_condition() FROM PUBLIC;
-
---
 -- Name: FUNCTION guard_duplicate_person_flag(); Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -72476,6 +72459,12 @@ REVOKE ALL ON FUNCTION admissions.guard_exception_equivalence_independence() FRO
 --
 
 REVOKE ALL ON FUNCTION admissions.guard_lead_change() FROM PUBLIC;
+
+--
+-- Name: FUNCTION guard_lead_change_v2(); Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION admissions.guard_lead_change_v2() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_link_release_change(); Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72508,18 +72497,103 @@ REVOKE ALL ON FUNCTION admissions.guard_transfer_exception_independence() FROM P
 REVOKE ALL ON FUNCTION admissions.has_live_offer(p_application_id uuid) FROM PUBLIC;
 
 --
+-- Name: TABLE catalog_entries; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT ON TABLE admissions.catalog_entries TO app_api;
+GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_catalog;
+GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_submit;
+GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_listing;
+
+--
+-- Name: COLUMN catalog_entries.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(tenant_id) ON TABLE admissions.catalog_entries TO app_api;
+GRANT SELECT(tenant_id) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
+
+--
+-- Name: COLUMN catalog_entries.id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_eligibility;
+GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_offers;
+GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
+
+--
+-- Name: COLUMN catalog_entries.program_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(program_version_id) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.intake_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(intake_id) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.country_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(country_code) ON TABLE admissions.catalog_entries TO app_api;
+GRANT SELECT(country_code) ON TABLE admissions.catalog_entries TO fn_admissions_eligibility;
+GRANT SELECT(country_code) ON TABLE admissions.catalog_entries TO fn_admissions_offers;
+
+--
+-- Name: COLUMN catalog_entries.delivery_mode; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(delivery_mode) ON TABLE admissions.catalog_entries TO app_api;
+GRANT SELECT(delivery_mode) ON TABLE admissions.catalog_entries TO fn_admissions_eligibility;
+GRANT SELECT(delivery_mode) ON TABLE admissions.catalog_entries TO fn_admissions_offers;
+
+--
+-- Name: COLUMN catalog_entries.published_from; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(published_from),UPDATE(published_from) ON TABLE admissions.catalog_entries TO app_api;
+GRANT SELECT(published_from) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
+
+--
+-- Name: COLUMN catalog_entries.published_to; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT INSERT(published_to),UPDATE(published_to) ON TABLE admissions.catalog_entries TO app_api;
+GRANT SELECT(published_to) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
+
+--
+-- Name: COLUMN catalog_entries.status; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(status) ON TABLE admissions.catalog_entries TO app_api;
+GRANT SELECT(status) ON TABLE admissions.catalog_entries TO fn_admissions_inquiries;
+
+--
+-- Name: COLUMN catalog_entries.program_authorization_id; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(program_authorization_id) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: COLUMN catalog_entries.withdrawal_reason_code; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO app_api;
+
+--
+-- Name: FUNCTION inquiry_entry_tenant(p_catalog_entry_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_inquiries
+--
+
+REVOKE ALL ON FUNCTION admissions.inquiry_entry_tenant(p_catalog_entry_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION admissions.inquiry_entry_tenant(p_catalog_entry_id uuid) TO app_api;
+
+--
 -- Name: FUNCTION issue_offer(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
 --
 
 REVOKE ALL ON FUNCTION admissions.issue_offer(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.issue_offer(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid) TO app_api;
-
---
--- Name: FUNCTION issue_offer_v2(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid, p_deposit boolean); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
---
-
-REVOKE ALL ON FUNCTION admissions.issue_offer_v2(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid, p_deposit boolean) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.issue_offer_v2(p_application_id uuid, p_conditions text[], p_response_days integer, p_program_authorization_id uuid, p_deposit boolean) TO app_api;
 
 --
 -- Name: FUNCTION lead_dispute_decision_guard(); Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72587,7 +72661,6 @@ GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_accommodations;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_sis_transfers;
-GRANT ALL ON FUNCTION app.hq_tenant_id() TO fn_finance_deposits;
 
 --
 -- Name: TABLE duplicate_link_releases; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -72675,13 +72748,6 @@ REVOKE ALL ON FUNCTION admissions.matching_equivalence_mappings(p_source_institu
 GRANT ALL ON FUNCTION admissions.matching_equivalence_mappings(p_source_institution text, p_source_course_code text, p_source_credit_type text, p_source_credits_x100 integer, p_target_course_version_id uuid) TO app_api;
 
 --
--- Name: FUNCTION meet_deposit_condition(p_condition_id uuid); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
---
-
-REVOKE ALL ON FUNCTION admissions.meet_deposit_condition(p_condition_id uuid) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.meet_deposit_condition(p_condition_id uuid) TO app_worker;
-
---
 -- Name: FUNCTION offboarding_export_rows(p_tenant_id uuid, p_detailed boolean); Type: ACL; Schema: admissions; Owner: fn_tenant_offboarding
 --
 
@@ -72728,13 +72794,6 @@ REVOKE ALL ON FUNCTION admissions.offers_application(p_application_id uuid) FROM
 
 REVOKE ALL ON FUNCTION admissions.pending_applicant_notices(p_limit integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION admissions.pending_applicant_notices(p_limit integer) TO app_worker;
-
---
--- Name: FUNCTION pending_deposit_conditions(p_after uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_offers
---
-
-REVOKE ALL ON FUNCTION admissions.pending_deposit_conditions(p_after uuid, p_limit integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION admissions.pending_deposit_conditions(p_after uuid, p_limit integer) TO app_worker;
 
 --
 -- Name: FUNCTION pending_lead_key_destructions(p_after_shredded_at timestamp with time zone, p_after_id uuid, p_limit integer); Type: ACL; Schema: admissions; Owner: fn_admissions_submit
@@ -73033,6 +73092,7 @@ GRANT ALL ON FUNCTION app.person_id() TO fn_sis_accommodations;
 GRANT ALL ON FUNCTION app.person_id() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.person_id() TO fn_sis_transfers;
+GRANT ALL ON FUNCTION app.person_id() TO fn_admissions_inquiries;
 
 --
 -- Name: FUNCTION refuse_append_only_change(); Type: ACL; Schema: app; Owner: app_migrator
@@ -73146,6 +73206,7 @@ GRANT ALL ON FUNCTION app.tenant_ids() TO fn_tenant_offboarding;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_release;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_sis_transfers;
 GRANT ALL ON FUNCTION app.tenant_ids() TO fn_finance_notices;
+GRANT ALL ON FUNCTION app.tenant_ids() TO fn_admissions_inquiries;
 
 --
 -- Name: FUNCTION add_truncate_guards(); Type: ACL; Schema: audit; Owner: app_migrator
@@ -75891,7 +75952,6 @@ GRANT SELECT ON TABLE finance.invoices TO fn_finance_payments;
 GRANT INSERT(tenant_id) ON TABLE finance.invoices TO app_api;
 GRANT SELECT(tenant_id) ON TABLE finance.invoices TO fn_tenant_offboarding;
 GRANT SELECT(tenant_id) ON TABLE finance.invoices TO fn_finance_notices;
-GRANT SELECT(tenant_id) ON TABLE finance.invoices TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoices.id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -75899,7 +75959,6 @@ GRANT SELECT(tenant_id) ON TABLE finance.invoices TO fn_finance_deposits;
 
 GRANT SELECT(id) ON TABLE finance.invoices TO fn_tenant_offboarding;
 GRANT SELECT(id) ON TABLE finance.invoices TO fn_finance_notices;
-GRANT SELECT(id) ON TABLE finance.invoices TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoices.invoice_number; Type: ACL; Schema: finance; Owner: app_migrator
@@ -75907,13 +75966,6 @@ GRANT SELECT(id) ON TABLE finance.invoices TO fn_finance_deposits;
 
 GRANT UPDATE(invoice_number) ON TABLE finance.invoices TO app_api;
 GRANT SELECT(invoice_number) ON TABLE finance.invoices TO fn_tenant_offboarding;
-
---
--- Name: COLUMN invoices.bill_to_kind; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(bill_to_kind) ON TABLE finance.invoices TO app_api;
-GRANT SELECT(bill_to_kind) ON TABLE finance.invoices TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoices.bill_to_person_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -75960,7 +76012,6 @@ GRANT SELECT(due_on) ON TABLE finance.invoices TO fn_tenant_offboarding;
 
 GRANT UPDATE(status) ON TABLE finance.invoices TO app_api;
 GRANT SELECT(status) ON TABLE finance.invoices TO fn_tenant_offboarding;
-GRANT SELECT(status) ON TABLE finance.invoices TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoices.tax_rounding_scope; Type: ACL; Schema: finance; Owner: app_migrator
@@ -75986,13 +76037,6 @@ GRANT SELECT(issued_on) ON TABLE finance.invoices TO fn_tenant_offboarding;
 --
 
 GRANT UPDATE(journal_entry_id) ON TABLE finance.invoices TO app_api;
-
---
--- Name: COLUMN invoices.deposit_condition_id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT INSERT(deposit_condition_id) ON TABLE finance.invoices TO app_api;
-GRANT SELECT(deposit_condition_id) ON TABLE finance.invoices TO fn_finance_deposits;
 
 --
 -- Name: FUNCTION check_invoice_issue(p_new finance.invoices); Type: ACL; Schema: finance; Owner: app_migrator
@@ -76076,18 +76120,6 @@ REVOKE ALL ON FUNCTION finance.guard_credit_note_change() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION finance.guard_credit_note_content() FROM PUBLIC;
-
---
--- Name: FUNCTION guard_deposit_invoice(); Type: ACL; Schema: finance; Owner: app_migrator
---
-
-REVOKE ALL ON FUNCTION finance.guard_deposit_invoice() FROM PUBLIC;
-
---
--- Name: FUNCTION guard_deposit_invoice_line(); Type: ACL; Schema: finance; Owner: app_migrator
---
-
-REVOKE ALL ON FUNCTION finance.guard_deposit_invoice_line() FROM PUBLIC;
 
 --
 -- Name: FUNCTION guard_document_series_change(); Type: ACL; Schema: finance; Owner: app_migrator
@@ -76258,13 +76290,6 @@ REVOKE ALL ON FUNCTION finance.guard_statement_void_change() FROM PUBLIC;
 REVOKE ALL ON FUNCTION finance.guard_student_award_change() FROM PUBLIC;
 
 --
--- Name: FUNCTION intake_deposit(p_intake_id uuid, p_on date); Type: ACL; Schema: finance; Owner: fn_finance_deposits
---
-
-REVOKE ALL ON FUNCTION finance.intake_deposit(p_intake_id uuid, p_on date) FROM PUBLIC;
-GRANT ALL ON FUNCTION finance.intake_deposit(p_intake_id uuid, p_on date) TO app_api;
-
---
 -- Name: FUNCTION invoice_has_credit_note(p_tenant_id uuid, p_invoice_id uuid); Type: ACL; Schema: finance; Owner: app_migrator
 --
 
@@ -76290,14 +76315,12 @@ GRANT SELECT ON TABLE finance.invoice_line_taxes TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.invoice_line_taxes TO app_api;
-GRANT SELECT(tenant_id) ON TABLE finance.invoice_line_taxes TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_line_taxes.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(invoice_id) ON TABLE finance.invoice_line_taxes TO app_api;
-GRANT SELECT(invoice_id) ON TABLE finance.invoice_line_taxes TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_line_taxes.line_no; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76340,7 +76363,6 @@ GRANT INSERT(base_minor) ON TABLE finance.invoice_line_taxes TO app_api;
 --
 
 GRANT INSERT(tax_minor) ON TABLE finance.invoice_line_taxes TO app_api;
-GRANT SELECT(tax_minor) ON TABLE finance.invoice_line_taxes TO fn_finance_deposits;
 
 --
 -- Name: TABLE invoice_lines; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76354,14 +76376,12 @@ GRANT SELECT ON TABLE finance.invoice_lines TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.invoice_lines TO app_api;
-GRANT SELECT(tenant_id) ON TABLE finance.invoice_lines TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_lines.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(invoice_id) ON TABLE finance.invoice_lines TO app_api;
-GRANT SELECT(invoice_id) ON TABLE finance.invoice_lines TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_lines.line_no; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76392,7 +76412,6 @@ GRANT INSERT(fee_item_id) ON TABLE finance.invoice_lines TO app_api;
 --
 
 GRANT INSERT(fee_kind) ON TABLE finance.invoice_lines TO app_api;
-GRANT SELECT(fee_kind) ON TABLE finance.invoice_lines TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_lines.description; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76429,7 +76448,6 @@ GRANT INSERT(student_award_id) ON TABLE finance.invoice_lines TO app_api;
 --
 
 GRANT INSERT(amount_minor) ON TABLE finance.invoice_lines TO app_api;
-GRANT SELECT(amount_minor) ON TABLE finance.invoice_lines TO fn_finance_deposits;
 
 --
 -- Name: COLUMN invoice_lines.tax_code_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76543,21 +76561,18 @@ GRANT SELECT ON TABLE finance.payment_allocations TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.payment_allocations TO app_api;
-GRANT SELECT(tenant_id) ON TABLE finance.payment_allocations TO fn_finance_deposits;
 
 --
 -- Name: COLUMN payment_allocations.payment_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(payment_id) ON TABLE finance.payment_allocations TO app_api;
-GRANT SELECT(payment_id) ON TABLE finance.payment_allocations TO fn_finance_deposits;
 
 --
 -- Name: COLUMN payment_allocations.invoice_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(invoice_id) ON TABLE finance.payment_allocations TO app_api;
-GRANT SELECT(invoice_id) ON TABLE finance.payment_allocations TO fn_finance_deposits;
 
 --
 -- Name: COLUMN payment_allocations.currency; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76570,7 +76585,6 @@ GRANT INSERT(currency) ON TABLE finance.payment_allocations TO app_api;
 --
 
 GRANT INSERT(amount_minor) ON TABLE finance.payment_allocations TO app_api;
-GRANT SELECT(amount_minor) ON TABLE finance.payment_allocations TO fn_finance_deposits;
 
 --
 -- Name: COLUMN payment_allocations.reverses_allocation_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -76730,13 +76744,6 @@ GRANT ALL ON FUNCTION finance.open_ledger_account(p_tenant_id uuid, p_code text,
 
 REVOKE ALL ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) FROM PUBLIC;
 GRANT ALL ON FUNCTION finance.open_provider_account(p_tenant_id uuid, p_provider text, p_account_ref text, p_currency text, p_time_zone text, p_config_secret_ref text) TO app_api;
-
---
--- Name: FUNCTION paid_deposit_conditions(p_condition_ids uuid[]); Type: ACL; Schema: finance; Owner: fn_finance_deposits
---
-
-REVOKE ALL ON FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) FROM PUBLIC;
-GRANT ALL ON FUNCTION finance.paid_deposit_conditions(p_condition_ids uuid[]) TO app_worker;
 
 --
 -- Name: FUNCTION payer_checkout_session(p_session_id uuid); Type: ACL; Schema: finance; Owner: fn_finance_payments
@@ -77069,13 +77076,6 @@ GRANT SELECT ON TABLE finance.payments TO fn_finance_payments;
 
 GRANT INSERT(tenant_id) ON TABLE finance.payments TO app_api;
 GRANT SELECT(tenant_id) ON TABLE finance.payments TO fn_tenant_offboarding;
-GRANT SELECT(tenant_id) ON TABLE finance.payments TO fn_finance_deposits;
-
---
--- Name: COLUMN payments.id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE finance.payments TO fn_finance_deposits;
 
 --
 -- Name: COLUMN payments.provider_account_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -77094,7 +77094,6 @@ GRANT INSERT(provider_event_row_id) ON TABLE finance.payments TO app_api;
 --
 
 GRANT INSERT(checkout_session_id) ON TABLE finance.payments TO app_api;
-GRANT SELECT(checkout_session_id) ON TABLE finance.payments TO fn_finance_deposits;
 
 --
 -- Name: COLUMN payments.provider_payment_ref; Type: ACL; Schema: finance; Owner: app_migrator
@@ -77126,7 +77125,6 @@ GRANT INSERT(currency) ON TABLE finance.payments TO app_api;
 
 GRANT INSERT(status) ON TABLE finance.payments TO app_api;
 GRANT SELECT(status) ON TABLE finance.payments TO fn_tenant_offboarding;
-GRANT SELECT(status) ON TABLE finance.payments TO fn_finance_deposits;
 
 --
 -- Name: COLUMN payments.receipt_number; Type: ACL; Schema: finance; Owner: app_migrator
@@ -77988,6 +77986,12 @@ GRANT ALL ON FUNCTION privacy.case_on_hold(p_tenant_id uuid, p_subject_person_id
 --
 
 REVOKE ALL ON FUNCTION privacy.check_consent_event_insert() FROM PUBLIC;
+
+--
+-- Name: FUNCTION check_consent_event_insert_v2(); Type: ACL; Schema: privacy; Owner: app_migrator
+--
+
+REVOKE ALL ON FUNCTION privacy.check_consent_event_insert_v2() FROM PUBLIC;
 
 --
 -- Name: FUNCTION erasure_allows_admissions(p_person_id uuid, p_request_id uuid); Type: ACL; Schema: privacy; Owner: fn_privacy_requests
@@ -80978,86 +80982,6 @@ GRANT INSERT(file_purpose) ON TABLE admissions.application_documents TO app_api;
 GRANT USAGE ON SEQUENCE admissions.application_number_seq TO fn_admissions_submit;
 
 --
--- Name: TABLE catalog_entries; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT SELECT ON TABLE admissions.catalog_entries TO app_api;
-GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_catalog;
-GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_submit;
-GRANT SELECT ON TABLE admissions.catalog_entries TO fn_admissions_listing;
-
---
--- Name: COLUMN catalog_entries.tenant_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(tenant_id) ON TABLE admissions.catalog_entries TO app_api;
-
---
--- Name: COLUMN catalog_entries.id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_eligibility;
-GRANT SELECT(id) ON TABLE admissions.catalog_entries TO fn_admissions_offers;
-
---
--- Name: COLUMN catalog_entries.program_version_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(program_version_id) ON TABLE admissions.catalog_entries TO app_api;
-
---
--- Name: COLUMN catalog_entries.intake_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(intake_id) ON TABLE admissions.catalog_entries TO app_api;
-
---
--- Name: COLUMN catalog_entries.country_code; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(country_code) ON TABLE admissions.catalog_entries TO app_api;
-GRANT SELECT(country_code) ON TABLE admissions.catalog_entries TO fn_admissions_eligibility;
-GRANT SELECT(country_code) ON TABLE admissions.catalog_entries TO fn_admissions_offers;
-
---
--- Name: COLUMN catalog_entries.delivery_mode; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(delivery_mode) ON TABLE admissions.catalog_entries TO app_api;
-GRANT SELECT(delivery_mode) ON TABLE admissions.catalog_entries TO fn_admissions_eligibility;
-GRANT SELECT(delivery_mode) ON TABLE admissions.catalog_entries TO fn_admissions_offers;
-
---
--- Name: COLUMN catalog_entries.published_from; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(published_from),UPDATE(published_from) ON TABLE admissions.catalog_entries TO app_api;
-
---
--- Name: COLUMN catalog_entries.published_to; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT INSERT(published_to),UPDATE(published_to) ON TABLE admissions.catalog_entries TO app_api;
-
---
--- Name: COLUMN catalog_entries.status; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(status) ON TABLE admissions.catalog_entries TO app_api;
-
---
--- Name: COLUMN catalog_entries.program_authorization_id; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(program_authorization_id) ON TABLE admissions.catalog_entries TO app_api;
-
---
--- Name: COLUMN catalog_entries.withdrawal_reason_code; Type: ACL; Schema: admissions; Owner: app_migrator
---
-
-GRANT UPDATE(withdrawal_reason_code) ON TABLE admissions.catalog_entries TO app_api;
-
---
 -- Name: TABLE condition_waiver_decisions; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
@@ -81788,18 +81712,21 @@ GRANT SELECT ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
 --
 
 GRANT INSERT(tenant_id) ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
+GRANT SELECT(tenant_id) ON TABLE admissions.lead_daily_caps TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN lead_daily_caps.version; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(version) ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
+GRANT SELECT(version) ON TABLE admissions.lead_daily_caps TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN lead_daily_caps.daily_cap; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(daily_cap) ON TABLE admissions.lead_daily_caps TO fn_admissions_lead_cap;
+GRANT SELECT(daily_cap) ON TABLE admissions.lead_daily_caps TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN lead_daily_caps.previous_cap; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -81941,6 +81868,7 @@ GRANT SELECT ON TABLE admissions.leads TO fn_admissions_submit;
 GRANT INSERT(tenant_id) ON TABLE admissions.leads TO app_api;
 GRANT SELECT(tenant_id) ON TABLE admissions.leads TO fn_privacy_requests;
 GRANT SELECT(tenant_id) ON TABLE admissions.leads TO fn_tenant_offboarding;
+GRANT SELECT(tenant_id),INSERT(tenant_id) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -81948,12 +81876,14 @@ GRANT SELECT(tenant_id) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 GRANT SELECT(id) ON TABLE admissions.leads TO fn_privacy_requests;
 GRANT SELECT(id) ON TABLE admissions.leads TO fn_tenant_offboarding;
+GRANT SELECT(id) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.catalog_entry_id; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(catalog_entry_id) ON TABLE admissions.leads TO app_api;
+GRANT INSERT(catalog_entry_id) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.campaign_source; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -81961,6 +81891,7 @@ GRANT INSERT(catalog_entry_id) ON TABLE admissions.leads TO app_api;
 
 GRANT INSERT(campaign_source) ON TABLE admissions.leads TO app_api;
 GRANT SELECT(campaign_source) ON TABLE admissions.leads TO fn_tenant_offboarding;
+GRANT INSERT(campaign_source) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.assigned_membership_id; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -81984,24 +81915,28 @@ GRANT SELECT(status) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 GRANT INSERT(dek_id) ON TABLE admissions.leads TO app_api;
 GRANT SELECT(dek_id) ON TABLE admissions.leads TO fn_tenant_offboarding;
+GRANT INSERT(dek_id) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.given_name_enc; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(given_name_enc) ON TABLE admissions.leads TO app_api;
+GRANT INSERT(given_name_enc) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.family_name_enc; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(family_name_enc) ON TABLE admissions.leads TO app_api;
+GRANT INSERT(family_name_enc) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.email_enc; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(email_enc) ON TABLE admissions.leads TO app_api;
+GRANT INSERT(email_enc) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.email_hmac; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -82010,12 +81945,14 @@ GRANT INSERT(email_enc) ON TABLE admissions.leads TO app_api;
 GRANT INSERT(email_hmac),UPDATE(email_hmac) ON TABLE admissions.leads TO app_api;
 GRANT UPDATE(email_hmac) ON TABLE admissions.leads TO fn_admissions_submit;
 GRANT UPDATE(email_hmac) ON TABLE admissions.leads TO fn_tenant_offboarding;
+GRANT INSERT(email_hmac) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.phone_enc; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(phone_enc) ON TABLE admissions.leads TO app_api;
+GRANT INSERT(phone_enc) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.phone_hmac; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -82024,12 +81961,14 @@ GRANT INSERT(phone_enc) ON TABLE admissions.leads TO app_api;
 GRANT INSERT(phone_hmac),UPDATE(phone_hmac) ON TABLE admissions.leads TO app_api;
 GRANT UPDATE(phone_hmac) ON TABLE admissions.leads TO fn_admissions_submit;
 GRANT UPDATE(phone_hmac) ON TABLE admissions.leads TO fn_tenant_offboarding;
+GRANT INSERT(phone_hmac) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.hmac_key_version; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT INSERT(hmac_key_version) ON TABLE admissions.leads TO app_api;
+GRANT INSERT(hmac_key_version) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.first_contact_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -82059,10 +81998,17 @@ GRANT UPDATE(pii_shredded_at) ON TABLE admissions.leads TO app_api;
 GRANT SELECT(pii_shredded_at) ON TABLE admissions.leads TO fn_tenant_offboarding;
 
 --
+-- Name: COLUMN leads.created_by; Type: ACL; Schema: admissions; Owner: app_migrator
+--
+
+GRANT SELECT(created_by) ON TABLE admissions.leads TO fn_admissions_inquiries;
+
+--
 -- Name: COLUMN leads.created_at; Type: ACL; Schema: admissions; Owner: app_migrator
 --
 
 GRANT SELECT(created_at) ON TABLE admissions.leads TO fn_tenant_offboarding;
+GRANT SELECT(created_at) ON TABLE admissions.leads TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN leads.matching_disabled_at; Type: ACL; Schema: admissions; Owner: app_migrator
@@ -84341,20 +84287,12 @@ GRANT SELECT ON TABLE finance.fee_items TO fn_finance_catalog;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.fee_items TO app_api;
-GRANT SELECT(tenant_id) ON TABLE finance.fee_items TO fn_finance_deposits;
-
---
--- Name: COLUMN fee_items.id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE finance.fee_items TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_items.fee_schedule_version_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(fee_schedule_version_id) ON TABLE finance.fee_items TO app_api;
-GRANT SELECT(fee_schedule_version_id) ON TABLE finance.fee_items TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_items.code; Type: ACL; Schema: finance; Owner: app_migrator
@@ -84373,14 +84311,12 @@ GRANT INSERT(description) ON TABLE finance.fee_items TO app_api;
 --
 
 GRANT INSERT(kind) ON TABLE finance.fee_items TO app_api;
-GRANT SELECT(kind) ON TABLE finance.fee_items TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_items.amount_minor; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(amount_minor) ON TABLE finance.fee_items TO app_api;
-GRANT SELECT(amount_minor) ON TABLE finance.fee_items TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_items.tax_code_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -84393,13 +84329,6 @@ GRANT INSERT(tax_code_id) ON TABLE finance.fee_items TO app_api;
 --
 
 GRANT INSERT(intake_id) ON TABLE finance.fee_items TO app_api;
-GRANT SELECT(intake_id) ON TABLE finance.fee_items TO fn_finance_deposits;
-
---
--- Name: COLUMN fee_items.created_at; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT(created_at) ON TABLE finance.fee_items TO fn_finance_deposits;
 
 --
 -- Name: TABLE fee_schedule_versions; Type: ACL; Schema: finance; Owner: app_migrator
@@ -84414,20 +84343,12 @@ GRANT SELECT ON TABLE finance.fee_schedule_versions TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.fee_schedule_versions TO app_api;
-GRANT SELECT(tenant_id) ON TABLE finance.fee_schedule_versions TO fn_finance_deposits;
-
---
--- Name: COLUMN fee_schedule_versions.id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE finance.fee_schedule_versions TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_schedule_versions.fee_schedule_id; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(fee_schedule_id) ON TABLE finance.fee_schedule_versions TO app_api;
-GRANT SELECT(fee_schedule_id) ON TABLE finance.fee_schedule_versions TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_schedule_versions.version_no; Type: ACL; Schema: finance; Owner: app_migrator
@@ -84440,21 +84361,18 @@ GRANT INSERT(version_no) ON TABLE finance.fee_schedule_versions TO app_api;
 --
 
 GRANT INSERT(effective_from) ON TABLE finance.fee_schedule_versions TO app_api;
-GRANT SELECT(effective_from) ON TABLE finance.fee_schedule_versions TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_schedule_versions.currency; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT INSERT(currency) ON TABLE finance.fee_schedule_versions TO app_api;
-GRANT SELECT(currency) ON TABLE finance.fee_schedule_versions TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_schedule_versions.status; Type: ACL; Schema: finance; Owner: app_migrator
 --
 
 GRANT UPDATE(status) ON TABLE finance.fee_schedule_versions TO app_api;
-GRANT SELECT(status) ON TABLE finance.fee_schedule_versions TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_schedule_versions.decision_reason_code; Type: ACL; Schema: finance; Owner: app_migrator
@@ -84475,13 +84393,6 @@ GRANT SELECT ON TABLE finance.fee_schedules TO fn_finance_payments;
 --
 
 GRANT INSERT(tenant_id) ON TABLE finance.fee_schedules TO app_api;
-GRANT SELECT(tenant_id) ON TABLE finance.fee_schedules TO fn_finance_deposits;
-
---
--- Name: COLUMN fee_schedules.id; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT(id) ON TABLE finance.fee_schedules TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_schedules.code; Type: ACL; Schema: finance; Owner: app_migrator
@@ -84494,12 +84405,6 @@ GRANT INSERT(code) ON TABLE finance.fee_schedules TO app_api;
 --
 
 GRANT INSERT(name) ON TABLE finance.fee_schedules TO app_api;
-
---
--- Name: COLUMN fee_schedules.scope; Type: ACL; Schema: finance; Owner: app_migrator
---
-
-GRANT SELECT(scope) ON TABLE finance.fee_schedules TO fn_finance_deposits;
 
 --
 -- Name: COLUMN fee_schedules.program_id; Type: ACL; Schema: finance; Owner: app_migrator
@@ -87048,42 +86953,49 @@ GRANT SELECT ON TABLE privacy.consent_events TO fn_admissions_submit;
 --
 
 GRANT INSERT(tenant_id) ON TABLE privacy.consent_events TO app_api;
+GRANT INSERT(tenant_id) ON TABLE privacy.consent_events TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN consent_events.subject_type; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
 GRANT INSERT(subject_type) ON TABLE privacy.consent_events TO app_api;
+GRANT INSERT(subject_type) ON TABLE privacy.consent_events TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN consent_events.subject_id; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
 GRANT INSERT(subject_id) ON TABLE privacy.consent_events TO app_api;
+GRANT INSERT(subject_id) ON TABLE privacy.consent_events TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN consent_events.purpose_code; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
 GRANT INSERT(purpose_code) ON TABLE privacy.consent_events TO app_api;
+GRANT INSERT(purpose_code) ON TABLE privacy.consent_events TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN consent_events.notice_version_id; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
 GRANT INSERT(notice_version_id) ON TABLE privacy.consent_events TO app_api;
+GRANT INSERT(notice_version_id) ON TABLE privacy.consent_events TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN consent_events.action; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
 GRANT INSERT(action) ON TABLE privacy.consent_events TO app_api;
+GRANT INSERT(action) ON TABLE privacy.consent_events TO fn_admissions_inquiries;
 
 --
 -- Name: COLUMN consent_events.method; Type: ACL; Schema: privacy; Owner: app_migrator
 --
 
 GRANT INSERT(method) ON TABLE privacy.consent_events TO app_api;
+GRANT INSERT(method) ON TABLE privacy.consent_events TO fn_admissions_inquiries;
 
 --
 -- Name: TABLE current_consents; Type: ACL; Schema: privacy; Owner: app_migrator
@@ -87457,6 +87369,7 @@ GRANT SELECT ON TABLE privacy.notice_version_purposes TO app_api;
 GRANT SELECT ON TABLE privacy.notice_version_purposes TO app_api_hq;
 GRANT SELECT ON TABLE privacy.notice_version_purposes TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE privacy.notice_version_purposes TO app_refdata_sync;
+GRANT SELECT ON TABLE privacy.notice_version_purposes TO fn_admissions_inquiries;
 
 --
 -- Name: TABLE notice_versions; Type: ACL; Schema: privacy; Owner: app_migrator
@@ -87466,6 +87379,7 @@ GRANT SELECT ON TABLE privacy.notice_versions TO app_api;
 GRANT SELECT ON TABLE privacy.notice_versions TO app_api_hq;
 GRANT SELECT ON TABLE privacy.notice_versions TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE privacy.notice_versions TO app_refdata_sync;
+GRANT SELECT ON TABLE privacy.notice_versions TO fn_admissions_inquiries;
 
 --
 -- Name: TABLE notices; Type: ACL; Schema: privacy; Owner: app_migrator
@@ -87484,6 +87398,7 @@ GRANT SELECT ON TABLE privacy.purposes TO app_api;
 GRANT SELECT ON TABLE privacy.purposes TO app_api_hq;
 GRANT SELECT ON TABLE privacy.purposes TO app_worker;
 GRANT SELECT,INSERT,UPDATE ON TABLE privacy.purposes TO app_refdata_sync;
+GRANT SELECT ON TABLE privacy.purposes TO fn_admissions_inquiries;
 
 --
 -- Name: TABLE status_history; Type: ACL; Schema: privacy; Owner: app_migrator
@@ -88176,7 +88091,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- app_audit_reader LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_audit_sealer LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_consistency LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
--- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_deposits [admin], fn_finance_deposits [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
+-- app_migrator LOGIN CREATEROLE MEMBER OF app_ai_gateway [admin], app_ai_grader [admin], app_ai_ingest [admin], app_ai_tutor [admin], app_api [admin], app_api_hq [admin], app_audit_reader [admin], app_audit_sealer [admin], app_consistency [admin], app_outbox_relay [admin], app_refdata_sync [admin], app_reporting [admin], app_scoring [admin], app_worker [admin], fn_admissions_catalog [admin], fn_admissions_catalog [set], fn_admissions_dedupe [admin], fn_admissions_dedupe [set], fn_admissions_eligibility [admin], fn_admissions_eligibility [set], fn_admissions_equivalence [admin], fn_admissions_equivalence [set], fn_admissions_history [admin], fn_admissions_history [set], fn_admissions_inquiries [admin], fn_admissions_inquiries [set], fn_admissions_lead_cap [admin], fn_admissions_lead_cap [set], fn_admissions_listing [admin], fn_admissions_listing [set], fn_admissions_offers [admin], fn_admissions_offers [set], fn_admissions_release [admin], fn_admissions_release [set], fn_admissions_retention [admin], fn_admissions_retention [set], fn_admissions_submit [admin], fn_admissions_submit [set], fn_core_grants [admin], fn_core_grants [set], fn_core_idempotency [admin], fn_core_idempotency [set], fn_core_identity [admin], fn_core_identity [set], fn_core_memberships [admin], fn_core_memberships [set], fn_core_person_links [admin], fn_core_person_links [set], fn_core_refdata [admin], fn_core_refdata [set], fn_core_self_profile [admin], fn_core_self_profile [set], fn_core_tenancy [admin], fn_core_tenancy [set], fn_finance_catalog [admin], fn_finance_catalog [set], fn_finance_ledger [admin], fn_finance_ledger [set], fn_finance_notices [admin], fn_finance_notices [set], fn_finance_payments [admin], fn_finance_payments [set], fn_finance_retention [admin], fn_finance_retention [set], fn_finance_webhooks [admin], fn_finance_webhooks [set], fn_franchise_agreements [admin], fn_franchise_agreements [set], fn_franchise_exit [admin], fn_franchise_exit [set], fn_franchise_history [admin], fn_franchise_history [set], fn_franchise_onboarding [admin], fn_franchise_onboarding [set], fn_franchise_renewal [admin], fn_franchise_renewal [set], fn_franchise_retention [admin], fn_franchise_retention [set], fn_notifications_retention [admin], fn_notifications_retention [set], fn_privacy_requests [admin], fn_privacy_requests [set], fn_privacy_retention [admin], fn_privacy_retention [set], fn_services_helpdesk [admin], fn_services_helpdesk [set], fn_services_retention [admin], fn_services_retention [set], fn_services_safeguarding [admin], fn_services_safeguarding [set], fn_sis_accommodations [admin], fn_sis_accommodations [set], fn_sis_courses [admin], fn_sis_courses [set], fn_sis_enrollment [admin], fn_sis_enrollment [set], fn_sis_letters [admin], fn_sis_letters [set], fn_sis_links [admin], fn_sis_links [set], fn_sis_record [admin], fn_sis_record [set], fn_sis_retention [admin], fn_sis_retention [set], fn_sis_transfers [admin], fn_sis_transfers [set], fn_tenant_offboarding [admin], fn_tenant_offboarding [set]
 -- app_outbox_relay LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=60s, transaction_timeout=300s
 -- app_refdata_sync LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
 -- app_reporting LOGIN SET idle_in_transaction_session_timeout=60s, statement_timeout=300s, transaction_timeout=900s
@@ -88187,6 +88102,7 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_admissions_eligibility NOLOGIN NOINHERIT
 -- fn_admissions_equivalence NOLOGIN NOINHERIT
 -- fn_admissions_history NOLOGIN NOINHERIT
+-- fn_admissions_inquiries NOLOGIN NOINHERIT
 -- fn_admissions_lead_cap NOLOGIN NOINHERIT
 -- fn_admissions_listing NOLOGIN NOINHERIT
 -- fn_admissions_offers NOLOGIN NOINHERIT
@@ -88202,7 +88118,6 @@ GRANT SELECT ON TABLE sis.transfer_settings TO fn_sis_transfers;
 -- fn_core_self_profile NOLOGIN NOINHERIT
 -- fn_core_tenancy NOLOGIN NOINHERIT
 -- fn_finance_catalog NOLOGIN NOINHERIT
--- fn_finance_deposits NOLOGIN NOINHERIT
 -- fn_finance_ledger NOLOGIN NOINHERIT
 -- fn_finance_notices NOLOGIN NOINHERIT
 -- fn_finance_payments NOLOGIN NOINHERIT

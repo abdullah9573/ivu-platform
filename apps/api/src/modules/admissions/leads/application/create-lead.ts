@@ -37,7 +37,7 @@ import { currentLeadNotice } from './lead-rows.js';
 // OPS-02, FMS-08, D14).
 
 /** A new lead's contact data, sealed under its own key with lead blind indexes. */
-interface EncryptedLead {
+export interface EncryptedLead {
   readonly dekId: string;
   readonly givenName: Buffer;
   readonly familyName: Buffer;
@@ -57,9 +57,16 @@ interface RecruitmentGate {
 /** A lead create request with its body. */
 type CreateLead = LeadWrite & { readonly body: CreateLeadRequest };
 
-async function encryptLead(
+/** A lead's contact fields, from a counsellor's form or the website inquiry. */
+export type LeadContact = Pick<CreateLeadRequest, 'givenName' | 'familyName' | 'email' | 'phone'>;
+
+/**
+ * Seals a new lead's contact data under its own new key, with lead blind
+ * indexes (D14; tasks 23 and 33).
+ */
+export async function encryptLead(
   keyStore: PersonalDataKeyStore,
-  body: CreateLeadRequest,
+  body: LeadContact,
 ): Promise<EncryptedLead> {
   const email = normalizeEmail(body.email);
   const phone = body.phone === undefined ? undefined : normalizePhone(body.phone);

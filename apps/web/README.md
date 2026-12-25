@@ -73,8 +73,8 @@ library).
 
 ## Not done yet
 
-Real sign-in (Keycloak, code flow with PKCE, Bearer token), real endpoints, file upload,
-LiveKit and Mux, shadcn/ui components, Playwright and axe tests.
+Real endpoints for most screens (they still run on mock data; `docs/frontend-handover.md`
+section 5), applicant identity upload, LiveKit and Mux, shadcn/ui components.
 
 ## Permissions
 

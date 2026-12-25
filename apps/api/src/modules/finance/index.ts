@@ -7,7 +7,7 @@
 // routes). Task 31 (payments) still emits no finance event with a consumer:
 // the payment is posted in the webhook's own transaction and the portal
 // reads it back. Task 28b asks sis whether a book may bill a person, in
-// its own transaction, and needs no event either. TODO(M1-18): add
+// its own transaction, and needs no event either. TODO(M2-5): add
 // finance.outbox with its relay and partition maintenance with the first
 // finance event that has a consumer: the deposit offer condition (Q-8),
 // the follow-up of tasks 18, 31 and 27 (milestone "Follow-ups to merged
