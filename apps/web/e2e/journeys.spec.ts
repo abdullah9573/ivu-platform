@@ -175,6 +175,33 @@ test.describe('franchise portal', () => {
     await expect(page.getByRole('dialog', { name: 'Add a lead' })).toBeVisible();
     await expectAccessible(page, 'add a lead');
   });
+
+  test('transfers, staff checks and the safeguarding report pass WCAG 2.2 AA (FE-5)', async ({
+    page,
+  }) => {
+    await openPortal(page, 'Centre');
+    await page.goto('/franchise/transfers');
+    await expect(page.getByRole('heading', { name: 'Student transfers', level: 1 })).toBeVisible();
+    await expect(page.getByText('Leaving you')).toBeVisible();
+    await expectAccessible(page, 'student transfers');
+    await page.getByRole('button', { name: 'Decline' }).first().click();
+    await expect(page.getByRole('dialog', { name: 'Decline this transfer' })).toBeVisible();
+    await expectAccessible(page, 'decline a transfer');
+    await page.goto('/franchise/staff');
+    await page.getByRole('button', { name: 'Record a check' }).first().click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expectAccessible(page, 'record a staff check');
+    await page.goto('/franchise/quality/safeguarding');
+    await expect(
+      page.getByRole('heading', { name: 'Report a safeguarding concern', level: 1 }),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Send report' }).click();
+    await expectAccessible(page, 'safeguarding report with an error');
+    await page.getByLabel('What happened').fill('Example concern at the centre.');
+    await page.getByRole('button', { name: 'Send report' }).click();
+    await expect(page.getByRole('heading', { name: 'Your receipt' })).toBeVisible();
+    await expectAccessible(page, 'safeguarding receipt');
+  });
 });
 
 test.describe('headquarters portal', () => {

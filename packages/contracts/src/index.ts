@@ -1243,6 +1243,8 @@ export {
   TransferSchema,
   TransferStatusSchema,
   type ApproveTransferRequest,
+  type CommentOnTransferRequest,
+  type DeclineTransferRequest,
   type RequestTransferRequest,
   type StudentTransferList,
   type TenantTransfer,

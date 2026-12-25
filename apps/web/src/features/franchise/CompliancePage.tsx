@@ -69,7 +69,7 @@ export function CompliancePage() {
                 </dl>
               </section>
               <nav aria-label="Related pages" className="row related-links">
-                <a href="/franchise/quality/safeguarding">Safeguarding concerns</a>
+                <a href="/franchise/quality/safeguarding">Report a safeguarding concern</a>
               </nav>
             </div>
             <aside className="split-aside">
