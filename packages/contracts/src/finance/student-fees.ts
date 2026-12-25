@@ -66,8 +66,9 @@ export const StudentInvoiceListSchema = z.strictObject({
  * What the student confirms before paying: the balance and the award text
  * recorded on the invoice at issue, word for word (HEF-03; owner decision
  * 2026-12-21), or, when none was recorded, the text of the student's own
- * enrollment authorization that checkout accepts; null only when the
- * student has no enrollment at all.
+ * enrollment authorization that checkout accepts; null when none of the
+ * student's enrollments covers the invoice's program, or the student has
+ * none.
  */
 export const CheckoutDisclosureSchema = z.strictObject({
   invoiceId: UUID,
@@ -81,7 +82,8 @@ export const CheckoutDisclosureSchema = z.strictObject({
       /**
        * `invoice`: the text recorded on the invoice at issue (task 7);
        * `enrollment`: no text was recorded, so the authorization of the
-       * student's own enrollment in the invoice's program, which the checkout
+       * student's own enrollment in the invoice's program (or, for an invoice
+       * without a program, their first enrollment), which the checkout
        * accepts (an issued invoice is always payable, FINF-07).
        */
       source: z.enum(['invoice', 'enrollment']),

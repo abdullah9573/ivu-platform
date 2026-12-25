@@ -193,7 +193,8 @@ async function enrollmentAward(
 /**
  * The balance and the award text the student confirms before paying: the
  * text recorded on the invoice at issue (HEF-03), or, when none was
- * recorded, that of their own enrollment in the invoice's program, which
+ * recorded, that of their own enrollment in the invoice's program (or
+ * their first enrollment for an invoice without a program), which
  * the checkout accepts, so an issued invoice stays payable (FINF-07).
  */
 export async function readCheckoutDisclosure(

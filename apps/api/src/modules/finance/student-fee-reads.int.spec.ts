@@ -106,11 +106,11 @@ describe('a student`s own fee reads (CMS-FIN-01, CMS-FIN-02)', () => {
   }
 
   /** An approved tuition version of 100000 for the fixture program, owned by `owner`. */
-  async function programVersion(owner: string, plan = false) {
+  async function programVersion(owner: string, plan = false, program = true) {
     const schedule = await createFeeSchedule(api.writer, writeRequest(owner), {
       code: `fees-${randomUUID().slice(0, 8)}`,
       name: 'Example certificate fees',
-      programId: FIXTURE_PROGRAM,
+      ...(program ? { programId: FIXTURE_PROGRAM } : {}),
     });
     const draft = await createFeeVersion(api.writer, writeRequest(owner), schedule.schedule.id, {
       effectiveFrom: '2027-01-01',
@@ -146,8 +146,9 @@ describe('a student`s own fee reads (CMS-FIN-01, CMS-FIN-02)', () => {
     owner: string,
     scope: string[],
     plan = false,
+    program = true,
   ) {
-    const version = await programVersion(owner, plan);
+    const version = await programVersion(owner, plan, program);
     const draft = await draftInvoice(api.writer, keyStore, writeRequest(bookId, officer, scope), {
       studentPersonId: student,
       feeTenantId: owner,
@@ -462,5 +463,23 @@ describe('a student`s own fee reads (CMS-FIN-01, CMS-FIN-02)', () => {
     await makeTestStudent(DB, { personId: student, tenantId: book, intakeId, reason: 'successor' });
     const hq = (await issued(HQ_TENANT_ID, student, HQ_TENANT_ID, [HQ_TENANT_ID, book])).invoice;
     expect(hq.award?.disclosureId).toBe(DISCLOSURE);
+  });
+
+  it('keeps an invoice without a program payable through the student`s own first enrollment (FINF-07)', async () => {
+    const student = randomUUID();
+    await makeTestStudent(DB, {
+      personId: student,
+      tenantId: book,
+      intakeId,
+      programVersionId: FIXTURE_PROGRAM_VERSION,
+      programAuthorizationId: DISCLOSURE,
+    });
+    const invoice = (await issued(book, student, book, [book], false, false)).invoice;
+    expect(invoice.award).toBeNull();
+    const disclosure = await readCheckoutDisclosure(api.writer, { personId: student }, invoice.id);
+    expect(disclosure.award).toMatchObject({ disclosureId: DISCLOSURE, source: 'enrollment' });
+    await pay(student, invoice.id, '100000');
+    const after = await readOwnInvoice(api.writer, { personId: student }, invoice.id, now);
+    expect(after).toMatchObject({ state: 'paid', payable: false });
   });
 });
