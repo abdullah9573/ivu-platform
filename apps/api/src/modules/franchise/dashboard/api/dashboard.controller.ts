@@ -22,14 +22,17 @@ import { readFranchiseDashboard, type DashboardCaller } from '../application/das
 // so it keeps `/v1/franchises/{id}` like the lifecycle routes (milestone
 // rule "Tenant in the path"); the id is the franchise tenant, checked
 // against the caller's server-side scope (404 outside it). The caller
-// needs `franchise.dashboard.read` on that franchise (franchise_admin; an
-// HQ role holds it only if the role catalog gives it, OPS-01 "HQ sees each
-// franchise only with the permission"). Read-only, on the reader pool.
+// needs `franchise.dashboard.read` on that franchise (franchise_admin, and
+// the HQ franchise director, inherited down from HQ, owner decision
+// 2026-12-24; OPS-01 "HQ sees each franchise only with the permission").
+// Read-only, on the reader pool; an HQ read is audited first on the writer.
 
 /** Path of the dashboard. */
 export class FranchiseDashboardParamsDto extends createZodDto(FranchiseDashboardParamsSchema) {}
 
 const TENANT = { type: 'tenant', from: 'param', name: 'tenantId' } as const;
+/** The route template recorded on HQ's audited reads. */
+const DASHBOARD_ROUTE = '/v1/franchises/:tenantId/dashboard';
 
 /** The guards did not leave their results: a wiring bug, answered as a 500. */
 class GuardResultMissingError extends Error {
@@ -70,6 +73,8 @@ export class FranchiseDashboardController {
       this.api.reader,
       callerOf(principal, authorization),
       params.tenantId,
+      new Date(),
+      { writer: this.api.writer, route: DASHBOARD_ROUTE },
     );
   }
 }
