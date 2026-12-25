@@ -1225,8 +1225,6 @@ describe('the student record (M1-67, CMS-SIS-01)', () => {
           ),
         ),
       ).toContain('privacy.permission_denied');
-      // The accommodation still has its key, or a case is still open: the
-      // step stays pending.
       // The agreed case comes first (time-ordered ids): its accommodation
       // still has its key, so the step stays pending.
       expect(
