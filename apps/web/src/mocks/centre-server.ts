@@ -149,12 +149,13 @@ export const centreMockApi: CentreCalls = {
     once(viewer, key, () => {
       const found = findTransfer(allow(viewer, TRANSFERS), id);
       // As sis.comment_on_transfer: requested or accepted, once, before the deadline, never by
-      // the person who asked for it or who accepted it.
+      // the person who asked for it, who accepted it, or the student.
       const open = found.status === 'requested' || found.status === 'accepted';
       if (found.direction !== 'outgoing' || !open) throw conflict();
       if (found.senderCommentCode !== null) throw conflict();
       if (Date.now() >= Date.parse(found.commentDeadline)) throw conflict();
-      if ([found.requestedBy, found.acceptedBy].includes(viewer.personId)) throw refusedActor();
+      if ([found.requestedBy, found.acceptedBy, found.studentId].includes(viewer.personId))
+        throw refusedActor();
       Object.assign(found, {
         senderCommentCode: body.commentCode,
         senderCommentedBy: viewer.personId,
