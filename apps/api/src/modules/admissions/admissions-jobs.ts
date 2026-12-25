@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { publishApplicantNotices } from './offers/application/applicant-notices.js';
+import { depositConditionTask } from './offers/application/deposit-conditions.js';
 import { expireOffers } from './offers/application/offer-expiry.js';
 import type {
   AlertSink,
@@ -393,6 +394,8 @@ export function admissionsJobSet(keyStore?: PersonalDataKeyStore): ModuleJobSet 
           everyMs: 15 * 60 * 1000,
           run: () => runDuplicatePersonSweeps(context),
         },
+        // Milestone 2 task 5: deposits paid through hosted checkout.
+        depositConditionTask(context),
       ];
       if (keyStore !== undefined) {
         scheduledTasks.push({

@@ -7,6 +7,7 @@ import type {
 import { sql } from 'drizzle-orm';
 import type { Database } from '../../../../platform/index.js';
 import { tenantContext, type StaffOffersOutcome, type TenantOfferWrite } from './offer-access.js';
+import { offerNeedsDeposit } from './deposit-conditions.js';
 import { enrollWhenReady, staffGateUnlessReplay } from './offer-gate.js';
 import { assertConditionOf, assertOfferOf, counsellorStep, selectId } from './offer-steps.js';
 
@@ -42,8 +43,10 @@ export async function decideApplication(
 
 /**
  * The counsellor issues an offer: the gate first (its authorization is kept
- * with the offer), then admissions.issue_offer() refuses it while
- * admissions.offer_blockers() is not empty (Decisions 51).
+ * with the offer), then admissions.issue_offer_v2() refuses it while
+ * admissions.offer_blockers() is not empty (Decisions 51). When the intake
+ * asks for a deposit, the offer also carries the `deposit` condition
+ * (Milestone 2 task 5; finance asked in its own transaction, D9).
  */
 export async function issueOffer(
   db: Database,
@@ -61,18 +64,19 @@ export async function issueOffer(
     applicationId,
     true,
   );
+  const deposit = await offerNeedsDeposit(db, context, applicationId);
   return counsellorStep(
     db,
     write,
     applicationId,
     'admissions.offer.issued',
-    body.conditions.length > 0 ? 'conditional' : 'unconditional',
+    body.conditions.length > 0 || deposit ? 'conditional' : 'unconditional',
     (tx) =>
       selectId(
         tx,
-        sql`SELECT admissions.issue_offer(${applicationId}::uuid,
+        sql`SELECT admissions.issue_offer_v2(${applicationId}::uuid,
                  ${`{${body.conditions.join(',')}}`}::text[], ${body.responseDays}::integer,
-                 ${authorizationId}::uuid)::text AS id`,
+                 ${authorizationId}::uuid, ${deposit})::text AS id`,
       ),
     context,
   );
