@@ -8,6 +8,10 @@ import {
   RefundSchema,
   RefundTenantParamsSchema,
   RequestRefundRequestSchema,
+  RequestWithdrawalCreditNoteRequestSchema,
+  InvoiceParamsSchema,
+  CreditNoteSchema,
+  type CreditNote,
   type Refund,
   type RefundPage,
 } from '@ivu/contracts';
@@ -40,6 +44,7 @@ import {
   requestRefund,
   sendRefund,
 } from '../application/refunds.js';
+import { requestWithdrawalRestCreditNote } from '../application/withdrawal-rest-note.js';
 
 // Refund routes of one book (Milestone 1 task 54; CMS-FIN-03, FINF-04,
 // REG-06; SEC-02, TEN-01; threat model API-1, API-2, API-4). Each route
@@ -51,8 +56,9 @@ import {
 // rejects it after a fresh step-up sign-in, never as the requester or the
 // payer (the database holds the two people and checks the permission
 // again), and asks the provider again with POST .../send. Finance roles
-// that read invoices read refunds. State changes need an Idempotency-Key;
-// nothing is cached.
+// that read invoices read refunds. A withdrawal with nothing to refund gets
+// the credit note of its unpaid rest on its own (Milestone 2 task 6
+// follow-up). State changes need an Idempotency-Key; nothing is cached.
 
 /** Path of POST .../payments/{paymentId}/refunds. */
 export class PaymentRefundParamsDto extends createZodDto(PaymentRefundParamsSchema) {}
@@ -64,6 +70,12 @@ export class RefundTenantParamsDto extends createZodDto(RefundTenantParamsSchema
 export class RequestRefundDto extends createZodDto(RequestRefundRequestSchema) {}
 /** Body of POST .../refunds/{refundId}/decision. */
 export class DecideRefundDto extends createZodDto(DecideRefundRequestSchema) {}
+/** Path of POST .../invoices/{invoiceId}/withdrawal-credit-note. */
+export class WithdrawalInvoiceParamsDto extends createZodDto(InvoiceParamsSchema) {}
+/** Body of POST .../invoices/{invoiceId}/withdrawal-credit-note. */
+export class RequestWithdrawalCreditNoteDto extends createZodDto(
+  RequestWithdrawalCreditNoteRequestSchema,
+) {}
 /** Query of GET .../refunds. */
 export class ListRefundsQueryDto extends createZodDto(ListRefundsQuerySchema) {}
 
@@ -101,6 +113,35 @@ export class RefundsController {
     const request = financeWriteRequest(principal, authorization, params.tenantId, idempotency);
     const requested = await requestRefund(this.api.writer, request, params.paymentId, body);
     return idempotentResponse(requested.outcome, requested.refund);
+  }
+
+  @Post('invoices/:invoiceId/withdrawal-credit-note')
+  @Idempotent()
+  @BodyLimit(SMALL_BODY)
+  @RequirePermission('finance.refund.request', BOOK)
+  @Header('Cache-Control', 'no-store')
+  @ApiRoute({
+    summary:
+      "Request the credit note of a withdrawal's unpaid rest when nothing paid is refundable; a second person issues it",
+    status: 201,
+    response: CreditNoteSchema,
+    errors: [403, 404, 409, 422, 503],
+  })
+  async requestWithdrawalCreditNote(
+    @Param() params: WithdrawalInvoiceParamsDto,
+    @Body() body: RequestWithdrawalCreditNoteDto,
+    @CurrentPrincipal() principal: Principal | undefined,
+    @CurrentAuthorization() authorization: RequestAuthorization | undefined,
+    @CurrentIdempotencyRequest() idempotency: IdempotencyRequest | undefined,
+  ): Promise<IdempotentResponse<CreditNote>> {
+    const request = financeWriteRequest(principal, authorization, params.tenantId, idempotency);
+    const requested = await requestWithdrawalRestCreditNote(
+      this.api.writer,
+      request,
+      params.invoiceId,
+      body,
+    );
+    return idempotentResponse(requested.outcome, requested.creditNote);
   }
 
   @Get('refunds')

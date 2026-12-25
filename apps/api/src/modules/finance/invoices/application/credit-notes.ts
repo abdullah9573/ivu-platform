@@ -48,6 +48,28 @@ interface NoteRow extends Record<string, unknown> {
   decided_by: string | null;
   issued_on: string | null;
   journal_entry_id: string | null;
+  withdrawn_on: string | null;
+  term_starts_on: string | null;
+  term_ends_on: string | null;
+  entitlement_minor: string | null;
+}
+
+/** The withdrawal facts of an unpaid-rest note (task 6 follow-up), or null. */
+function withdrawalOf(row: NoteRow): CreditNote['withdrawal'] {
+  if (
+    row.withdrawn_on === null ||
+    row.term_starts_on === null ||
+    row.term_ends_on === null ||
+    row.entitlement_minor === null
+  ) {
+    return null;
+  }
+  return {
+    withdrawnOn: row.withdrawn_on,
+    termStartsOn: row.term_starts_on,
+    termEndsOn: row.term_ends_on,
+    entitlementMinor: row.entitlement_minor,
+  };
 }
 
 async function readCreditNoteIn(
@@ -58,9 +80,12 @@ async function readCreditNoteIn(
   const result = await tx.execute<NoteRow>(
     sql`SELECT n.id::text, n.tenant_id::text, n.invoice_id::text, n.credit_note_number,
                n.reason_code, n.status, i.currency, n.requested_by::text, n.decided_by::text,
-               n.issued_on::text, n.journal_entry_id::text
+               n.issued_on::text, n.journal_entry_id::text, w.withdrawn_on::text,
+               w.term_starts_on::text, w.term_ends_on::text, w.entitlement_minor::text
           FROM finance.credit_notes n
           JOIN finance.invoices i ON i.tenant_id = n.tenant_id AND i.id = n.invoice_id
+          LEFT JOIN finance.withdrawal_rest_notes w
+            ON w.tenant_id = n.tenant_id AND w.credit_note_id = n.id
          WHERE n.tenant_id = ${tenantId}::uuid AND n.id = ${creditNoteId}::uuid`,
   );
   const row = result.rows[0];
@@ -102,6 +127,7 @@ async function readCreditNoteIn(
       taxMinor: line.tax_minor,
     })),
     totalMinor: total.toString(),
+    withdrawal: withdrawalOf(row),
   };
 }
 
