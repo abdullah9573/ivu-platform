@@ -26,6 +26,7 @@ export {
   BILLING_LINK_REASONS,
   isBillableStudent,
   listBillingEnrollments,
+  listOwnEnrollmentAuthorizations,
 } from './students/application/billing-eligibility.js';
 export type { BillingEnrollment } from './students/application/billing-eligibility.js';
 // The franchise dashboard's student counts (Milestone 1 task 34).

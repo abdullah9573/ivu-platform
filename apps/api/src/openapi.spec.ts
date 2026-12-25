@@ -250,6 +250,10 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/refund-rules/{rulesTenantId}/versions',
       '/v1/registrations',
       '/v1/retention-rules',
+      // The royalty rules of a franchise (Milestone 2 task 20).
+      '/v1/royalty-rule-versions/{ruleId}',
+      '/v1/royalty-rule-versions/{ruleId}/decision',
+      '/v1/royalty-rules/{franchiseTenantId}/versions',
       // The safeguarding route for HQ officers and leads (Milestone 1 task 45).
       '/v1/safeguarding-case-assignments',
       '/v1/safeguarding-case-assignments/{caseId}/eligible-officers',
@@ -281,7 +285,13 @@ describe('OpenAPI document (task 14)', () => {
       // A student's own enrolment letters (Milestone 1 task 58).
       '/v1/students/me/enrolment-letters',
       '/v1/students/me/enrolment-letters/{letterId}/download',
+      // A student's own fee reads (follow-up of tasks 18 and 31).
+      '/v1/students/me/invoices',
+      '/v1/students/me/invoices/{invoiceId}',
+      '/v1/students/me/invoices/{invoiceId}/checkout-disclosure',
       '/v1/students/me/invoices/{invoiceId}/checkout-sessions',
+      '/v1/students/me/payment-plan',
+      '/v1/students/me/payments',
       // Course registration (Milestone 1 task 29).
       '/v1/students/me/registration',
       // Student transfers (Milestone 1 task 30).
