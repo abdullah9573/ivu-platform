@@ -152,6 +152,7 @@ export const hqRenewalExitMockApi: Pick<
         id: `00000000-0000-4000-8000-${String(700 + renewal.case.items.length + 1).padStart(12, '0')}`,
         category: body.category,
         description: body.description,
+        assignedTo: 'hq',
         ownerPersonId: body.ownerPersonId,
         dueOn: body.dueOn,
         status: 'open',

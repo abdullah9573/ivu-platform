@@ -8,7 +8,9 @@ import type {
 import { sql } from 'drizzle-orm';
 import {
   HQ_TENANT_ID,
+  getCorrelationId,
   withTransactionContext,
+  writeAuditEvent,
   type ContextTransaction,
   type Database,
   type TransactionContext,
@@ -39,7 +41,10 @@ import {
 // ever be the franchise's own (OPS-01 "two franchisees see only their own
 // figures"). Counts and totals only: no person is named, and the helpdesk
 // never counts a safeguarding or sensitive case, a complaint or an appeal.
-// Read-only: nothing is written, so no idempotency key and no audit event.
+// Read-only: no idempotency key. A read by HQ (the franchise director holds
+// the code from HQ, inherited down; owner decision 2026-12-24) is audited
+// on the franchise's stream as data access (TEN-05 "log sensitive access",
+// SEC-07); the franchise's own staff reading their dashboard is not.
 
 /** The signed-in caller and their server-side scope. */
 export interface DashboardCaller {
@@ -227,15 +232,60 @@ async function readFranchiseFacts(
   };
 }
 
+/** Where an HQ read is audited: the writer pool and the route template. */
+export interface DashboardAudit {
+  readonly writer: Database;
+  readonly route: string;
+}
+
+/** An HQ read without an audit target: a wiring bug, refused (fail closed). */
+class DashboardAuditMissingError extends Error {
+  override readonly name = 'DashboardAuditMissingError';
+}
+
+/**
+ * Audits an HQ caller's read of a franchise's dashboard (ids and codes only,
+ * D12), before any figure is read, on the writer pool in the narrowed
+ * scope. A franchise's own staff are not audited (their scope holds no HQ).
+ * An HQ read without an audit target is refused, so no caller can serve HQ
+ * the figures unaudited (TEN-05).
+ */
+async function auditHqRead(
+  caller: DashboardCaller,
+  context: TransactionContext,
+  tenantId: string,
+  audit: DashboardAudit | undefined,
+): Promise<void> {
+  if (!caller.tenantIds.includes(HQ_TENANT_ID)) return;
+  if (audit === undefined) throw new DashboardAuditMissingError('an HQ read needs its audit');
+  const correlationId = getCorrelationId();
+  await withTransactionContext(audit.writer, context, (tx) =>
+    writeAuditEvent(tx, {
+      tenantId,
+      occurredAt: new Date(),
+      category: 'data_access',
+      action: 'franchise.dashboard.read',
+      outcome: 'success',
+      severity: 'info',
+      actor: { type: 'person', id: caller.personId },
+      target: { type: 'core.tenant', id: tenantId, tenantId },
+      route: audit.route.replace(/^[A-Z]+ /, ''),
+      ...(correlationId === undefined ? {} : { correlationId }),
+    }),
+  );
+}
+
 /**
  * The dashboard of one franchise for the caller, at `now`. 404 when the
- * franchise is outside the caller's scope or is not a franchise.
+ * franchise is outside the caller's scope or is not a franchise. An HQ
+ * caller's read is audited first and needs `audit`.
  */
 export async function readFranchiseDashboard(
   db: Database,
   caller: DashboardCaller,
   tenantId: string,
   now: Date = new Date(),
+  audit?: DashboardAudit,
 ): Promise<FranchiseDashboard> {
   const context = dashboardContext(caller, tenantId);
   const profile = await withTransactionContext(db, context, (tx) =>
@@ -244,6 +294,7 @@ export async function readFranchiseDashboard(
   if (profile === null || !DASHBOARD_TENANT_TYPES.has(profile.type)) {
     throw new NotFoundException();
   }
+  await auditHqRead(caller, context, tenantId, audit);
   const window = dashboardWindow(now, profile.timezone);
   const membershipIds = await withTransactionContext(db, context, (tx) =>
     currentStaffMembershipIds(tx, tenantId),
