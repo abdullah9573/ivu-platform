@@ -284,6 +284,10 @@ const baseSchema = z.object({
   // HMAC key of the cached auth context, API only (threat model VK-1): at
   // least 32 characters of random text, used as UTF-8 bytes.
   AUTHZ_CONTEXT_SIGNING_KEY: optionalSetting(z.string().min(32)),
+  // The private Ed25519 JWK (JSON) that signs the per-request scope of AI
+  // gateway calls (Milestone 2 task 18a; platform/ai-scope). Unset means
+  // no model call can be made. Checked when the signer is built.
+  AI_CALL_SCOPE_SIGNING_JWK: optionalSetting(z.string().min(20).max(2000)),
   // Valkey (ElastiCache in AWS). Each process logs in as its own ACL user
   // (threat model VK-1): the API as `api` (keys ivu:api:* only, the signed
   // auth-context cache), the worker as `worker` (BullMQ keys only).

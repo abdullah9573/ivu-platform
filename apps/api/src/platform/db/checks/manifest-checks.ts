@@ -16,6 +16,17 @@ import { KINDS_WITHOUT_RLS, RLS_MANIFEST, type ManifestTable } from './rls-manif
 const WRITE_PRIVILEGES = new Set(['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']);
 const REFERENCE_WRITERS = new Set(['app_refdata_sync', MIGRATOR_ROLE]);
 
+/**
+ * Login roles of the AI services, which may write only `ai` tables: no AI
+ * process writes a grade, fee, admission decision, award or financial record
+ * ("AI proposes, services decide"; SRS §2, §18; Milestone 2 task 17).
+ */
+export const AI_SCHEMA_ONLY_WRITERS: readonly string[] = [
+  'app_ai_gateway',
+  'app_ai_tutor',
+  'app_ai_ingest',
+];
+
 const POLICY_COMMAND_PRIVILEGE: Readonly<Record<string, string>> = {
   SELECT: 'SELECT',
   INSERT: 'INSERT',
@@ -224,6 +235,13 @@ function checkGrant(entry: ManifestTable, tableName: string, grant: GrantRow, ad
       `${describeGrant(grant)} on a reference table; only app_refdata_sync writes R tables`,
     );
   }
+  if (writes && AI_SCHEMA_ONLY_WRITERS.includes(grant.grantee) && !tableName.startsWith('ai.')) {
+    add(
+      'ai-write-outside-ai',
+      tableName,
+      `${describeGrant(grant)}; an AI service role writes only ai tables (SRS §18)`,
+    );
+  }
   if (
     entry.scopeDefining !== undefined &&
     writes &&
@@ -259,7 +277,8 @@ function checkTable(entry: ManifestTable, table: TableRow, facts: ManifestFacts,
  * at least one policy where the kind needs it; no FOR ALL policy and no
  * policy without a role; no grant or policy the manifest does not list;
  * reference (R) tables written only by app_refdata_sync; scope-defining
- * tables written only by their function owner.
+ * tables written only by their function owner; AI service roles write only
+ * ai tables.
  */
 export async function checkRlsManifest(
   db: Queryable,
