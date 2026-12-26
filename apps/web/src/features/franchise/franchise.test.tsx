@@ -141,7 +141,13 @@ describe('franchise portal: what /v1/me permits (Decisions 22)', () => {
     const leadsOnly = ['admissions.lead.manage'];
     expect(canOpen('/franchise/leads', 'franchise', leadsOnly)).toBe(true);
     expect(canOpen('/franchise/applications', 'franchise', leadsOnly)).toBe(false);
-    expect(canOpen('/franchise/applications/app-1001', 'franchise', leadsOnly)).toBe(false);
+    expect(
+      canOpen(
+        '/franchise/applications/00000000-0000-4000-8000-000000008101',
+        'franchise',
+        leadsOnly,
+      ),
+    ).toBe(false);
     expect(canOpen('/franchise/staff', 'franchise', leadsOnly)).toBe(false);
     expect(canOpen('/franchise', 'franchise', leadsOnly)).toBe(false);
     expect(canOpen('/franchise/centres', 'franchise', leadsOnly)).toBe(false);
@@ -169,7 +175,7 @@ describe('franchise portal: what /v1/me permits (Decisions 22)', () => {
   });
 
   it('a page without its permission shows no access and loads nothing', async () => {
-    const spy = vi.spyOn(mockApi, 'franchiseApplications');
+    const spy = vi.spyOn(mockApi, 'tenantApplications');
     show('/franchise/applications', guarded(<ApplicationsPage />), {
       permissions: ['admissions.lead.manage'],
     });
@@ -182,7 +188,7 @@ describe('franchise portal: what /v1/me permits (Decisions 22)', () => {
 
   it('the same page opens with its permission', async () => {
     show('/franchise/applications', guarded(<ApplicationsPage />), { permissions: COUNSELLOR });
-    expect(await screen.findByRole('link', { name: 'Example Applicant A' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'APP-2026-0001' })).toBeInTheDocument();
   });
 
   it('the API refuses a franchise call without the permission, whatever the screen shows', async () => {
@@ -192,30 +198,40 @@ describe('franchise portal: what /v1/me permits (Decisions 22)', () => {
       tenantId: 't-franchise',
       permissions: ['admissions.lead.manage'],
     };
-    await expect(api.franchiseApplications(viewer)).rejects.toMatchObject({ status: 403 });
+    await expect(api.tenantApplications(viewer)).rejects.toMatchObject({ status: 403 });
     await expect(api.staffMemberships(viewer)).rejects.toMatchObject({ status: 403 });
   });
 
   it('shows no action the server did not allow', async () => {
-    show('/franchise/applications/app-1004', <ApplicationDetailPage />, {
-      pattern: '/franchise/applications/:id',
-      permissions: COUNSELLOR,
-    });
-    expect(await screen.findByRole('heading', { name: 'Example Applicant D' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Withdraw offer' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Make an offer' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Check document' })).not.toBeInTheDocument();
+    show(
+      '/franchise/applications/00000000-0000-4000-8000-000000008102',
+      <ApplicationDetailPage />,
+      {
+        pattern: '/franchise/applications/:id',
+        permissions: COUNSELLOR,
+      },
+    );
+    expect(
+      await screen.findByRole('heading', { name: 'Application APP-2026-0002' }),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Make an offer' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Withdraw offer' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Record a finding' })).not.toBeInTheDocument();
   });
 });
 
 describe('franchise portal: tenant walls (TEN-01, OPS-01)', () => {
   it("a 404 from the API shows 'not found', also for another franchise's application", async () => {
-    show('/franchise/applications/app-2001', <ApplicationDetailPage />, {
-      pattern: '/franchise/applications/:id',
-      permissions: COUNSELLOR,
-    });
+    show(
+      '/franchise/applications/00000000-0000-4000-8000-000000008109',
+      <ApplicationDetailPage />,
+      {
+        pattern: '/franchise/applications/:id',
+        permissions: COUNSELLOR,
+      },
+    );
     expect(await screen.findByRole('heading', { name: 'Not found' })).toBeInTheDocument();
-    expect(screen.queryByText('Example Applicant Other')).not.toBeInTheDocument();
+    expect(screen.queryByText('APP-2026-0009')).not.toBeInTheDocument();
   });
 
   it('an unknown application shows "not found"', async () => {
@@ -350,96 +366,6 @@ describe('franchise portal: leads and duplicate flags (OPS-02)', () => {
         'k1',
       ),
     ).rejects.toMatchObject({ status: 422 });
-  });
-});
-
-describe('franchise portal: application review, eligibility and offers (OPS-03, Q-16)', () => {
-  const detail = (id: string) =>
-    show(`/franchise/applications/${id}`, <ApplicationDetailPage />, {
-      pattern: '/franchise/applications/:id',
-      permissions: COUNSELLOR,
-    });
-
-  it('never offers a local override of "not eligible": only a request to headquarters', async () => {
-    detail('app-1003');
-    expect(await screen.findByText('You cannot override this result.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Make an offer' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /eligible/i })).not.toBeInTheDocument();
-    await userEvent.click(
-      screen.getAllByRole('button', {
-        name: 'Ask headquarters for an exception',
-      })[0] as HTMLElement,
-    );
-    const dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Send request' }));
-    expect(
-      within(dialog).getByText('Write at least one full sentence, 20 characters or more.'),
-    ).toBeInTheDocument();
-    await userEvent.type(
-      within(dialog).getByLabelText('Why should headquarters consider this applicant?'),
-      'Strong work experience in software development.',
-    );
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Send request' }));
-    expect(await screen.findByText('Exception request sent to headquarters.')).toBeInTheDocument();
-    expect(
-      await screen.findByText('Waiting for headquarters to decide the exception'),
-    ).toBeInTheDocument();
-  });
-
-  it('checks a document, then makes a conditional offer', async () => {
-    detail('app-1001');
-    expect(await screen.findByRole('heading', { name: 'Example Applicant A' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Make an offer' })).not.toBeInTheDocument();
-    const row = await rowOf('id-example.pdf');
-    await userEvent.click(within(row).getByRole('button', { name: 'Check document' }));
-    let dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByLabelText(/Checked in a video call/));
-    await userEvent.click(within(dialog).getByLabelText('It matches the application'));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Save check' }));
-    expect(await screen.findByText('Document check recorded.')).toBeInTheDocument();
-
-    await userEvent.click(
-      screen.getAllByRole('button', { name: 'Make an offer' })[0] as HTMLElement,
-    );
-    dialog = await screen.findByRole('dialog');
-    await userEvent.click(within(dialog).getByLabelText(/Conditional/));
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Send offer' }));
-    expect(
-      within(dialog).getByText('Write at least one condition, one per line.'),
-    ).toBeInTheDocument();
-    await userEvent.type(
-      within(dialog).getByLabelText('Conditions, one per line'),
-      'Send an English test result',
-    );
-    await userEvent.type(within(dialog).getByLabelText('Reply by'), '2099-01-31');
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Send offer' }));
-    expect(await screen.findByText(/Offer sent\./)).toBeInTheDocument();
-    expect(screen.getByText('Send an English test result')).toBeInTheDocument();
-  });
-
-  it('holds the offer while a foreign qualification waits for equivalence (CMS-ADM-06)', async () => {
-    detail('app-1005');
-    expect(
-      await screen.findByText('Waiting for the equivalence check at headquarters'),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Make an offer' })).not.toBeInTheDocument();
-  });
-
-  it('the API refuses an offer to an applicant who is not eligible', async () => {
-    const viewer = {
-      personId: 'p',
-      displayName: 'P',
-      tenantId: 't-franchise',
-      permissions: COUNSELLOR,
-    };
-    await expect(
-      api.applicationCommand(
-        viewer,
-        'app-1003',
-        { command: 'make-offer', kind: 'unconditional', conditions: [], replyBy: '2099-01-01' },
-        'k2',
-      ),
-    ).rejects.toMatchObject({ status: 409 });
   });
 });
 
@@ -637,15 +563,15 @@ describe('franchise portal: design and accessibility', () => {
       '/franchise/applications',
       <ApplicationsPage key="a" />,
       COUNSELLOR,
-      'Example Applicant A',
+      'APP-2026-0001',
     ],
     [
       'application',
-      '/franchise/applications/app-1001',
+      '/franchise/applications/00000000-0000-4000-8000-000000008101',
       '/franchise/applications/:id',
       <ApplicationDetailPage key="x" />,
       COUNSELLOR,
-      'Example Applicant A',
+      'Record a finding',
     ],
     [
       'staff',

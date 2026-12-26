@@ -1,11 +1,10 @@
 /**
- * Preview data of the franchise portal: leads, applications, staff memberships and the dashboard,
+ * Preview data of the franchise portal: leads, staff memberships and the dashboard,
  * for two invented franchises so the tenant wall can be tested. Every name, email and id is fake.
  * Never part of a production build.
  */
 import type { Membership as StaffMembership } from '@ivu/contracts';
 import type {
-  ApplicationDetail,
   FranchiseDashboard,
   FranchiseSampleData,
   StaffMember,
@@ -25,11 +24,6 @@ export interface StoredLead extends Omit<Lead, 'allowedActions'> {
   /** Duplicate checks run today, for the limit of 3 per lead per day (data model 2.6). */
   checksToday: number;
   key?: string;
-}
-
-/** A stored application: what the API returns, plus the handling tenant. */
-export interface StoredApplication extends Omit<ApplicationDetail, 'allowedActions'> {
-  tenantId: string;
 }
 
 const CE_A_BSC = '00000000-0000-4000-8000-000000000ce1';
@@ -108,186 +102,6 @@ export const leads: StoredLead[] = [
 
 /** Emails that stand for a lead another franchise already holds (blind-index match). */
 export const EMAILS_HELD_ELSEWHERE = ['lead.elsewhere@example.com'];
-
-const rule = (
-  id: string,
-  outcome: 'eligible' | 'not_eligible',
-  reason: string,
-  at = '2026-12-10T09:00:00Z',
-) => ({
-  id,
-  ruleVersion: 'Entry rules v3',
-  outcome,
-  decidedByKind: 'rule' as const,
-  decidedBy: 'Eligibility rule',
-  reason,
-  at,
-});
-
-const checked = (method: 'file' | 'video_call' | 'post' = 'file') => ({
-  method,
-  result: 'matches' as const,
-  by: 'Counsellor',
-  at: '2026-12-11T10:00:00Z',
-});
-
-const base = {
-  intake: 'January 2027',
-  equivalence: 'not_needed' as const,
-  offer: null,
-  documentsVerified: 0,
-  documentsTotal: 0,
-};
-
-/** Invented applications. Counts of documents are filled in by the server. */
-export const applications: StoredApplication[] = [
-  {
-    ...base,
-    id: 'app-1001',
-    tenantId: TENANT_A,
-    applicationNumber: 'APP-1001',
-    applicantName: 'Example Applicant A',
-    programme: 'BSc Computer Science',
-    submittedAt: '2026-12-09T08:00:00Z',
-    status: 'under_review',
-    eligibility: 'eligible',
-    documents: [
-      {
-        id: 'd1',
-        kind: 'transcript',
-        fileName: 'transcript-example.pdf',
-        foreign: false,
-        verification: checked(),
-      },
-      { id: 'd2', kind: 'id', fileName: 'id-example.pdf', foreign: false, verification: null },
-    ],
-    eligibilityHistory: [rule('e1', 'eligible', 'Meets the entry requirements of the programme.')],
-  },
-  {
-    ...base,
-    id: 'app-1002',
-    tenantId: TENANT_A,
-    applicationNumber: 'APP-1002',
-    applicantName: 'Example Applicant B',
-    programme: 'MBA',
-    submittedAt: '2026-12-08T12:00:00Z',
-    status: 'under_review',
-    eligibility: 'eligible',
-    documents: [
-      {
-        id: 'd3',
-        kind: 'transcript',
-        fileName: 'degree-example.pdf',
-        foreign: false,
-        verification: checked(),
-      },
-      {
-        id: 'd4',
-        kind: 'id',
-        fileName: 'passport-example.pdf',
-        foreign: false,
-        verification: checked('video_call'),
-      },
-    ],
-    eligibilityHistory: [rule('e2', 'eligible', 'Meets the entry requirements of the programme.')],
-  },
-  {
-    ...base,
-    id: 'app-1003',
-    tenantId: TENANT_A,
-    applicationNumber: 'APP-1003',
-    applicantName: 'Example Applicant C',
-    programme: 'BSc Computer Science',
-    submittedAt: '2026-12-07T15:30:00Z',
-    status: 'under_review',
-    eligibility: 'not_eligible',
-    documents: [
-      {
-        id: 'd5',
-        kind: 'transcript',
-        fileName: 'school-results-example.pdf',
-        foreign: false,
-        verification: checked(),
-      },
-    ],
-    eligibilityHistory: [
-      rule('e3', 'not_eligible', 'The mathematics grade is below the entry requirement.'),
-    ],
-  },
-  {
-    ...base,
-    id: 'app-1004',
-    tenantId: TENANT_A,
-    applicationNumber: 'APP-1004',
-    applicantName: 'Example Applicant D',
-    programme: 'MBA',
-    submittedAt: '2026-12-02T09:15:00Z',
-    status: 'offer_made',
-    eligibility: 'eligible',
-    documents: [
-      {
-        id: 'd6',
-        kind: 'transcript',
-        fileName: 'degree-example.pdf',
-        foreign: false,
-        verification: checked(),
-      },
-      {
-        id: 'd7',
-        kind: 'id',
-        fileName: 'id-example.pdf',
-        foreign: false,
-        verification: checked('post'),
-      },
-    ],
-    eligibilityHistory: [rule('e4', 'eligible', 'Meets the entry requirements of the programme.')],
-    offer: {
-      id: 'of-1',
-      kind: 'conditional',
-      status: 'issued',
-      expiresAt: '2027-01-10T23:59:00Z',
-      issuedBy: 'Counsellor',
-      conditions: [
-        { code: 'english_test', description: 'Send an English test result', status: 'pending' },
-      ],
-    },
-  },
-  {
-    ...base,
-    id: 'app-1005',
-    tenantId: TENANT_A,
-    applicationNumber: 'APP-1005',
-    applicantName: 'Example Applicant E',
-    programme: 'BSc Computer Science',
-    submittedAt: '2026-12-05T10:45:00Z',
-    status: 'under_review',
-    eligibility: 'eligible',
-    equivalence: 'pending',
-    documents: [
-      {
-        id: 'd8',
-        kind: 'transcript',
-        fileName: 'foreign-diploma-example.pdf',
-        foreign: true,
-        verification: checked(),
-      },
-    ],
-    eligibilityHistory: [rule('e5', 'eligible', 'Meets the entry requirements of the programme.')],
-  },
-  {
-    ...base,
-    id: 'app-2001',
-    tenantId: TENANT_B,
-    applicationNumber: 'APP-2001',
-    applicantName: 'Example Applicant Other',
-    programme: 'MBA',
-    submittedAt: '2026-12-06T10:00:00Z',
-    status: 'under_review',
-    eligibility: 'eligible',
-    documents: [],
-    eligibilityHistory: [rule('e9', 'eligible', 'Meets the entry requirements of the programme.')],
-  },
-];
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 

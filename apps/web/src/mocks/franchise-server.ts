@@ -5,13 +5,7 @@
  * Never part of a production build.
  */
 import type { CreatedInvitation, Membership as StaffMembership } from '@ivu/contracts';
-import type {
-  ApplicationCommand,
-  ApplicationDetail,
-  ApplicationSummary,
-  Lead,
-  LeadCommand,
-} from '@/features/franchise/model';
+import type { Lead, LeadCommand } from '@/features/franchise/model';
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 import * as data from './franchise-data';
@@ -19,7 +13,6 @@ import * as data from './franchise-data';
 const delay = <T>(v: T, ms = 120) => new Promise<T>((r) => setTimeout(() => r(v), ms));
 
 const LEADS = 'admissions.lead.manage';
-const REVIEW = 'admissions.application.review';
 const MEMBERS = 'core.membership.manage';
 const DASHBOARD = 'franchise.dashboard.read';
 const FRANCHISE_CODES = [
@@ -45,7 +38,6 @@ const allow = (viewer: Viewer, permission: string) => {
 };
 
 let leads = structuredClone(data.leads);
-let applications = structuredClone(data.applications);
 let memberships = structuredClone(data.memberships);
 const invitationKeys = new Map<string, string>();
 /** Invitations created in this preview session, by id (task 3 contract shape). */
@@ -72,7 +64,6 @@ export const currentMembershipOf = (tenantId: string, id: string) => {
 /** Tests call this so one test's changes do not leak into the next. */
 export const resetFranchiseStore = () => {
   leads = structuredClone(data.leads);
-  applications = structuredClone(data.applications);
   memberships = structuredClone(data.memberships);
   invitationKeys.clear();
   invitations.clear();
@@ -124,76 +115,6 @@ const ownLead = (viewer: Viewer, id: string) => {
   return found;
 };
 
-// ---------------------------------------------------------------------------
-// Applications, eligibility and offers (OPS-03, CMS-ADM-02..04, Q-16)
-// ---------------------------------------------------------------------------
-
-const latestOutcome = (a: data.StoredApplication) => a.eligibilityHistory.at(-1)?.outcome;
-const allVerified = (a: data.StoredApplication) =>
-  a.documents.length > 0 && a.documents.every((d) => d.verification?.result === 'matches');
-const OPEN: ApplicationDetail['status'][] = ['submitted', 'under_review', 'waitlisted'];
-
-/**
- * The counsellor may offer only to a rule-eligible applicant (or one HQ granted an exception), with
- * every document checked and no pending foreign-credential equivalence (Q-16, OPS-03, task 56).
- */
-const canOffer = (a: data.StoredApplication) =>
-  OPEN.includes(a.status) &&
-  (latestOutcome(a) === 'eligible' || latestOutcome(a) === 'exception_approved') &&
-  allVerified(a) &&
-  (a.equivalence === 'not_needed' || a.equivalence === 'approved') &&
-  (a.offer === null || a.offer.status !== 'issued');
-
-const RULES: Record<ApplicationCommand, (a: data.StoredApplication) => boolean> = {
-  'verify-document': (a) => OPEN.includes(a.status) && a.documents.some((d) => !d.verification),
-  // There is no local override of "not eligible": only a request to the HQ officer (OPS-03).
-  'request-exception': (a) => OPEN.includes(a.status) && latestOutcome(a) === 'not_eligible',
-  'make-offer': canOffer,
-  'withdraw-offer': (a) => a.offer?.status === 'issued',
-  waitlist: (a) => a.status === 'under_review' && latestOutcome(a) === 'eligible',
-};
-
-const counted = (a: data.StoredApplication) => ({
-  documentsVerified: a.documents.filter((d) => d.verification).length,
-  documentsTotal: a.documents.length,
-  eligibility: latestOutcome(a) ?? ('pending' as const),
-});
-
-const summaryOf = (a: data.StoredApplication): ApplicationSummary => ({
-  id: a.id,
-  applicationNumber: a.applicationNumber,
-  applicantName: a.applicantName,
-  programme: a.programme,
-  intake: a.intake,
-  submittedAt: a.submittedAt,
-  status: a.status,
-  ...counted(a),
-});
-
-const detailOf = (a: data.StoredApplication, viewer: Viewer): ApplicationDetail => {
-  const visible: Omit<ApplicationDetail, 'allowedActions'> = structuredClone(a);
-  delete (visible as Partial<data.StoredApplication>).tenantId;
-  return {
-    ...visible,
-    ...counted(a),
-    allowedActions: viewer.permissions.includes(REVIEW)
-      ? (Object.keys(RULES) as ApplicationCommand[]).filter((c) => RULES[c](a))
-      : [],
-  };
-};
-
-const ownApplication = (viewer: Viewer, id: string) => {
-  const found = applications.find((a) => a.id === id && a.tenantId === viewer.tenantId);
-  if (!found) throw notFound();
-  return found;
-};
-
-const MIN_REASON = 20;
-const needReason = (reason: string) => {
-  if (reason.trim().length < MIN_REASON)
-    throw invalid('Write the reason in at least one full sentence, then try again.');
-};
-
 /** Results of finished commands by idempotency key, so a retried click changes nothing twice. */
 const done = new Map<string, string>();
 
@@ -209,9 +130,6 @@ type FranchiseCalls = Pick<
   | 'leadForm'
   | 'createLead'
   | 'leadCommand'
-  | 'franchiseApplications'
-  | 'franchiseApplication'
-  | 'applicationCommand'
   | 'staffMemberships'
   | 'inviteStaff'
   | 'endMembership'
@@ -325,90 +243,6 @@ export const franchiseMockApi: FranchiseCalls = {
     lead.updatedAt = now();
     done.set(key, id);
     return leadView(lead, viewer);
-  },
-
-  franchiseApplications: async (viewer) => {
-    await delay(null);
-    allow(viewer, REVIEW);
-    return applications.filter((a) => a.tenantId === viewer.tenantId).map(summaryOf);
-  },
-  franchiseApplication: async (viewer, id) => {
-    await delay(null);
-    allow(viewer, REVIEW);
-    return detailOf(ownApplication(viewer, id), viewer);
-  },
-  applicationCommand: async (viewer, id, body, key) => {
-    await delay(null, 150);
-    allow(viewer, REVIEW);
-    const a = ownApplication(viewer, id);
-    if (done.has(key)) return detailOf(a, viewer);
-    const rule = RULES[body.command];
-    if (!rule) throw forbidden();
-    if (!rule(a)) throw conflict();
-    const by = 'Counsellor';
-    switch (body.command) {
-      case 'verify-document': {
-        const doc = a.documents.find((d) => d.id === body.documentId);
-        if (!doc) throw notFound();
-        if (doc.verification) throw conflict();
-        // The check only marks the document. A mismatch holds the offer (every document must
-        // match); it never writes an eligibility decision, which only the rule or the HQ officer
-        // makes (Q-16; TODO(M1-41): confirm with task 26).
-        doc.verification = { method: body.method, result: body.result, by, at: now() };
-        break;
-      }
-      case 'request-exception':
-        needReason(body.reason);
-        a.eligibilityHistory.push({
-          id: `e-${a.eligibilityHistory.length + 1}-${a.id}`,
-          ruleVersion: a.eligibilityHistory.at(-1)?.ruleVersion ?? 'Entry rules v3',
-          outcome: 'exception_requested',
-          decidedByKind: 'person',
-          decidedBy: by,
-          reason: body.reason.trim(),
-          at: now(),
-        });
-        break;
-      case 'make-offer': {
-        // A calendar date; the server ends it at 23:59 in the intake's zone (UTC in the preview).
-        const replyBy = /^\d{4}-\d{2}-\d{2}$/.test(body.replyBy)
-          ? Date.parse(`${body.replyBy}T23:59:00Z`)
-          : Number.NaN;
-        if (Number.isNaN(replyBy) || replyBy <= Date.now())
-          throw invalid('Choose a reply-by date in the future.');
-        const conditions = body.conditions.map((c) => c.trim()).filter(Boolean);
-        if (body.kind === 'conditional' && conditions.length === 0)
-          throw invalid('A conditional offer needs at least one condition.');
-        a.offer = {
-          id: `of-${a.id}`,
-          kind: body.kind,
-          status: 'issued',
-          expiresAt: new Date(replyBy).toISOString(),
-          issuedBy: by,
-          conditions:
-            body.kind === 'conditional'
-              ? conditions.map((description, i) => ({
-                  code: `condition_${i + 1}`,
-                  description,
-                  status: 'pending' as const,
-                }))
-              : [],
-        };
-        a.status = 'offer_made';
-        break;
-      }
-      case 'withdraw-offer':
-        needReason(body.reason);
-        if (a.offer) a.offer.status = 'withdrawn';
-        a.status = 'under_review';
-        break;
-      case 'waitlist':
-        needReason(body.reason);
-        a.status = 'waitlisted';
-        break;
-    }
-    done.set(key, id);
-    return detailOf(a, viewer);
   },
 
   staffMemberships: async (viewer) => {

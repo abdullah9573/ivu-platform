@@ -8,10 +8,13 @@ import { ApiError, FRIENDLY } from '@/lib/errors';
 import { applicantMock } from './applicant';
 import { catalogMockApi, resetCatalogMockStore } from './catalog-server';
 import * as fx from './fixtures';
+import { applicationsMockApi, resetApplicationsStore } from './applications-server';
 import { centreMockApi, resetCentreStore } from './centre-server';
 import { hqNetworkMockApi } from './hq-network-server';
 import { centreFinanceMockApi } from './centre-finance-server';
 import { staffRecordMockApi } from './staff-record-server';
+import { filesMockApi, resetFilesStore } from './files-server';
+import { offersMockApi } from './offers-server';
 import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
 import * as pd from './portal-data';
 import * as sm from './summaries';
@@ -159,6 +162,8 @@ export const resetMockStore = () => {
   resetStudentStore();
   resetFranchiseStore();
   resetCentreStore();
+  resetApplicationsStore();
+  resetFilesStore();
   resetCatalogMockStore();
 };
 
@@ -391,4 +396,7 @@ export const mockApi: Api = {
   ...hqNetworkMockApi,
   ...centreFinanceMockApi,
   ...staffRecordMockApi,
+  ...applicationsMockApi,
+  ...offersMockApi,
+  ...filesMockApi,
 };

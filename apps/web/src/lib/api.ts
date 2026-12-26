@@ -32,6 +32,7 @@ import {
 import { createHqNetworkApi } from './api-hq-network';
 import { createCentreFinanceApi } from './api-centre-finance';
 import { createStaffRecordApi } from './api-staff-record';
+import { createApplicationsApi } from './api-applications';
 import { createCentreApi } from './api-centre';
 import { createApplicantApi } from './api-applicant';
 import { createPilotApi } from './api-pilot';
@@ -697,6 +698,7 @@ export const liveApi = {
   ...createCentreFinanceApi({ http, seg, tenantOf }),
   ...createStaffRecordApi({ http, recordId }),
   ...createStudentApi({ http, recordId }),
+  ...createApplicationsApi({ http, post, recordId, tenantOf }),
 
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
   // path (Decisions 17). A decision on a row a franchise owns (local fees, catalog entries,
@@ -894,26 +896,6 @@ export const liveApi = {
       key,
       command === 'contacted' ? contact : undefined,
     ),
-  /** Applications this franchise handles (tasks 24, 26, 27). */
-  franchiseApplications: (viewer: Viewer) =>
-    http<fr.ApplicationSummary[]>(`/tenants/${tenantOf(viewer)}/applications`),
-  /** One application. Another tenant's application answers 404. */
-  franchiseApplication: (viewer: Viewer, id: string) =>
-    http<fr.ApplicationDetail>(`/tenants/${tenantOf(viewer)}/applications/${seg(id)}`),
-  /** One command on an application. The server checks the rules and returns the new state. */
-  applicationCommand: (
-    viewer: Viewer,
-    id: string,
-    body: fr.ApplicationCommandBody,
-    key: string,
-  ) => {
-    const { command, ...rest } = body;
-    return post<fr.ApplicationDetail>(
-      `/tenants/${tenantOf(viewer)}/applications/${seg(id)}/${route(command)}`,
-      key,
-      rest,
-    );
-  },
   /**
    * Staff memberships of the tenant with each display name, for same-tenant staff administrators
    * only; no emails (task 3 contract, display names since Milestone 2 task 4).

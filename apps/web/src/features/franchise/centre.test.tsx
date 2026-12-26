@@ -6,8 +6,8 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { AuthProvider } from '@/features/auth/AuthContext';
 import { canOpen } from '@/features/auth/portals';
-import { api } from '@/lib/api';
-import { resetMockStore } from '@/mocks/server';
+import { api, ApiError } from '@/lib/api';
+import { mockApi, resetMockStore } from '@/mocks/server';
 import { violations } from '@/test-utils/axe';
 import { signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
@@ -137,15 +137,76 @@ describe('staff checks (CEN-09, OPS-05)', () => {
     expect(await within(adviser).findByText(/Background check: Passed/)).toBeInTheDocument();
   });
 
-  it('holds a passed training until its evidence can be uploaded', async () => {
+  it('saves a passed training only with its uploaded, checked certificate', async () => {
     show('/franchise/staff', <StaffPage />, FRANCHISE_ADMIN);
     const row = (await screen.findByText('Example Adviser')).closest('tr') as HTMLElement;
     await userEvent.click(within(row).getByRole('button', { name: 'Record a check' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('radio', { name: 'Training' }));
-    expect(within(dialog).getByText('Evidence is needed')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Save check' })).toBeDisabled();
     expect(within(dialog).queryByRole('radio', { name: 'Not allowed here by law' })).toBeNull();
+    // A wrong type is refused before anything is sent.
+    const input = within(dialog).getByLabelText('Certificate');
+    await userEvent.upload(input, new File(['x'], 'notes.txt', { type: 'text/plain' }), {
+      applyAccept: false,
+    });
+    expect(await within(dialog).findByText('Choose a PDF, PNG or JPEG file.')).toBeInTheDocument();
+    const pdf = new File(['%PDF-1.4 example certificate'], 'certificate.pdf', {
+      type: 'application/pdf',
+    });
+    await userEvent.upload(within(dialog).getByLabelText('Certificate'), pdf);
+    expect(await within(dialog).findByText(/certificate.pdf, uploaded/)).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText('Date of the check'), '2026-12-01');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save check' }));
+    expect(await screen.findByText('Check saved.')).toBeInTheDocument();
+    expect(await within(row).findByText(/Training: Passed/)).toBeInTheDocument();
+  });
+});
+
+describe('shared evidence upload (task 6)', () => {
+  it('waits for the virus check when the caller may read files', async () => {
+    show('/franchise/staff', <StaffPage />, [...FRANCHISE_ADMIN, 'core.file.read']);
+    const row = (await screen.findByText('Example Adviser')).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: 'Record a check' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Certification' }));
+    const pdf = new File(['%PDF-1.4 example'], 'cert.pdf', { type: 'application/pdf' });
+    await userEvent.upload(within(dialog).getByLabelText('Certificate'), pdf);
+    expect(await within(dialog).findByText(/cert.pdf, checked and ready/)).toBeInTheDocument();
+  });
+
+  it('the preview refuses a staff-check upload by someone who may not manage staff', async () => {
+    const who = {
+      personId: 'p-c',
+      displayName: 'x',
+      permissions: COUNSELLOR,
+      tenantId: 't-franchise',
+    };
+    const body = {
+      purpose: 'franchise.staff_check' as const,
+      contentType: 'application/pdf' as const,
+      sizeBytes: 10,
+      sha256: 'a'.repeat(64),
+    };
+    await expect(api.createTenantFile(who, body, 'k-up')).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('staff check refused until the virus check passes', () => {
+  it('says to wait or choose another file when the API has not checked the certificate', async () => {
+    const spy = vi
+      .spyOn(mockApi, 'recordStaffCheck')
+      .mockRejectedValueOnce(
+        new ApiError(422, 'Check the form.', 'franchise.evidence_not_checked'),
+      );
+    show('/franchise/staff', <StaffPage />, FRANCHISE_ADMIN);
+    const row = (await screen.findByText('Example Adviser')).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: 'Record a check' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Date of the check'), '2026-12-01');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save check' }));
+    expect(await within(dialog).findByText(/still being checked for viruses/)).toBeInTheDocument();
+    spy.mockRestore();
   });
 });
 
