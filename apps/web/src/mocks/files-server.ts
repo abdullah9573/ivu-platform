@@ -53,10 +53,17 @@ export const isCheckedFile = (tenantId: string, id: string, purpose: string, per
   );
 };
 
-type FileCalls = Pick<Api, 'createTenantFile' | 'completeTenantFile' | 'tenantFile'>;
+type FileCalls = Pick<
+  Api,
+  'createTenantFile' | 'completeTenantFile' | 'tenantFile' | 'sendToStorage'
+>;
 
 /** The tenant file calls of the preview backend. */
 export const filesMockApi: FileCalls = {
+  // The preview has no storage: the bytes stay in the browser.
+  sendToStorage: async () => {
+    await delay(null, 60);
+  },
   createTenantFile: async (viewer, body, key) => {
     await delay(null);
     const tenantId = allow(viewer);
