@@ -18,10 +18,12 @@ export function AwardFacts({ award }: { award: AwardDisclosure }) {
         <dt>Awarding body</dt>
         <dd>{award.awardingBody}</dd>
       </div>
-      <div>
-        <dt>Qualification</dt>
-        <dd>{award.qualificationLevel}</dd>
-      </div>
+      {award.qualificationLevel ? (
+        <div>
+          <dt>Qualification</dt>
+          <dd>{award.qualificationLevel}</dd>
+        </div>
+      ) : null}
       <div className="facts-block">
         <dt>Recognition</dt>
         <dd>{award.recognitionNotes}</dd>
@@ -72,23 +74,30 @@ export function ProgramPage() {
                       <dd>{formatDate(`${p.completedOn}T00:00:00Z`, 'UTC')}</dd>
                     </div>
                   ) : null}
-                  <div>
-                    <dt>Studying through</dt>
-                    <dd>{p.enrolledVia}</dd>
-                  </div>
+                  {p.enrolledVia ? (
+                    <div>
+                      <dt>Studying through</dt>
+                      <dd>{p.enrolledVia}</dd>
+                    </div>
+                  ) : null}
                 </dl>
                 <p className="muted">
                   You keep this curriculum version for the whole programme, even if a newer one is
                   approved later.
                 </p>
-                <h3>Your award</h3>
-                {p.award ? (
-                  <AwardFacts award={p.award} />
-                ) : (
-                  <Banner tone="warning" title="Your award details are being confirmed.">
-                    We show who awards your qualification once its approval is current. Contact
-                    support if you have questions.
-                  </Banner>
+                {/* Absent means the answer carries no award (the own record), not that none is current. */}
+                {p.award === undefined ? null : (
+                  <>
+                    <h3>Your award</h3>
+                    {p.award ? (
+                      <AwardFacts award={p.award} />
+                    ) : (
+                      <Banner tone="warning" title="Your award details are being confirmed.">
+                        We show who awards your qualification once its approval is current. Contact
+                        support if you have questions.
+                      </Banner>
+                    )}
+                  </>
                 )}
               </section>
             ))

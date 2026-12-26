@@ -18,7 +18,6 @@ const calls = vi.hoisted(() => [] as string[]);
 vi.mock('@/lib/api', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/lib/api')>();
   const answers: Record<string, unknown> = {
-    studentProfile: { name: 'Sample Student', cgpaX100: 300, cgpaChangeX100: 0 },
     franchiseDashboard: {
       period: '2026-12-01',
       currency: 'GBP',
@@ -185,9 +184,8 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
 
   it('student home: shows real invoices without later-phase widgets or their calls', async () => {
     show('/app', <StudentHome />);
-    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(
-      /Good morning, .*Sample/,
-    );
+    // No one is signed in here, so the greeting carries no name (it comes from GET /v1/me).
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(/Good morning/);
     expect(await screen.findByRole('region', { name: 'Up next' })).toHaveTextContent(/Pay GBP 100/);
     expect(screen.queryByText('Cumulative GPA')).not.toBeInTheDocument();
     // The design's later-phase sections keep their place but hold no records, only a note.
