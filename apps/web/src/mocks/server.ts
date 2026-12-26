@@ -10,6 +10,7 @@ import { catalogMockApi, resetCatalogMockStore } from './catalog-server';
 import * as fx from './fixtures';
 import { centreMockApi, resetCentreStore } from './centre-server';
 import { centreFinanceMockApi } from './centre-finance-server';
+import { staffRecordMockApi } from './staff-record-server';
 import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
 import * as md from './more-data';
 import * as pd from './portal-data';
@@ -249,7 +250,6 @@ export const mockApi: Api = {
   },
 
   ...catalogMockApi,
-  centres: () => copy(sm.centres),
   checkCertificate: async (code) => {
     await delay(null);
     const hit = pd.certificates[code.trim().toUpperCase()];
@@ -397,4 +397,5 @@ export const mockApi: Api = {
   ...franchiseMockApi,
   ...centreMockApi,
   ...centreFinanceMockApi,
+  ...staffRecordMockApi,
 };
