@@ -351,36 +351,85 @@ export const memberships: StaffMember[] = [
   member(109, TENANT_B, uuid(909), { title: 'Counsellor' }, 'Example Other Counsellor'),
 ];
 
+/** One invented dashboard in the contract's shape (`GET /v1/franchises/{id}/dashboard`). */
+function dashboardOf(
+  tenantId: string,
+  name: string,
+  f: {
+    territory: { name: string; exclusivity: 'exclusive' | 'non_exclusive' };
+    expiresOn: string;
+    figures: [number, number, number];
+    funnel: [number, number, number, number];
+    currency: string;
+    invoicedMinor: string;
+    collectedMinor: string;
+  },
+): FranchiseDashboard {
+  return {
+    tenantId,
+    name,
+    status: 'active',
+    timezone: 'UTC',
+    asOf: '2026-12-20T09:00:00Z',
+    month: '2026-12',
+    contract: {
+      status: 'active',
+      effectiveFrom: '2025-07-01',
+      expiresOn: f.expiresOn,
+      renewalNoticeOn: null,
+    },
+    territories: [{ countryCode: 'XA', areaCode: 'XA-1', ...f.territory }],
+    upNext: [],
+    figures: {
+      activeLearners: f.figures[0],
+      activeLearnersChange: f.figures[1],
+      newEnrolments: f.figures[2],
+      openTickets: 0,
+      ticketsPastTimeLimit: 0,
+    },
+    funnel: {
+      enquiries: f.funnel[0],
+      applied: f.funnel[1],
+      offers: f.funnel[2],
+      enrolled: f.funnel[3],
+    },
+    statement: {
+      month: '2026-12',
+      book: 'franchise',
+      totals: [
+        {
+          currency: f.currency,
+          invoicedMinor: f.invoicedMinor,
+          creditedMinor: '0',
+          collectedMinor: f.collectedMinor,
+          refundedMinor: '0',
+        },
+      ],
+    },
+    thisWeek: [],
+  };
+}
+
 /** Invented dashboard figures per franchise. */
 export const dashboards: Record<string, FranchiseDashboard> = {
-  [TENANT_A]: {
-    period: '2026-12-01',
+  [TENANT_A]: dashboardOf(TENANT_A, 'Example Learning Centre North', {
+    territory: { name: 'Example Territory North', exclusivity: 'non_exclusive' },
+    expiresOn: '2028-06-30',
+    figures: [42, 3, 4],
+    funnel: [5, 5, 1, 0],
     currency: 'AED',
-    territory: 'Example Territory North, not exclusive',
-    contractStatus: 'Active',
-    contractEndsAt: '2028-06-30T00:00:00Z',
-    activeLearners: 42,
-    activeLearnersChange: 3,
-    newEnrolments: 4,
-    enrolmentTarget: 6,
-    funnel: { newLeads: 1, enquiries: 5, applied: 5, offers: 1, enrolled: 0 },
     invoicedMinor: '18500000',
     collectedMinor: '15420000',
-  },
-  [TENANT_B]: {
-    period: '2026-12-01',
+  }),
+  [TENANT_B]: dashboardOf(TENANT_B, 'Example Learning Centre South', {
+    territory: { name: 'Example Territory South', exclusivity: 'exclusive' },
+    expiresOn: '2028-02-28',
+    figures: [7, 0, 1],
+    funnel: [1, 1, 0, 0],
     currency: 'PKR',
-    territory: 'Example Territory South, exclusive',
-    contractStatus: 'Active',
-    contractEndsAt: '2028-02-28T00:00:00Z',
-    activeLearners: 7,
-    activeLearnersChange: 0,
-    newEnrolments: 1,
-    enrolmentTarget: null,
-    funnel: { newLeads: 1, enquiries: 1, applied: 1, offers: 0, enrolled: 0 },
     invoicedMinor: '850000000',
     collectedMinor: '600000000',
-  },
+  }),
 };
 
 /** Invented content of the later-phase parts. Fake names and figures only. */
@@ -391,6 +440,7 @@ export const sampleData: FranchiseSampleData = {
     satisfaction: '4.5 / 5',
     responses: 37,
     statementMonth: 'November',
+    currency: 'AED',
     refundsMinor: '-120000',
     eligibleMinor: '15300000',
     royaltyLabel: 'IVU royalty (10%)',

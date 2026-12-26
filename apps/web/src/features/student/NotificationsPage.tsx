@@ -8,6 +8,7 @@ import { PageHead } from '@/layouts/Screen';
 import { api, ApiError } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { QueryState } from '@/lib/QueryState';
+import { OWN_KEY } from '@/lib/useApi';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 
 const TOPIC_LABEL: Record<string, string> = {
@@ -44,6 +45,8 @@ export function NotificationsPage() {
     try {
       await work();
       await client.invalidateQueries({ queryKey: ['me'] });
+      // The unread badge on the top bar is an own read of its own.
+      await client.invalidateQueries({ queryKey: [OWN_KEY] });
     } catch (e) {
       setError(e instanceof ApiError ? e.message : 'Could not save your change.');
     } finally {

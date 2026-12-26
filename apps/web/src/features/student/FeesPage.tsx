@@ -22,9 +22,22 @@ import { PayPanel } from './PayPanel';
 /** An ISO date (`2026-12-28`) as a full date, read as that calendar day wherever the person is. */
 export const formatDueOn = (day: string): string => formatDate(`${day}T00:00:00Z`, 'UTC');
 
-/** The first invoice with something left to pay; the server lists invoices in due order. */
+/** True when something is left to pay on the invoice, by the server's balance and state. */
+export const isOpenInvoice = (i: StudentInvoice): boolean =>
+  i.state !== 'paid' && i.state !== 'credited' && BigInt(i.balanceMinor) > 0n;
+
+/**
+ * The invoice to pay first: an overdue one before the others, then the earliest due date (the
+ * answer lists invoices newest first).
+ */
 export const firstDue = (invoices: StudentInvoice[]): StudentInvoice | undefined =>
-  invoices.find((i) => i.state !== 'paid');
+  invoices
+    .filter(isOpenInvoice)
+    .sort(
+      (a, b) =>
+        Number(b.state === 'overdue') - Number(a.state === 'overdue') ||
+        a.dueOn.localeCompare(b.dueOn),
+    )[0];
 
 const INSTALMENT: Record<InstalmentState, string> = {
   paid: 'Paid',
@@ -144,7 +157,7 @@ function FeesHold({ holds }: { holds: Hold[] }) {
 
 /** Other open invoices, after the one due now. */
 function AlsoOpen({ invoices, current }: { invoices: StudentInvoice[]; current: string }) {
-  const rest = invoices.filter((i) => i.state !== 'paid' && i.id !== current);
+  const rest = invoices.filter((i) => isOpenInvoice(i) && i.id !== current);
   if (rest.length === 0) return null;
   return (
     <section className="app-group" aria-labelledby="also-heading">
