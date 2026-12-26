@@ -28,6 +28,7 @@ import {
   type RejectFranchiseApplicationRequest,
   type WithdrawAgreementVersionRequest,
 } from '@ivu/contracts';
+import { createStaffRecordApi } from './api-staff-record';
 import { createCentreApi } from './api-centre';
 import { createPilotApi } from './api-pilot';
 import { createStudentApi } from './api-student';
@@ -683,6 +684,7 @@ export const liveApi = {
     ),
   ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
   ...createCentreApi({ http, post, recordId, tenantOf }),
+  ...createStaffRecordApi({ http, recordId }),
   ...createStudentApi({ http, recordId }),
 
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
@@ -849,10 +851,6 @@ export const liveApi = {
   /** Later-phase: releases a moderated result set; never by the person who moderated it. */
   releaseResultSet: (viewer: Viewer, id: string, key: string) =>
     post<sf.ResultSet>(inTenant(viewer, `/result-sets/${recordId(id)}/release`), key),
-  // TODO(M1-67): switch to the contract when task 67 lands (student record for the registrar).
-  /** One student's record as the registrar sees it (CMS-SIS-01); 404 outside the caller's scope. */
-  studentRecord: (viewer: Viewer, id: string) =>
-    http<sf.StudentRecord>(inTenant(viewer, `/students/${recordId(id)}/record`)),
   // Franchise portal (Milestone 1 task 41). Every call is on the session's tenant. Shapes that are
   // not in packages/contracts yet are proposals in features/franchise/model.ts.
   /** OPS-01 dashboard of the caller's franchise (task 34, SRS section 27 route). */

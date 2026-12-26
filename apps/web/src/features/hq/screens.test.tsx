@@ -7,6 +7,7 @@ import { permissionsFor, type PortalId } from '@/features/auth/permissions';
 import { StudentRecordPage } from '@/features/staff/StudentRecordPage';
 import { TerritoriesPage } from '@/features/portals/TerritoriesPage';
 import { resetMockStore } from '@/mocks/server';
+import { EXAMPLE_STUDENT_ID } from '@/mocks/staff-record-server';
 import { membership, signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
 import { FranchiseAgreementPage } from './FranchiseAgreementPage';
@@ -83,16 +84,37 @@ describe('territories (07-franchise-and-hq page 14)', () => {
 });
 
 describe('student record (06-staff-portal page 04)', () => {
-  it('CMS-SIS-01: shows the record and that adjustments exist, never their reasons', async () => {
-    show('staff', '/staff/records/st1', '/staff/records/:id', <StudentRecordPage />);
-    expect(await screen.findByRole('heading', { name: 'Example Student A' })).toBeInTheDocument();
-    expect(screen.getByText('Exam adjustments on file')).toBeInTheDocument();
-    expect(screen.getByText(/not the medical reasons/)).toBeInTheDocument();
+  const path = `/staff/records/${EXAMPLE_STUDENT_ID}`;
+
+  it('CMS-SIS-01: shows the real record and the adjustments with their instructions', async () => {
+    show('staff', path, '/staff/records/:id', <StudentRecordPage />, [
+      'sis.record.manage',
+      'sis.accommodation.read',
+    ]);
+    expect(await screen.findByRole('heading', { name: 'Student S000000501' })).toBeInTheDocument();
+    const courses = screen.getByRole('table', { name: 'Course attempts' });
+    expect(within(courses).getByText('Example Course One')).toBeInTheDocument();
+    expect(screen.getByText('Extra time')).toBeInTheDocument();
+    expect(screen.getByText('Example instruction for invigilators.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Issue an official transcript' })).toBeDisabled();
   });
 
+  it('leaves the adjustments out, unread, without sis.accommodation.read', async () => {
+    show('staff', path, '/staff/records/:id', <StudentRecordPage />, ['sis.record.manage']);
+    expect(await screen.findByRole('heading', { name: 'Student S000000501' })).toBeInTheDocument();
+    // The preview server refuses the read (403) without the code, which the page would show as
+    // "could not be read"; neither the section nor that note appears, so no read was sent.
+    expect(screen.queryByRole('region', { name: 'Exam adjustments' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be read/)).not.toBeInTheDocument();
+  });
+
   it('shows "not found" for a record outside the caller\'s scope', async () => {
-    show('staff', '/staff/records/none', '/staff/records/:id', <StudentRecordPage />);
+    show(
+      'staff',
+      '/staff/records/00000000-0000-4000-8000-000000000999',
+      '/staff/records/:id',
+      <StudentRecordPage />,
+    );
     expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument();
   });
 });

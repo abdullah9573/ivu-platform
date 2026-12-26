@@ -161,7 +161,7 @@ Columns: **ID**, **screen and route**, **who** (role from the role catalog), **w
 | RGY-07 | Course offerings and sections | `registrar` (HQ) | Offer courses per session; sections and seats | CMS-SIS-03 | None: design system + 05-03 | `/academic-sessions/{id}/course-offerings`, `PATCH /course-offerings/{id}`, `/course-offerings/{id}/sections`, `PATCH /sections/{id}` | Ready |
 | RGY-08 | Student record `/staff/records/[id]` | `registrar` | Profile, academic history, accommodations (end, replace), holds | CMS-SIS-01, NFR-06 | 06-04 | `GET /students/{id}/academic-history`, `/students/{id}/accommodations` (+ `/end`, `/replace`), `GET /students/{id}/registration` | Ready (rewire) |
 | RGY-09 | Registration management (tab of RGY-08) | `registrar` | Add, drop, withdraw, defer, override, waitlist, place and release holds | CMS-SIS-03 | 06-04 | `/students/{id}/course-enrollments*`, `/enrollment-overrides`, `/waitlist-entries*`, `/holds*` | Ready |
-| RGY-10 | Student records list `/staff/records` | `registrar`, franchise staff | Find a student | CMS-SIS-01 | 06-04 (nearest) | No list or search route | Wait: needs a backend task |
+| RGY-10 | Student records list `/staff/records` | `registrar`, franchise staff | Find a student | CMS-SIS-01 | 06-04 (nearest) | No list or search route (stopgap: open a record by its student ID, decision log 2026-12-26) | Wait: needs a backend task |
 | RGY-11 | Enrolment letters `/staff/letters` | `registrar` | Approve, reject, revoke letters | CMS-SIS-06 | None: design system + 05-01 | `/enrolment-letters*` | Done |
 | RGY-12 | Transcripts and standing reports | `registrar` | Generate with approval | CMS-SIS-04, CMS-SIS-06 | None | None (Phase 3) | Hold: Phase 3 |
 | RGY-13 | Transfers between franchises (HQ side) | `registrar` (HQ) | Start, approve or reject a transfer | OPS-06 | None: design system + 06-04 | `POST /transfers`, `.../{id}/approval`, `.../{id}/rejection`, `GET /students/{id}/transfers` | Ready |
@@ -321,7 +321,7 @@ Screens marked Done need no package. Each package lists its screens and a done-w
 
 **FE-7: Registry student record and transfers.** Screens: RGY-08, RGY-09, RGY-13.
 
-- [ ] `/students/{id}/record` (`TODO(M1-67)`) is replaced by academic history, accommodations and registration reads.
+- [x] `/students/{id}/record` (`TODO(M1-67)`) is replaced by academic history, accommodations and registration reads.
 - [ ] Add, drop, withdraw, defer, override, waitlist and holds work with the reasons the contracts allow.
 - [ ] The record page is opened from places that carry a student id (letters, transfers, applications) until a search route exists (RGY-10).
 
