@@ -1,25 +1,19 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
-import { Button, DataTable, EmptyState, StatTile, StatusChip, Tabs } from '@/design-system';
-import { initialsOf } from '@/features/auth/identity';
+import { Button, DataTable, EmptyState, StatTile, StatusChip } from '@/design-system';
 import { useViewer } from '@/features/auth/useViewer';
-import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import { LOCKED_NOTE } from '@/features/later-phase/LaterPhaseMode';
 import { NotFoundPage } from '@/features/not-found/NotFoundPage';
 import { After, Columns, Note, PageHead, SectionHead, StatRow } from '@/layouts/Screen';
 import { api, ApiError } from '@/lib/api';
+import { formatDate } from '@/lib/format';
 import { QueryState } from '@/lib/QueryState';
 import { useParams } from '@/lib/router';
-import type { RecordCourse } from './model';
+import { recordViewOf, type RecordCourseRow, type StaffRecordView } from './record-view';
 
-const TABS = [
-  { id: 'overview', label: 'Overview' },
-  { id: 'history', label: 'Academic history' },
-  { id: 'documents', label: 'Documents' },
-  { id: 'changes', label: 'Change history' },
-];
+/** The code that reads accommodations; without it the section is left out, never guessed. */
+const ACCOMMODATIONS = 'sis.accommodation.read';
 
 /** The common tasks of the design; each comes with a later task, so each is locked here. */
 const TASKS = [
@@ -31,23 +25,45 @@ const TASKS = [
   'Move to another centre',
 ];
 
-// TODO(M1-67): switch to the contract when task 67 lands (the student record and accommodations).
-/**
- * A student's record, laid out as 06-staff-portal page 04 (CMS-SIS-01, CMS-SIS-05, CMS-SIS-06):
- * who the student is, four figures, this semester's enrolment and the common tasks. The record
- * belongs to HQ; a 404 (also the answer outside the caller's scope) shows "not found". Exam
- * adjustments show only that they exist, never the medical reasons.
- */
-export function StudentRecordPage({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
-  const { id = '' } = useParams();
+/** Loads the three real reads in parallel; accommodations only with their own code. */
+function useStaffRecord(id: string) {
   const viewer = useViewer();
-  const [tab, setTab] = useState('overview');
-  const q = useQuery({
-    queryKey: ['student-record', id, viewer.tenantId],
-    queryFn: () => api.studentRecord(viewer, id),
+  const mayReadAccommodations = viewer.permissions.includes(ACCOMMODATIONS);
+  return useQuery({
+    queryKey: ['student-record', id, viewer.tenantId, mayReadAccommodations],
+    queryFn: async () => {
+      // A failed accommodation read (its key store may be down) never hides the history.
+      const [history, registration, accommodations] = await Promise.all([
+        api.studentHistory(viewer, id),
+        api.studentRegistration(viewer, id),
+        mayReadAccommodations
+          ? api.studentAccommodations(viewer, id).then(
+              (a) => a.accommodations,
+              () => 'unavailable' as const,
+            )
+          : Promise.resolve(null),
+      ]);
+      return recordViewOf(history, registration, accommodations);
+    },
     enabled: Boolean(id),
     retry: false,
+    // Each read is audited and decrypts special-category data (D15): one visit is one read.
+    staleTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
   });
+}
+
+/**
+ * A student's record, laid out as 06-staff-portal page 04 (CMS-SIS-01, NFR-06), from the real
+ * academic history, registration and accommodation reads (task 67). The record
+ * belongs to HQ; a 404 (also the answer outside the caller's scope) shows "not found". The API
+ * gives no name here, so the student number heads the page. Accommodations show with their
+ * instructions, which the registrar may read (owner decision 2026-12-21); the API audits each
+ * read (D15). They never carry a reason or diagnosis. No grades, GPA or standing (Phase 3).
+ */
+export function StudentRecordPage() {
+  const { id = '' } = useParams();
+  const q = useStaffRecord(id);
   // A malformed ID (refused before any call, 400) reads like any record outside the scope.
   if (q.error instanceof ApiError && (q.error.status === 404 || q.error.status === 400))
     return <NotFoundPage />;
@@ -56,82 +72,126 @@ export function StudentRecordPage({ laterPhase = showLaterPhaseData() }: { later
       {(r) => (
         <>
           <PageHead
-            lead={<span className="screen-avatar">{initialsOf(r.name)}</span>}
-            title={r.name}
-            meta={[r.number, r.programme, r.cohort, r.curriculum, `${r.centre}`].join(' · ')}
+            title={`Student ${r.studentNumber}`}
+            meta={
+              r.program
+                ? [
+                    r.program.name,
+                    `${r.program.code} v${r.program.version}`,
+                    r.program.cohort,
+                  ].join(' · ')
+                : 'No programme yet'
+            }
             aside={
-              <span className="row" style={{ gap: 'var(--space-3)' }}>
-                {/* Standing and the GPA need grades, which come after the pilot: mock mode only. */}
-                {laterPhase ? (
-                  <StatusChip tone={r.standing === 'Good standing' ? 'success' : 'warning'}>
-                    {r.standing}
-                  </StatusChip>
-                ) : null}
-                {r.adjustments ? (
-                  <StatusChip tone="neutral">Exam adjustments on file</StatusChip>
-                ) : null}
-              </span>
+              r.program ? (
+                <StatusChip tone={r.program.status === 'Active' ? 'success' : 'neutral'}>
+                  {r.program.status}
+                </StatusChip>
+              ) : null
             }
           />
-          <Tabs label="Record sections" tabs={TABS} current={tab} onChange={setTab} />
-          {tab !== 'overview' ? (
-            <EmptyState title="This section is coming" text="Use the overview for now." />
-          ) : (
-            <>
-              <StatRow label="Record figures">
-                {laterPhase ? (
-                  <StatTile label="Cumulative GPA" value={(r.gpaX100 / 100).toFixed(2)} />
-                ) : null}
-                <StatTile
-                  label="Credits earned"
-                  value={`${r.creditsEarned} of ${r.creditsTotal}`}
-                />
-                <StatTile label="Fees" value={r.fees} />
-                <StatTile label="Expected graduation" value={r.expectedGraduation} />
-              </StatRow>
-              <Columns
-                main={
-                  <section className="app-group" aria-label={`${r.semester} enrolment`}>
-                    <SectionHead title={`${r.semester} enrolment`} />
-                    <DataTable<RecordCourse & Record<string, unknown>>
-                      caption={`${r.semester} enrolment`}
-                      rows={r.courses as (RecordCourse & Record<string, unknown>)[]}
-                      columns={[
-                        {
-                          key: 'title',
-                          label: 'Course',
-                          render: (c) => <strong>{c.title}</strong>,
-                        },
-                        { key: 'code', label: 'Code' },
-                        { key: 'credits', label: 'Credits', align: 'right' },
-                        { key: 'status', label: 'Status' },
-                      ]}
-                    />
-                    <Note>
-                      You can see that adjustments exist, but not the medical reasons. Only student
-                      support can see those. Your view of this record is logged.
-                    </Note>
-                  </section>
-                }
-                side={
-                  <section className="app-group" aria-label="Common tasks">
-                    <SectionHead title="Common tasks" />
-                    {TASKS.map((t) => (
-                      <Button key={t} disabled>
-                        {t}
-                      </Button>
-                    ))}
-                    <After>
-                      Transcripts and centre moves need a second approval before they are final.{' '}
-                      {LOCKED_NOTE}
-                    </After>
-                  </section>
-                }
-              />
-            </>
-          )}
+          <StatRow label="Record figures">
+            <StatTile label="Courses enrolled now" value={String(r.enrolledNow)} />
+            <StatTile label="Course attempts" value={String(r.courses.length)} />
+            <StatTile label="External credits" value={String(r.externalCredits)} />
+            <StatTile label="Open holds" value={String(r.openHolds.length)} />
+          </StatRow>
+          <Columns main={<CoursesSection rows={r.courses} />} side={<SidePanel r={r} />} />
         </>
       )}
     </QueryState>
+  );
+}
+
+/** Every course attempt, newest first. */
+function CoursesSection({ rows }: { rows: RecordCourseRow[] }) {
+  return (
+    <section className="app-group" aria-label="Course attempts">
+      <SectionHead title="Course attempts" />
+      {rows.length === 0 ? (
+        <EmptyState title="No courses yet" text="Course enrolments appear here." />
+      ) : (
+        <DataTable<RecordCourseRow & Record<string, unknown>>
+          caption="Course attempts"
+          rows={rows as (RecordCourseRow & Record<string, unknown>)[]}
+          columns={[
+            { key: 'title', label: 'Course', render: (c) => <strong>{c.title}</strong> },
+            { key: 'code', label: 'Code' },
+            { key: 'session', label: 'Session' },
+            { key: 'attempt', label: 'Attempt' },
+            { key: 'status', label: 'Status' },
+          ]}
+        />
+      )}
+      <Note>Your view of this record is logged.</Note>
+    </section>
+  );
+}
+
+/** Open holds, accommodations in force (labels only) and the locked common tasks. */
+function SidePanel({ r }: { r: StaffRecordView }) {
+  return (
+    <>
+      <section className="app-group" aria-label="Open holds">
+        <SectionHead title="Open holds" />
+        {r.openHolds.length === 0 ? (
+          <p className="muted">No open holds.</p>
+        ) : (
+          <ul className="screen-attention">
+            {r.openHolds.map((h) => (
+              <li key={h.id}>
+                <strong>{h.label}</strong>
+                <span className="muted">
+                  Since {formatDate(h.placedAt)}
+                  {h.withholds ? ' · withholds the official transcript or award' : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      {r.accommodations === 'unavailable' ? (
+        <section className="app-group" aria-label="Exam adjustments">
+          <SectionHead title="Exam adjustments" />
+          <p className="muted">The adjustments could not be read. Try again later.</p>
+        </section>
+      ) : r.accommodations ? (
+        <section className="app-group" aria-label="Exam adjustments">
+          <SectionHead title="Exam adjustments" />
+          {r.accommodations.length === 0 ? (
+            <p className="muted">None in force.</p>
+          ) : (
+            <ul className="screen-attention">
+              {r.accommodations.map((a) => (
+                <li key={a.id}>
+                  <strong>{a.label}</strong>
+                  {a.extraTimeBp ? (
+                    <span className="muted">Extra time {a.extraTimeBp / 100}%</span>
+                  ) : null}
+                  {a.details ? <span>{a.details}</span> : null}
+                  {a.detailsErased ? (
+                    <span className="muted">The instructions were erased.</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          <Note>
+            Instructions only; a reason or diagnosis is never recorded here. Your view is logged.
+          </Note>
+        </section>
+      ) : null}
+      <section className="app-group" aria-label="Common tasks">
+        <SectionHead title="Common tasks" />
+        {TASKS.map((t) => (
+          <Button key={t} disabled>
+            {t}
+          </Button>
+        ))}
+        <After>
+          Transcripts and centre moves need a second approval before they are final. {LOCKED_NOTE}
+        </After>
+      </section>
+    </>
   );
 }

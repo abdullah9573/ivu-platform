@@ -35,8 +35,10 @@ import {
   type EligibilityExceptionPage,
   type EligibilityView,
 } from '@ivu/contracts';
+import { createStaffRecordApi } from './api-staff-record';
 import { createCentreApi } from './api-centre';
 import { createPilotApi } from './api-pilot';
+import { createStudentApi } from './api-student';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
 import type * as fr from '@/features/franchise/model';
 import type * as fx from '@/mocks/fixtures';
@@ -392,19 +394,13 @@ export const liveApi = {
       : undefined;
   },
 
-  studentProfile: () => http<fx.Student>('/students/me'),
   upNext: () => http<fx.UpNext>('/students/me/up-next'),
   courses: () => http<fx.Course[]>('/students/me/courses'),
   /** Released grades only. */
   grades: () => http<fx.Grade[]>('/students/me/grades'),
   // Student self-service (Milestone 1 task 44). Every path is under /students/me: the API takes the
   // student from the token, and anything outside the caller's own record answers 404 (CMS-SIS-01).
-  // TODO(M1-44): switch to contract when task 28 lands (record, emergency contact, programs).
-  myRecord: ownRead<st.StudentRecord>('/students/me/record'),
-  saveEmergencyContact: (body: st.EmergencyContactInput, _viewer: Viewer, key: string) =>
-    post<st.StudentRecord>('/students/me/emergency-contact', key, body),
-  myPrograms: ownRead<st.ProgramEnrollment[]>('/students/me/program-enrollments'),
-  // TODO(M1-44): switch to contract when task 29 lands (course enrollment and holds).
+  // TODO(M1-44): switch to contract when task 29 lands (course enrollment).
   myEnrolment: ownRead<st.EnrolmentView>('/students/me/course-enrollments'),
   /** Adds a course. The server checks deadlines, prerequisites, seats and holds. */
   addCourse: (offeringId: string, _viewer: Viewer, key: string) =>
@@ -420,19 +416,7 @@ export const liveApi = {
       `/students/me/course-enrollments/${seg(enrolmentId)}/${route(action)}`,
       key,
     ),
-  myHolds: ownRead<st.Hold[]>('/students/me/holds'),
-  // TODO(M1-44): switch to contract when task 18 lands (invoices).
-  invoices: ownRead<st.StudentInvoice[]>('/students/me/invoices'),
-  invoice: ownReadOf<st.StudentInvoice>((id) => `/students/me/invoices/${seg(id)}`),
-  /** The current payment plan with its instalments and awards, or null. */
-  myPaymentPlan: ownRead<st.PaymentPlan | null>('/students/me/payment-plan'),
-  // TODO(M1-44): switch to contract when task 31 lands (hosted checkout and payments).
-  /** Payments and refunds, newest first. */
-  myPayments: ownRead<st.PaymentRecord[]>('/students/me/payments'),
-  /** The amount and the award disclosure to show before payment (HEF-03). */
-  checkoutDisclosure: ownReadOf<st.CheckoutDisclosure>(
-    (invoiceId) => `/students/me/invoices/${seg(invoiceId)}/checkout-disclosure`,
-  ),
+  // TODO(M1-44): switch to contract when task 31 lands (hosted checkout sessions).
   /** Opens a hosted checkout session; card details never reach IVU (CMS-FIN-02). */
   startCheckout: (
     invoiceId: string,
@@ -477,8 +461,6 @@ export const liveApi = {
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify(body),
     }),
-  /** Public list of approved centres only. */
-  centres: () => http<sm.Centre[]>('/centres'),
   checkCertificate: (code: string) =>
     http<CertificateResult>(`/credentials/verify?code=${seg(code)}`),
   // The applicant journey (task 40). Every route is a self route: the person comes from the token
@@ -712,6 +694,8 @@ export const liveApi = {
     ),
   ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
   ...createCentreApi({ http, post, recordId, tenantOf }),
+  ...createStaffRecordApi({ http, recordId }),
+  ...createStudentApi({ http, recordId }),
 
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
   // path (Decisions 17). A decision on a row a franchise owns (local fees, catalog entries,
@@ -892,10 +876,6 @@ export const liveApi = {
   /** Later-phase: releases a moderated result set; never by the person who moderated it. */
   releaseResultSet: (viewer: Viewer, id: string, key: string) =>
     post<sf.ResultSet>(inTenant(viewer, `/result-sets/${recordId(id)}/release`), key),
-  // TODO(M1-67): switch to the contract when task 67 lands (student record for the registrar).
-  /** One student's record as the registrar sees it (CMS-SIS-01); 404 outside the caller's scope. */
-  studentRecord: (viewer: Viewer, id: string) =>
-    http<sf.StudentRecord>(inTenant(viewer, `/students/${recordId(id)}/record`)),
   // Franchise portal (Milestone 1 task 41). Every call is on the session's tenant. Shapes that are
   // not in packages/contracts yet are proposals in features/franchise/model.ts.
   /** OPS-01 dashboard of the caller's franchise (task 34, SRS section 27 route). */
@@ -950,7 +930,7 @@ export const liveApi = {
   },
   /**
    * Staff memberships of the tenant with each display name, for same-tenant staff administrators
-   * only; no emails (task 3 contract plus its follow-up, `TODO(M1-3)` in features/franchise/model.ts).
+   * only; no emails (task 3 contract, display names since Milestone 2 task 4).
    */
   staffMemberships: (viewer: Viewer, cursor?: string) =>
     http<fr.StaffMemberPage>(

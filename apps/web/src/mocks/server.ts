@@ -9,6 +9,7 @@ import { applicantMock } from './applicant';
 import { catalogMockApi, resetCatalogMockStore } from './catalog-server';
 import * as fx from './fixtures';
 import { centreMockApi, resetCentreStore } from './centre-server';
+import { staffRecordMockApi } from './staff-record-server';
 import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
 import * as md from './more-data';
 import * as pd from './portal-data';
@@ -231,7 +232,6 @@ export const mockApi: Api = {
   },
   tenantLabel: async (tenantId) => copy(fx.previewTenants[tenantId]),
 
-  studentProfile: () => copy(fx.student),
   ...studentMockApi,
   upNext: () => copy(fx.upNext),
   courses: () => copy(fx.courses),
@@ -239,6 +239,7 @@ export const mockApi: Api = {
   course: (id) => copy(fx.courseDetail(id)),
   lessonContent: (id) => copy(fx.lessonContentFor(id)),
   notifications: () => copy(fx.notifications),
+  unreadCount: () => Promise.resolve(fx.notifications.filter((n) => n.unread).length),
   events: () => copy(fx.events),
   submitAssignment: async (courseId, assignmentId, _files, key) => {
     await delay(null, 200);
@@ -248,7 +249,6 @@ export const mockApi: Api = {
   },
 
   ...catalogMockApi,
-  centres: () => copy(sm.centres),
   checkCertificate: async (code) => {
     await delay(null);
     const hit = pd.certificates[code.trim().toUpperCase()];
@@ -395,4 +395,5 @@ export const mockApi: Api = {
   ...screensMockApi,
   ...franchiseMockApi,
   ...centreMockApi,
+  ...staffRecordMockApi,
 };

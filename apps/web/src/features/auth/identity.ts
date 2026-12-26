@@ -44,10 +44,21 @@ export interface MeResponse {
   }[];
   access: {
     tenantId: string;
+    /**
+     * The tenant's name and type (task 37b (a)), so a person without `core.tenant.read` still sees
+     * which organisation a menu belongs to. Optional here only so older answers still parse.
+     */
+    tenantName?: string;
+    tenantType?: TenantType;
     appliesTo: 'tenant' | 'subtree' | 'object';
     object: { type: ObjectType; id: string } | null;
     permissions: string[];
   }[];
+  /**
+   * The codes of the person's own (self-scope) grants, such as a student's or an applicant's, which
+   * belong to no tenant. Optional here only so older answers still parse.
+   */
+  selfPermissions?: string[];
 }
 
 /** What one person may do in one tenant, as the screens use it. */
@@ -65,6 +76,8 @@ export interface Me {
   personId: string;
   displayName: string;
   memberships: Membership[];
+  /** The codes of the person's own (self-scope) grants, the web app's known ones only. */
+  selfPermissions?: string[];
 }
 
 /** A tenant's name and type, from `GET /v1/tenants/{id}` where the person may read it. */
@@ -81,6 +94,14 @@ const isStringOrNull = (value: unknown): value is string | null =>
 
 function isAccess(value: unknown): value is MeResponse['access'][number] {
   if (!isRecord(value) || !isString(value.tenantId)) return false;
+  // The contract's limits: a name of 1 to 200 characters (MeAccessSchema).
+  if (
+    value.tenantName !== undefined &&
+    (!isString(value.tenantName) || value.tenantName.length === 0 || value.tenantName.length > 200)
+  )
+    return false;
+  if (value.tenantType !== undefined && !TENANT_TYPES.includes(value.tenantType as string))
+    return false;
   if (!['tenant', 'subtree', 'object'].includes(value.appliesTo as string)) return false;
   if (!Array.isArray(value.permissions) || !value.permissions.every(isString)) return false;
   if (value.appliesTo === 'object') {
@@ -113,6 +134,8 @@ export function parseMeResponse(value: unknown): MeResponse | null {
   if (typeof value.displayName === 'string' && value.displayName.length > 200) return null;
   if (!Array.isArray(value.memberships) || !value.memberships.every(isMembership)) return null;
   if (!Array.isArray(value.access) || !value.access.every(isAccess)) return null;
+  const self = value.selfPermissions;
+  if (self !== undefined && (!Array.isArray(self) || !self.every(isString))) return null;
   return value as unknown as MeResponse;
 }
 
@@ -120,14 +143,17 @@ export function parseMeResponse(value: unknown): MeResponse | null {
 export const isTenantType = (value: unknown): value is TenantType =>
   typeof value === 'string' && TENANT_TYPES.includes(value);
 
-// TODO(M1-37b): GET /v1/me must include the self-scope roles of students and applicants
-// (`sis.record.read_own`, `admissions.application.write_own`), or their menus stay empty.
+/** What the screens call a person whose `GET /v1/me` answer has no name. */
+export const NO_NAME = 'Your account';
+
 /**
  * Builds the screens' view of the person from `GET /v1/me`. Every place of one tenant (the tenant,
  * its subtree, or one object of it) adds its codes to that tenant; object scopes are kept so a
- * screen can show the objects, and the API checks each one. Codes the web app does not know are
+ * screen can show the objects, and the API checks each one. The person's own codes (`selfPermissions`,
+ * a student's or applicant's) are kept apart, with no tenant. Codes the web app does not know are
  * dropped, so they never open a page (deny by default, SEC-02). The menus are a display aid: the
- * API decides every request (CONTRIBUTING.md section 4).
+ * API decides every request (CONTRIBUTING.md section 4). A tenant's name and type come from the
+ * answer's own access entries; `tenants` fills in only those an older answer leaves out.
  */
 export function meFromResponse(
   response: MeResponse,
@@ -140,20 +166,45 @@ export function meFromResponse(
     if (place.object) entry.scopes.push({ type: place.object.type, id: place.object.id });
     byTenant.set(place.tenantId, entry);
   }
+  const labels = new Map(tenants);
+  for (const place of response.access)
+    if (place.tenantName && place.tenantType)
+      labels.set(place.tenantId, { name: place.tenantName, type: place.tenantType });
   return {
     personId: response.personId,
-    displayName: response.displayName?.trim() || 'Your account',
+    displayName: response.displayName?.trim() || NO_NAME,
     memberships: [...byTenant.entries()]
       .filter(([, entry]) => entry.codes.size > 0)
       .map(([tenantId, entry]) => ({
         tenantId,
-        tenantType: tenants.get(tenantId)?.type ?? null,
-        tenantName: tenants.get(tenantId)?.name ?? 'Your organisation',
+        tenantType: labels.get(tenantId)?.type ?? null,
+        tenantName: labels.get(tenantId)?.name ?? 'Your organisation',
         permissions: [...entry.codes].sort(),
         objectScopes: entry.scopes,
       })),
+    selfPermissions: [
+      ...new Set((response.selfPermissions ?? []).filter(isKnownPermission)),
+    ].sort(),
   };
 }
+
+/**
+ * The person's own codes as one place without a tenant (an empty id). The student portal and the
+ * applicant pages use it: a student's or applicant's grants belong to the person, not to a tenant,
+ * and their screens call `/v1/me` and `/v1/students/me` routes that name no tenant.
+ */
+export const ownPlaceOf = (me: Me): Membership[] =>
+  me.selfPermissions?.length
+    ? [
+        {
+          tenantId: '',
+          tenantType: null,
+          tenantName: 'Your record',
+          permissions: me.selfPermissions,
+          objectScopes: [],
+        },
+      ]
+    : [];
 
 /** The permission codes a person holds in one tenant. Another tenant's codes never count. */
 export const grantedIn = (me: Me, tenantId: string): string[] =>

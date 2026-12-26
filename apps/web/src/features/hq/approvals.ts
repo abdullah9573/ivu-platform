@@ -45,7 +45,7 @@ export function mayDecide(request: RequestFacts, viewer: Decider, permission: Pe
 }
 
 /**
- * How a person is named on a request. The API answers IDs only (no names or emails of other staff,
+ * How a person is named on a request. Requests carry IDs only (no names or emails of other staff,
  * data model 2.2 and Decisions 14), so another person shows as a short reference.
  */
 export function personLabel(personId: string, viewerId: string, noun = 'staff member'): string {
@@ -54,4 +54,36 @@ export function personLabel(personId: string, viewerId: string, noun = 'staff me
   if (personId === 'system') return 'the automatic check';
   const short = personId.replace(/-/g, '').slice(-8).toUpperCase();
   return `${noun} ${short}`;
+}
+
+/**
+ * Control characters, bidirectional marks and invisible zero-width characters, which could make one
+ * name look like another.
+ */
+const UNSAFE_IN_NAME = /[\p{Cc}\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu;
+
+/** A display name as the screens show it: no control or bidirectional characters, single spaces. */
+export function cleanName(name: string | null | undefined): string {
+  return (name ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(UNSAFE_IN_NAME, '')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * How a staff member is named: "you", the display name the membership reads return (decrypted on
+ * the server for the tenant's own staff administrators, Milestone 2 task 4) followed by the short
+ * reference, or the reference alone when the API gives no name. The reference stays because two
+ * people may share a name: the requester and the approver of a privileged action must see the same
+ * unique identifier (removal requests name the person by reference only).
+ */
+export function memberLabel(
+  member: { readonly personId: string; readonly displayName?: string | null },
+  viewerId: string,
+): string {
+  if (member.personId === viewerId) return 'you';
+  const reference = personLabel(member.personId, viewerId);
+  const name = cleanName(member.displayName);
+  return name ? `${name} (${reference})` : reference;
 }

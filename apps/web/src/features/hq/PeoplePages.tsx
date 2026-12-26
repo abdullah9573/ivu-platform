@@ -9,7 +9,7 @@ import { api, ApiError } from '@/lib/api';
 import { formatDate, formatDateTime } from '@/lib/format';
 import { After, Columns, Facts, Note, PageHead, Panel } from '@/layouts/Screen';
 import { ApprovalQueue } from './ApprovalQueue';
-import { personLabel } from './approvals';
+import { memberLabel, personLabel } from './approvals';
 import { REMOVAL_REASONS, type Membership, type PrivilegedRemoval, type RoleGrant } from './model';
 import { HqQueryState, HubPage, useHqQuery, useMayOpen } from './shared';
 
@@ -122,7 +122,7 @@ export function StaffPage() {
                               aria-pressed={chosen?.id === m.id}
                               onClick={() => setChosenId(m.id)}
                             >
-                              {personLabel(m.personId, viewer.personId)}
+                              {memberLabel(m, viewer.personId)}
                             </button>
                           ),
                         },
@@ -154,7 +154,7 @@ export function StaffPage() {
                   chosen ? (
                     <Panel
                       eyebrow="Access for"
-                      title={personLabel(chosen.personId, viewer.personId)}
+                      title={memberLabel(chosen, viewer.personId)}
                       subtitle={`${chosen.title ?? roleLabel(chosen.kind)} · headquarters`}
                       label="Access of the chosen person"
                     >
@@ -370,7 +370,7 @@ function RequestRemovalDialog({ onClose, onDone }: { onClose: () => void; onDone
         options={[
           ...people.map((m) => ({
             value: m.personId,
-            label: `${personLabel(m.personId, viewer.personId)}${m.title ? `, ${m.title}` : ''}`,
+            label: `${memberLabel(m, viewer.personId)}${m.title ? `, ${m.title}` : ''}`,
           })),
         ]}
       />

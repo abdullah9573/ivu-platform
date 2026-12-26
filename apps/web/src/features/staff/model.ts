@@ -73,34 +73,3 @@ export interface ResultSet {
   /** Everyone who decided a mark in the set: none of them releases it either (HEF-09). */
   deciderIds: string[];
 }
-
-/** One course of a semester's enrolment on the student record (06-staff-portal page 04). */
-export interface RecordCourse {
-  code: string;
-  title: string;
-  credits: number;
-  status: string;
-}
-
-/** A student's record as the registrar sees it (06-staff-portal page 04; CMS-SIS-01). */
-export interface StudentRecord {
-  id: string;
-  name: string;
-  number: string;
-  programme: string;
-  cohort: string;
-  curriculum: string;
-  centre: string;
-  /** Later-phase (needs grades): the page shows it in mock mode only. */
-  standing: string;
-  /** True when exam adjustments exist; the reasons are never shown here. */
-  adjustments: boolean;
-  /** Later-phase (needs grades): the page shows it in mock mode only. */
-  gpaX100: number;
-  creditsEarned: number;
-  creditsTotal: number;
-  fees: string;
-  expectedGraduation: string;
-  semester: string;
-  courses: RecordCourse[];
-}

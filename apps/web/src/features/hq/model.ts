@@ -6,7 +6,9 @@
  * other shape below is the web app's proposal, shaped by `docs/architecture/03-data-model.md`,
  * until its backend task publishes the contract; each carries a marker naming the task that switches it over.
  * Shared rules: answers carry IDs, codes and times, never a name or an email of another person
- * (data model 2.2; threat model TOP-8); money is minor units in a string with its currency, never
+ * (data model 2.2; threat model TOP-8), except the membership reads' `displayName`, decrypted on
+ * the server only for same-tenant holders of `core.membership.manage` (owner decision 2026-12-21,
+ * Milestone 2 task 4), never an email; money is minor units in a string with its currency, never
  * a JSON number (CMS-FIN-03, contracts `MoneySchema`); a list is a keyset page.
  */
 import type {

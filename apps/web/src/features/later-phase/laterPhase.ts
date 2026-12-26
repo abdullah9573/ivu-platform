@@ -62,6 +62,9 @@ export const LATER_PHASE_PAGES: readonly LaterPhasePage[] = [
   { prefix: '/live', kind: 'personal' },
   // Public: certificate checks come with credentials.
   { prefix: '/verify', kind: 'public' },
+  // The verified centre directory comes with learning centres in Phase 4 (FMS-04, OPS-04; owner
+  // decision 2026-12-20). No public route lists centres yet.
+  { prefix: '/centres', kind: 'public' },
 ];
 
 /**

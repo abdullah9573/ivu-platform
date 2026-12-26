@@ -13,6 +13,7 @@ export const INVOICE_STATE: Record<InvoiceState, { label: string; tone: Tone }> 
   'part-paid': { label: 'Part paid', tone: 'warning' },
   paid: { label: 'Paid', tone: 'success' },
   overdue: { label: 'Overdue', tone: 'danger' },
+  credited: { label: 'Credited', tone: 'neutral' },
 };
 
 /** How a course enrollment's status reads. A withdrawal stays on the record as W. */
