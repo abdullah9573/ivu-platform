@@ -36,8 +36,8 @@ function ApplicationRow({ app }: { app: Application }) {
     <section className="applicant-section applicant-app" aria-labelledby={`app-${app.id}`}>
       <div>
         <p className="applicant-eyebrow">
-          {app.applicationNumber ? `Application ${app.applicationNumber}` : 'Not sent yet'} ·{' '}
-          {app.intakeLabel} intake
+          {app.applicationNumber ? `Application ${app.applicationNumber}` : 'Not sent yet'}
+          {app.intakeLabel ? ` · ${app.intakeLabel} intake` : ''}
         </p>
         <h2 id={`app-${app.id}`}>{app.programmeTitle}</h2>
       </div>
