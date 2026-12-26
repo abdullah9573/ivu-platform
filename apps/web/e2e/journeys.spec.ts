@@ -243,6 +243,7 @@ test.describe('headquarters portal', () => {
     ['/hq/catalog', 'Programmes and intakes'],
     ['/hq/finance/fees', 'Fee approval'],
     ['/hq/admissions/exceptions', 'Eligibility exceptions'],
+    ['/hq/admissions/duplicates', 'Possible duplicate persons'],
     ['/hq/people/removals', 'Remove a privileged holder'],
   ];
   test('the headquarters home and approval queues pass WCAG 2.2 AA', async ({ page }) => {

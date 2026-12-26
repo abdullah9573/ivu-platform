@@ -245,8 +245,8 @@ Columns: **ID**, **screen and route**, **who** (role from the role catalog), **w
 | HQ-21 | Role grants `/hq/people/grants` | `hq_staff_admin`, second approver | Approve or reject grants | SEC-02, TEN-05 | 06-03 | `/tenants/{t}/role-grants*` | Done |
 | HQ-22 | Privileged removals `/hq/people/removals` | `hq_staff_admin`, `privacy_officer` or `security_auditor` | Two-person removal | SEC-02 | 06-03 | `/privileged-removals*` | Done |
 | HQ-23 | Admissions `/hq/admissions` | `admissions_officer` (HQ) | Decision appeals, condition waivers, identity confirmation | CMS-ADM-02, CMS-ADM-04 | 06-01 | `/decision-appeals*`, `/condition-waivers*`, `POST /applications/{id}/identity-confirmations` | Ready |
-| HQ-24 | Eligibility exceptions `/hq/admissions/exceptions` | Exception officer | Decide exceptions | CMS-ADM-03, OPS-03 | 06-01 | `GET /eligibility-exceptions`, `POST /applications/{id}/eligibility/exception-decision` | Ready (rewire) |
-| HQ-25 | Duplicate persons `/hq/admissions/duplicates` | Duplicate reviewer | Keep separate, link with a second approver, link releases | CMS-ADM-05, OPS-02 | 06-01 | `/duplicate-persons*` (no tenant in the path) | Ready (rewire) |
+| HQ-24 | Eligibility exceptions `/hq/admissions/exceptions` | Exception officer | Decide exceptions | CMS-ADM-03, OPS-03 | 06-01 | `GET /eligibility-exceptions`, `POST /applications/{id}/eligibility/exception-decision` | Done (FE-6a) |
+| HQ-25 | Duplicate persons `/hq/admissions/duplicates` | Duplicate reviewer | Keep separate, link with a second approver, link releases | CMS-ADM-05, OPS-02 | 06-01 | `/duplicate-persons*` (no tenant in the path) | Partly done (FE-6a: keep separate, propose, approve, reject, withdraw; FE-6b: link releases and reopen) |
 | HQ-26 | Lead disputes | `admissions_officer` (HQ) | Decide disputed leads | OPS-02 | 07-04 | `/lead-disputes*` | Ready |
 | HQ-27 | Programmes and intakes `/hq/catalog` | Catalog manager | Catalog entries, review, publish, withdraw; intakes | CMS-ADM-01, REG-02, HEF-01 | None: design system + 05-03 | `/tenants/{t}/catalog-entries*`, `/catalog-review`, `/catalog-intakes`, `/intakes*` | Ready (rewire intakes) |
 | HQ-28 | Finance `/hq/finance` | `hq_finance_officer`, `hq_finance_approver` | Ledger, invoices, credit notes, scholarships and waivers, reports and exports | CMS-FIN-01, CMS-FIN-03, CMS-FIN-06 | 06-02 | `/tenants/{t}/ledger/*`, `/invoices*`, `/credit-notes*`, `/student-awards*`, `/finance-reports/{code}`, `/finance-report-exports*` | Ready |
@@ -314,9 +314,9 @@ Screens marked Done need no package. Each package lists its screens and a done-w
 - [x] The safeguarding form posts to `/v1/tenants/{t}/safeguarding-reports` and shows the receipt; there is no list (no list route). (FE-5a)
 - [ ] The daily lead limit and staff checks are editable only by holders of the right codes. (Staff checks: FE-5a, `core.membership.manage`; the daily lead limit: HQ console, see CEN-03.)
 
-**FE-6: HQ admissions, catalog and academic structure.** Screens: OFF-01, HQ-23..27, RGY-06, RGY-07.
+**FE-6: HQ admissions, catalog and academic structure.** Screens: OFF-01, HQ-23..27, RGY-06, RGY-07. Split (2026-12-25): **FE-6a** HQ-24 and HQ-25 on their real routes; **FE-6b** HQ-25 link releases and reopen, HQ-27 intakes (needs a program-version list route for the add-intake form), RGY-06, RGY-07, HQ-23, HQ-26 and OFF-01.
 
-- [ ] Known mismatches fixed: `/tenants/{t}/eligibility-exceptions` → `GET /v1/eligibility-exceptions` and `POST /v1/applications/{id}/eligibility/exception-decision`; `/tenants/{t}/duplicate-persons` → `/v1/duplicate-persons`; `/tenants/{t}/intakes` and `/intakes/form` → `/v1/intakes`.
+- [ ] Known mismatches fixed (exceptions and duplicates done in FE-6a; intakes in FE-6b): `/tenants/{t}/eligibility-exceptions` → `GET /v1/eligibility-exceptions` and `POST /v1/applications/{id}/eligibility/exception-decision`; `/tenants/{t}/duplicate-persons` → `/v1/duplicate-persons`; `/tenants/{t}/intakes` and `/intakes/form` → `/v1/intakes`.
 - [ ] Decision appeals, condition waivers and lead disputes are decided by a person other than the one who raised them.
 - [ ] Calendars, sessions, key dates, offerings and sections are managed by the HQ registrar.
 

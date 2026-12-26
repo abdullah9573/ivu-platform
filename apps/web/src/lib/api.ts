@@ -28,6 +28,13 @@ import {
   type RecordSignedEvidenceRequest,
   type RejectFranchiseApplicationRequest,
   type WithdrawAgreementVersionRequest,
+  type DecideDuplicatePersonRequest,
+  type DecideEligibilityExceptionRequest,
+  type DuplicatePersonFlag,
+  type DuplicatePersonFlagPage,
+  type DuplicatePersonStatus,
+  type EligibilityExceptionPage,
+  type EligibilityView,
 } from '@ivu/contracts';
 import { createHqNetworkApi } from './api-hq-network';
 import { createCentreFinanceApi } from './api-centre-finance';
@@ -138,6 +145,9 @@ export function parseStepUpChallenge(header: string | null): StepUpRequest | und
   const maxAge = /max_age=(\d{1,7})\b/.exec(header)?.[1];
   return maxAge === undefined ? { acrValues: acr } : { acrValues: acr, maxAge: Number(maxAge) };
 }
+
+/** The steps on a duplicate-person flag (`POST /v1/duplicate-persons/{id}/{step}`). */
+export type DuplicateStep = 'keep-separate' | 'link' | 'link-approval' | 'link-rejection';
 
 /**
  * A path under the chosen tenant: `/tenants/{tenantId}/...` (Decisions 17). The API checks the
@@ -747,41 +757,56 @@ export const liveApi = {
     );
   },
 
-  // TODO(M1-43): switch to the contract when task 26 lands.
-  /** Eligibility exception requests routed to the HQ admissions officer (CMS-ADM-03, Q-16). */
-  eligibilityExceptions: (viewer: Viewer) =>
-    http<hq.Page<hq.EligibilityException>>(inTenant(viewer, '/eligibility-exceptions')),
-  /** Approves or refuses an exception, with the reason (task 26). */
+  /**
+   * The open eligibility exception requests of every franchise, oldest first (CMS-ADM-03,
+   * Q-16): HQ-wide, so no tenant in the path (`admissions.eligibility_exception.decide`).
+   */
+  eligibilityExceptions: (viewer: Viewer) => {
+    void viewer;
+    return http<EligibilityExceptionPage>('/eligibility-exceptions');
+  },
+  /**
+   * Approves or refuses an exception with a reason code (step-up; never the requester). An
+   * approval needs two different officers: the first is recorded, the second completes it.
+   */
   decideEligibilityException: (
     viewer: Viewer,
-    row: Pick<hq.EligibilityException, 'id' | 'tenantId'>,
-    decision: 'approve' | 'refuse',
-    body: hq.EligibilityDecisionBody,
+    applicationId: string,
+    body: DecideEligibilityExceptionRequest,
     key: string,
   ) => {
     void viewer;
-    return post<hq.EligibilityException>(
-      tenantPath(row.tenantId, `/eligibility-exceptions/${recordId(row.id)}/${route(decision)}`),
+    return post<EligibilityView>(
+      `/applications/${recordId(applicationId)}/eligibility/exception-decision`,
       key,
       body,
     );
   },
 
-  // TODO(M1-43): switch to the contract when task 25 lands.
-  /** Possible duplicate persons flagged at submission (task 25). */
-  duplicatePersons: (viewer: Viewer) =>
-    http<hq.Page<hq.DuplicatePersonFlag>>(inTenant(viewer, '/duplicate-persons')),
-  /** Keeps the two persons separate, or links the new one to the existing person (task 25). */
+  /** Possible duplicate persons, newest first, optionally of one status (CMS-ADM-05, OPS-02). */
+  duplicatePersons: (viewer: Viewer, status?: DuplicatePersonStatus) => {
+    void viewer;
+    return http<DuplicatePersonFlagPage>(
+      status === undefined ? '/duplicate-persons' : `/duplicate-persons?status=${status}`,
+    );
+  },
+  /**
+   * One step on a flag at the row version it was read at: keep the persons separate, propose a
+   * link, or (a second officer) approve or reject the proposed link.
+   */
   decideDuplicatePerson: (
     viewer: Viewer,
-    id: string,
-    decision: hq.DuplicateDecision,
+    flag: Pick<DuplicatePersonFlag, 'id' | 'rowVersion'>,
+    step: DuplicateStep,
     key: string,
-  ) =>
-    post<hq.DuplicatePersonFlag>(
-      inTenant(viewer, `/duplicate-persons/${recordId(id)}/${route(decision)}`),
+  ) => {
+    void viewer;
+    return post<DuplicatePersonFlag>(
+      `/duplicate-persons/${recordId(flag.id)}/${route(step)}`,
       key,
-    ),
+      { rowVersion: flag.rowVersion } satisfies DecideDuplicatePersonRequest,
+    );
+  },
 
   // TODO(M1-43): switch to the contract when task 22 lands.
   /** Intakes of the academic structure (task 22, HQ registrar). */
