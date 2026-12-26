@@ -169,7 +169,6 @@ export const PORTALS: Record<PortalId, Portal> = {
         icon: 'help',
         href: '/app/help',
         needs: 'sis.record.read_own',
-        covers: ['/app/requests'],
       },
     ],
     // Reached from the home page, the top bar's person menu and the fee and enrolment screens.
@@ -178,8 +177,6 @@ export const PORTALS: Record<PortalId, Portal> = {
       { href: '/app/holds', needs: 'sis.record.read_own' },
       { href: '/app/profile', needs: 'sis.record.read_own' },
       { href: '/app/programme', needs: 'sis.record.read_own' },
-      // `covers` on Help and requests only marks the menu item; this rule opens the page.
-      { href: '/app/requests', needs: 'sis.record.read_own' },
     ],
     openPaths: ['/app/search', '/app/notifications'],
   },
@@ -571,6 +568,9 @@ export const PORTALS: Record<PortalId, Portal> = {
       },
       { href: '/hq/admissions/exceptions', needs: 'admissions.eligibility_exception.decide' },
       { href: '/hq/admissions/duplicates', needs: 'admissions.duplicate_person.review' },
+      // The page first reads the eligibility, which needs the exception officer's code; recording
+      // a check needs `admissions.identity.confirm` too, checked on the page.
+      { href: '/hq/admissions/identity', needs: 'admissions.eligibility_exception.decide' },
       {
         href: '/hq/finance/fees',
         needs: ['finance.fee_schedule.approve', 'finance.invoice.issue'],

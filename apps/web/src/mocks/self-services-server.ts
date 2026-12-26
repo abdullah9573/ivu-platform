@@ -8,6 +8,7 @@ import type {
   CourseEnrollment,
   MyTicketDetail,
   SafeguardingReportReceipt,
+  SelfPrivacyRequest,
   StudentRegistration,
 } from '@ivu/contracts';
 import type { Api, Viewer } from '@/lib/api';
@@ -46,6 +47,7 @@ const seedCourse = (): CourseEnrollment => ({
 interface PersonStore {
   tickets: MyTicketDetail[];
   courses: CourseEnrollment[];
+  privacy: SelfPrivacyRequest[];
 }
 
 /** The drop deadline of the seeded session; withdrawal runs after it until the withdraw one. */
@@ -72,7 +74,7 @@ export const setSelfServicesClock = (now: () => number) => {
 const storeOf = (viewer: Viewer): PersonStore => {
   let s = stores.get(viewer.personId);
   if (!s) {
-    s = { tickets: [], courses: [seedCourse()] };
+    s = { tickets: [], courses: [seedCourse()], privacy: [] };
     stores.set(viewer.personId, s);
   }
   return s;
@@ -108,7 +110,33 @@ export const selfServicesMockApi: Pick<
   | 'letterLink'
   | 'myRegistration'
   | 'changeMyCourse'
+  | 'myPrivacyRequests'
+  | 'askPrivacy'
+  | 'exportLink'
 > = {
+  myPrivacyRequests: async (viewer) =>
+    delay({ items: structuredClone(storeOf(viewer).privacy), nextCursor: null }),
+  askPrivacy: async (viewer, body) => {
+    const own = storeOf(viewer).privacy;
+    const r: SelfPrivacyRequest = {
+      id: id(next++),
+      kind: body.kind,
+      rectifyFields: body.rectifyFields ?? null,
+      receivedAt: new Date(clock()).toISOString(),
+      dueAt: new Date(clock() + 30 * 86_400_000).toISOString(),
+      status: 'received',
+      outcome: null,
+      refusalBasis: null,
+      completedAt: null,
+      exportAvailable: false,
+    };
+    own.unshift(r);
+    return delay(structuredClone(r));
+  },
+  // The preview releases no export.
+  exportLink: async () => {
+    throw notFound();
+  },
   myTickets: async (viewer) =>
     delay({ items: structuredClone(storeOf(viewer).tickets), nextCursor: null }),
   myTicket: async (viewer, ticketId) => delay(structuredClone(findTicket(viewer, ticketId))),

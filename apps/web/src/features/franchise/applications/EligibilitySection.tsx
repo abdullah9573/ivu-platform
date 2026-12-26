@@ -128,6 +128,13 @@ function Body({ view, application }: { view: EligibilityView; application: Staff
           ))}
         </ul>
       ) : null}
+      {view.offerBlockers.includes('identity_not_confirmed') ? (
+        // HQ has no queue of applications waiting for an identity check yet: the counsellor passes
+        // this reference on (IdentityChecksPage).
+        <p className="muted">
+          Reference for headquarters&apos; identity check: <code>{view.applicationId}</code>
+        </p>
+      ) : null}
       {view.checks.length ? (
         <DataTable
           columns={checkColumns}

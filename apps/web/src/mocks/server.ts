@@ -12,6 +12,7 @@ import { applicationsMockApi, resetApplicationsStore } from './applications-serv
 import { centreMockApi, resetCentreStore } from './centre-server';
 import { hqNetworkMockApi } from './hq-network-server';
 import { centreFinanceMockApi } from './centre-finance-server';
+import { hqIdentityMockApi, resetHqIdentityStore } from './hq-identity-server';
 import { resetSelfServicesStore, selfServicesMockApi } from './self-services-server';
 import { staffRecordMockApi } from './staff-record-server';
 import { filesMockApi, resetFilesStore } from './files-server';
@@ -50,8 +51,6 @@ const STORE: Record<string, string> = {
   'hq/authorizations': 'authorizations',
   'hq/settlements': 'hq-settlements',
   'me/appeals': 'my-appeals',
-  'me/documents': 'my-documents',
-  'me/tickets': 'my-tickets',
 };
 
 interface Command {
@@ -137,12 +136,6 @@ const NEW_RECORD: Record<
     fields: { status: 'New' },
     stamp: 'filed',
   },
-  'me/documents': {
-    needs: 'sis.letter.request',
-    fields: { status: 'Preparing' },
-    stamp: 'requested',
-  },
-  'me/tickets': { needs: 'services.ticket.create', fields: { status: 'Open' }, stamp: 'opened' },
 };
 
 const OPTIONS: Record<string, () => string[]> = {
@@ -166,6 +159,7 @@ export const resetMockStore = () => {
   resetApplicationsStore();
   resetFilesStore();
   resetSelfServicesStore();
+  resetHqIdentityStore();
   resetCatalogMockStore();
 };
 
@@ -399,6 +393,7 @@ export const mockApi: Api = {
   ...centreFinanceMockApi,
   ...staffRecordMockApi,
   ...selfServicesMockApi,
+  ...hqIdentityMockApi,
   ...applicationsMockApi,
   ...offersMockApi,
   ...filesMockApi,

@@ -10,10 +10,14 @@
  */
 import type {
   CreateSafeguardingReportRequest,
+  CreateSelfPrivacyRequestRequest,
+  ExportLink,
   LetterDownload,
   MyTicketDetail,
   MyTicketPage,
   OpenTicketRequest,
+  SelfPrivacyRequest,
+  SelfPrivacyRequestPage,
   SafeguardingReportReceipt,
   StudentRegistration,
   TicketMessageCreated,
@@ -53,6 +57,17 @@ export function createSelfServicesApi({
     /** A short-lived link to one of the student's own issued letters. */
     letterLink: (_v: V, id: string) =>
       http<LetterDownload>(`/students/me/enrolment-letters/${recordId(id)}/download`),
+    /** The person's own privacy requests (SEC-08), newest first. */
+    myPrivacyRequests: (viewer: V) => {
+      void viewer;
+      return http<SelfPrivacyRequestPage>('/me/privacy-requests?limit=50');
+    },
+    /** Asks for a copy, a correction or an erasure of the person's own data. */
+    askPrivacy: (_v: V, body: CreateSelfPrivacyRequestRequest, key: string) =>
+      post<SelfPrivacyRequest>('/me/privacy-requests', key, body),
+    /** A five-minute, single-use link to the person's own released export. */
+    exportLink: (_v: V, id: string, key: string) =>
+      post<ExportLink>(`/me/privacy-requests/${recordId(id)}/export-link`, key),
     /** The student's own registration: course enrollments, waitlist places and holds. */
     myRegistration: (viewer: V) => {
       void viewer;

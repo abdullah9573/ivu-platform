@@ -302,28 +302,6 @@ export const resources: Record<string, Row[]> = {
       status: 'In review',
     },
   ],
-  'my-documents': [
-    {
-      id: 'doc1',
-      subject: 'Enrolment letter',
-      requested: '2026-11-20T09:00:00Z',
-      status: 'Ready',
-    },
-    {
-      id: 'doc2',
-      subject: 'Official transcript',
-      requested: '2026-12-14T09:00:00Z',
-      status: 'Preparing',
-    },
-  ],
-  'my-tickets': [
-    {
-      id: 'mt1',
-      subject: 'Receipt for November fee',
-      opened: '2026-12-15T10:10:00Z',
-      status: 'Waiting for you',
-    },
-  ],
 };
 
 /** Preview shape of an appeal with its evidence. */

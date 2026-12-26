@@ -19,6 +19,11 @@ export function AdmissionsHub() {
           label: 'Possible duplicate persons',
           text: 'New applicants who may already be in the record. Decide whether they are one person.',
         },
+        {
+          href: '/hq/admissions/identity',
+          label: 'Identity checks',
+          text: "Record how an applicant's identity was checked. An offer needs it.",
+        },
       ]}
     />
   );

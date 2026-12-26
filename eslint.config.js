@@ -229,7 +229,6 @@ const LONG_FUNCTION_FILES = [
   'apps/web/src/features/student/PaymentReturnPage.tsx',
   'apps/web/src/features/student/ProfilePage.tsx',
   'apps/web/src/features/student/ProgramPage.tsx',
-  'apps/web/src/features/student/RequestsPage.tsx',
   'apps/web/src/features/student/StudentPages.tsx',
   'apps/web/src/features/student/SubmitWorkDialog.tsx',
   'apps/web/src/layouts/AppShell.tsx',

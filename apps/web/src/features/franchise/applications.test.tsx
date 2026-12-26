@@ -49,6 +49,11 @@ beforeEach(() => {
 });
 
 describe('application review: eligibility (CMS-ADM-03)', () => {
+  it('gives the counsellor the reference headquarters needs for the identity check', async () => {
+    show(NEW);
+    expect(await screen.findByText(/Reference for headquarters/)).toBeInTheDocument();
+  });
+
   it('records a finding for each check, then the rule decides', async () => {
     const { container } = show(NEW);
     expect(await screen.findByText('Not checked yet')).toBeInTheDocument();

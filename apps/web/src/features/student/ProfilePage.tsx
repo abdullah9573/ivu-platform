@@ -12,6 +12,7 @@ import { viewerTimeZone } from '@/lib/format';
 import { QueryState } from '@/lib/QueryState';
 import { OWN_KEY, useMyPrograms, useMyRecord } from '@/lib/useApi';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
+import { PrivacySection } from './PrivacySection';
 
 /** The personal details dialog: identity to read, the emergency contact to edit (CMS-SIS-01). */
 function PersonalDetails({ record, onDone }: { record: StudentRecord; onDone: () => void }) {
@@ -336,10 +337,7 @@ export function ProfilePage({ laterPhase = showLaterPhaseData() }: { laterPhase?
 
               <section id="privacy" className="app-group" aria-labelledby="priv-h">
                 <h2 id="priv-h">Privacy and my data</h2>
-                <Coming />
-                <SettingRow title="A copy of your data" hint="Ask for everything we hold about you">
-                  <LockedLink>Ask for a copy</LockedLink>
-                </SettingRow>
+                <PrivacySection />
               </section>
             </div>
           </div>

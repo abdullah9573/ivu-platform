@@ -77,8 +77,41 @@ describe('profile (CMS-SIS-01, IDN-12)', () => {
   it('shows the settings the pilot does not build as locked, never as working controls', async () => {
     open('/app/profile');
     await screen.findByRole('heading', { name: 'Accessibility' });
-    for (const box of screen.getAllByRole('checkbox')) expect(box).toBeDisabled();
+    // The privacy section works on the real routes; every other setting is locked.
+    const privacy = screen.getByRole('region', { name: 'Privacy and my data' });
+    for (const box of screen.getAllByRole('checkbox'))
+      if (!privacy.contains(box)) expect(box).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Clear all tutor memory' })).toBeDisabled();
+  });
+
+  it('SEC-08: asks for an erasure only after a second step, and Cancel sends nothing', async () => {
+    const spy = vi.spyOn(mockApi, 'askPrivacy');
+    open('/app/profile');
+    const privacy = await screen.findByRole('region', { name: 'Privacy and my data' });
+    await userEvent.click(within(privacy).getByRole('button', { name: 'Ask to delete my data' }));
+    expect(spy).not.toHaveBeenCalled();
+    await userEvent.click(within(privacy).getByRole('button', { name: 'Cancel' }));
+    expect(spy).not.toHaveBeenCalled();
+    await userEvent.click(within(privacy).getByRole('button', { name: 'Ask to delete my data' }));
+    await userEvent.click(
+      within(privacy).getByRole('button', { name: 'Yes, ask to delete my data' }),
+    );
+    expect(await within(privacy).findByText(/Deleting my data/)).toBeInTheDocument();
+    spy.mockRestore();
+  });
+
+  it('SEC-08: asks for a copy of the data and for a correction of the parts chosen', async () => {
+    open('/app/profile');
+    const privacy = await screen.findByRole('region', { name: 'Privacy and my data' });
+    await userEvent.click(
+      within(privacy).getByRole('button', { name: 'Ask for a copy of my data' }),
+    );
+    expect(await within(privacy).findByText(/A copy of my data/)).toBeInTheDocument();
+    const correct = within(privacy).getByRole('button', { name: 'Ask for a correction' });
+    expect(correct).toBeDisabled();
+    await userEvent.click(within(privacy).getByLabelText('Phone'));
+    await userEvent.click(correct);
+    expect(await within(privacy).findByText(/A correction/)).toBeInTheDocument();
   });
 });
 

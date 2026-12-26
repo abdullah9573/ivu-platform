@@ -87,11 +87,12 @@ const empty = {
 
 /** Three applications of the preview franchise and one of another franchise. */
 export const reviews: StoredReview[] = [
-  // New: the counsellor records the findings and runs the rule.
+  // New: the counsellor records the findings and runs the rule; headquarters has not checked the
+  // applicant's identity yet, so the page shows the reference to pass on.
   {
     tenantId: TENANT_A,
     application: application(1, TENANT_A, {}),
-    identityConfirmed: true,
+    identityConfirmed: false,
     ...empty,
   },
   // Rule-eligible and under review: ready for an offer.
