@@ -56,7 +56,6 @@ export const LATER_PHASE_PAGES: readonly LaterPhasePage[] = [
   { prefix: '/app/courses', kind: 'personal' },
   { prefix: '/app/timetable', kind: 'personal' },
   { prefix: '/app/grades', kind: 'personal' },
-  { prefix: '/app/requests', kind: 'personal' },
   { prefix: '/app/tutor', kind: 'personal' },
   { prefix: '/exam', kind: 'personal' },
   { prefix: '/live', kind: 'personal' },

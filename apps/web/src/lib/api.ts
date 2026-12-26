@@ -44,6 +44,7 @@ import { createApplicationsApi } from './api-applications';
 import { createCentreApi } from './api-centre';
 import { createApplicantApi } from './api-applicant';
 import { createPilotApi } from './api-pilot';
+import { createHqIdentityApi } from './api-hq-identity';
 import { createSelfServicesApi } from './api-self-services';
 import { createStudentApi } from './api-student';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
@@ -161,7 +162,8 @@ export function tenantPath(tenantId: string, path: string): string {
   return `/tenants/${encodeURIComponent(tenantId)}${path}`;
 }
 
-async function http<T>(path: string, init?: RequestInit): Promise<T> {
+/** A signed-in call that answers the response itself; `http` reads it as JSON. */
+async function send(path: string, init?: RequestInit): Promise<Response> {
   const token = await auth.accessToken();
   const headers = new Headers(init?.headers);
   // Only a request with a body says it is JSON: the API refuses a JSON request with an empty body
@@ -190,7 +192,16 @@ async function http<T>(path: string, init?: RequestInit): Promise<T> {
       problem.fields,
     );
   }
-  return res.json() as Promise<T>;
+  return res;
+}
+
+async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await send(path, init)).json() as Promise<T>;
+}
+
+/** A signed-in read of a file (an own export): the bytes, never parsed. */
+export async function httpBlob(path: string): Promise<Blob> {
+  return (await send(path)).blob();
 }
 
 /**
@@ -675,6 +686,7 @@ export const liveApi = {
   ...createStaffRecordApi({ http, recordId }),
   ...createStudentApi({ http, recordId }),
   ...createSelfServicesApi({ http, post, recordId }),
+  ...createHqIdentityApi({ http, post, recordId }),
   ...createApplicationsApi({ http, post, recordId, tenantOf }),
   /** Sends a file's bytes to storage with its presigned POST (the configured origin only). */
   sendToStorage,

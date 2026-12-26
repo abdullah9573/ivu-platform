@@ -201,7 +201,6 @@ describe('deny by default in the student, staff and HQ portals (ASVS V4.1.3)', (
       '/app/fees/inv1',
       '/app/fees/return',
       '/app/help',
-      '/app/requests',
       '/app/enrolment',
       '/app/holds',
       '/app/profile',

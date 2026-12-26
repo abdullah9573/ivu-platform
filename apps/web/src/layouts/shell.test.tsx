@@ -195,8 +195,8 @@ describe('app shell: side menu (screen designs, owner decision 2026-12-22, menus
     expect(signOut.closest('.app-user')).toHaveTextContent('Example Person');
   });
 
-  it('a page under a menu item keeps that item current (Requests under Help and requests)', async () => {
-    shell('student', '/app/requests');
+  it('a page under a menu item keeps that item current (a request under Help and requests)', async () => {
+    shell('student', '/app/help/tickets/t-1');
     await screen.findByRole('heading', { name: 'Page content' });
     expect(within(sideMenu()).getByRole('link', { name: 'Help and requests' })).toHaveAttribute(
       'aria-current',

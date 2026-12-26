@@ -83,6 +83,17 @@ describe('approvals ask for step-up (RFC 9470, task 37 helper)', () => {
 
   it.each([
     [
+      'an identity check',
+      () =>
+        liveApi.confirmIdentity(
+          viewer,
+          '00000000-0000-4000-8000-000000000a61',
+          { method: 'video_call', result: 'confirmed', reasonCode: null, documentId: null },
+          'k0',
+        ),
+      /\/v1\/applications\/00000000-0000-4000-8000-000000000a61\/identity-confirmations$/,
+    ],
+    [
       'a role grant',
       () => liveApi.approveRoleGrant(viewer, '00000000-0000-4000-8000-000000000201', 'k1'),
       /\/v1\/tenants\/t-hq\/role-grants\/00000000-0000-4000-8000-000000000201\/approve$/,
