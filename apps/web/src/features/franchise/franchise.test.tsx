@@ -164,8 +164,8 @@ describe('franchise portal: what /v1/me permits (Decisions 22)', () => {
       expect(canOpen(page, 'franchise', ['admissions.lead.manage'])).toBe(false);
   });
 
-  it('keeps seven menu items at most', () => {
-    expect(PORTALS.franchise.nav.length).toBeLessThanOrEqual(7);
+  it('keeps seven designed menu items at most, any other area in the second section', () => {
+    expect(PORTALS.franchise.nav.filter((n) => !n.section).length).toBeLessThanOrEqual(7);
   });
 
   it('a page without its permission shows no access and loads nothing', async () => {

@@ -313,6 +313,8 @@ export const PERMISSIONS = {
     // `invigilator` role; support cases use the later-phase read code of task 64.
     'assessment.session.open',
     'services.ticket.read',
+    // Fees and invoices: the finance officer's real invoice list (live-test fix 2026-12-26).
+    'finance.invoice.read',
   ],
   hq: [
     'franchise.network.read',

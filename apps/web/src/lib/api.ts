@@ -30,6 +30,7 @@ import {
   type WithdrawAgreementVersionRequest,
 } from '@ivu/contracts';
 import { createHqNetworkApi } from './api-hq-network';
+import { createCentreFinanceApi } from './api-centre-finance';
 import { createStaffRecordApi } from './api-staff-record';
 import { createCentreApi } from './api-centre';
 import { createApplicantApi } from './api-applicant';
@@ -693,6 +694,7 @@ export const liveApi = {
   ...createCentreApi({ http, post, recordId, tenantOf }),
   ...createApplicantApi({ http, post, recordId, catalogEntry: catalogEntryOrNull }),
   ...createHqNetworkApi({ http, seg, recordId }),
+  ...createCentreFinanceApi({ http, seg, tenantOf }),
   ...createStaffRecordApi({ http, recordId }),
   ...createStudentApi({ http, recordId }),
 
