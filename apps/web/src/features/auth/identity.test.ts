@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { can, meFromResponse, parseMeResponse, type MeResponse } from './identity';
+import { can, isTenantType, meFromResponse, parseMeResponse, type MeResponse } from './identity';
 import { canApply, homeFor, membershipsFor, navFor, safeNext } from './portals';
 
 const HQ = '00000000-0000-4000-8000-0000000000a1';
@@ -124,6 +124,52 @@ describe('menus from GET /v1/me (task 37)', () => {
     expect(membershipsFor('franchise', me).map((m) => m.tenantId)).toEqual([FRANCHISE]);
   });
 
+  it('names and places each tenant from the answer itself (task 37b (a))', () => {
+    const me = meFromResponse(
+      response([
+        {
+          tenantId: FRANCHISE,
+          tenantName: 'Example North Learning Partners',
+          tenantType: 'franchise',
+          appliesTo: 'tenant',
+          object: null,
+          permissions: ['admissions.lead.manage'],
+        },
+      ]),
+    );
+    expect(me.memberships[0]).toMatchObject({
+      tenantName: 'Example North Learning Partners',
+      tenantType: 'franchise',
+    });
+    expect(membershipsFor('franchise', me).map((m) => m.tenantId)).toEqual([FRANCHISE]);
+    expect(membershipsFor('staff', me)).toEqual([]);
+  });
+
+  it('SEC-02: refuses a tenant type it does not know, and a name outside the contract', () => {
+    expect(
+      parseMeResponse(
+        response([
+          {
+            tenantId: HQ,
+            tenantType: 'galaxy' as never,
+            appliesTo: 'tenant',
+            object: null,
+            permissions: [],
+          },
+        ]),
+      ),
+    ).toBeNull();
+    const named = (tenantName: string) =>
+      parseMeResponse(
+        response([
+          { tenantId: HQ, tenantName, appliesTo: 'tenant', object: null, permissions: [] },
+        ]),
+      );
+    expect(named('')).toBeNull();
+    expect(named('x'.repeat(201))).toBeNull();
+    expect(named('Example HQ')).not.toBeNull();
+  });
+
   it('opens nothing for a person with no grants', () => {
     const me = meFromResponse(response([]));
     expect(me.memberships).toEqual([]);
@@ -198,6 +244,18 @@ describe('the copy of the GET /v1/me contract', () => {
     path.resolve(import.meta.dirname, '../../../../../packages/contracts/src/identity/me.ts'),
     'utf8',
   );
+
+  it('knows the same tenant types as TenantTypeSchema', () => {
+    const tenants = readFileSync(
+      path.resolve(import.meta.dirname, '../../../../../packages/contracts/src/tenancy/tenants.ts'),
+      'utf8',
+    );
+    const list = /TenantTypeSchema = z\.enum\(\[([^\]]*)\]\)/.exec(tenants)?.[1] ?? '';
+    const types = [...list.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
+    expect(types.length).toBeGreaterThan(0);
+    expect(types.every((t) => isTenantType(t))).toBe(true);
+    expect(['campus', 'galaxy'].some((t) => isTenantType(t))).toBe(false);
+  });
 
   it('has the same fields as MeResponseSchema', () => {
     // A field is `name: z...` or `name: SomeSchema` (task 37b: `tenantType: TenantTypeSchema`).
