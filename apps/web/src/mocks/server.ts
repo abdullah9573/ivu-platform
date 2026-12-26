@@ -247,7 +247,6 @@ export const mockApi: Api = {
   },
 
   ...catalogMockApi,
-  centres: () => copy(sm.centres),
   checkCertificate: async (code) => {
     await delay(null);
     const hit = pd.certificates[code.trim().toUpperCase()];

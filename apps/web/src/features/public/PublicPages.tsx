@@ -5,8 +5,6 @@ import { Banner, Button, EmptyState, StatusChip, TextField } from '@/design-syst
 import { api, type CertificateResult } from '@/lib/api';
 import { formatDate } from '@/lib/format';
 import { USE_MOCKS } from '@/lib/mode';
-import { QueryState } from '@/lib/QueryState';
-import { useCentres } from '@/lib/useApi';
 import { PageHero } from './catalog/PageHero';
 
 /** Public certificate check (CMS-AWARD-04). */
@@ -76,29 +74,18 @@ export function VerifyPage() {
   );
 }
 
-/** The verified centre directory (FMS-04). */
+/**
+ * The verified centre directory (FMS-04). It comes with learning centres in Phase 4 (owner decision
+ * 2026-12-20): the later-phase gate shows "coming" in its place, and no route is called.
+ */
 export function CentresPage() {
-  const q = useCentres();
   return (
     <section className="app-group" style={{ maxWidth: '40rem' }}>
       <h1>Learning centres</h1>
       <p className="hero-text">
-        Only centres that headquarters has approved are listed. If a centre is not here, it is not
-        an IVU centre.
+        The list of IVU-approved learning centres is coming. Until then, ask the admissions team
+        whether a centre is an IVU centre.
       </p>
-      <QueryState q={q}>
-        {(list) =>
-          list.map((c) => (
-            <div key={c.id} className="app-group" style={{ gap: 'var(--space-1)' }}>
-              <h2>{c.name}</h2>
-              <span>
-                {c.city}, {c.country}
-              </span>
-              <span className="muted">{c.note}</span>
-            </div>
-          ))
-        }
-      </QueryState>
     </section>
   );
 }

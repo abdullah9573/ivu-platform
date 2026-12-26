@@ -682,13 +682,11 @@ export const topBarLinksFor = (portal: PortalId) => {
   return { help: `${base}/help`, notifications: `${base}/notifications`, search: `${base}/search` };
 };
 
-// TODO(M1-37b): place by `tenantType` from GET /v1/me once each access entry carries it.
 /**
- * True when the tenant may belong to the portal. `GET /v1/me` does not carry the tenant type yet
- * (docs/screen-data.md, open points), so a tenant of unknown type is placed by the level of its
- * codes: the franchise portal needs a code a franchise or centre role holds, and the staff and
- * headquarters portals need a code no such role holds. That only decides which menu shows; every
- * page and action is still checked by the API.
+ * True when the tenant may belong to the portal, by its type from `GET /v1/me`. An older answer
+ * without the type places the tenant by the level of its codes: the franchise portal needs a code a
+ * franchise or centre role holds, and the staff and headquarters portals need a code no such role
+ * holds. That only decides which menu shows; every page and action is still checked by the API.
  */
 const fitsPortal = (portal: PortalId, m: Membership): boolean => {
   const allowed = TENANTS[portal];
