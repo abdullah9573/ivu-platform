@@ -505,13 +505,15 @@ describe('franchise portal: dashboard (OPS-01)', () => {
       permissions: FRANCHISE_ADMIN,
     });
     expect(await screen.findByText('Students this month')).toBeInTheDocument();
-    expect(screen.getByText('154,200')).toBeInTheDocument();
+    expect(screen.getByText('AED 154,200')).toBeInTheDocument();
     expect(screen.getByText('Tuition invoiced')).toBeInTheDocument();
-    expect(screen.getByText('185,000')).toBeInTheDocument();
+    expect(screen.getByText('AED 185,000')).toBeInTheDocument();
+    expect(screen.getByText('Refunds')).toBeInTheDocument();
     expect(screen.getByText('Active · contract to Jun 2028')).toBeInTheDocument();
     expect(screen.getByText('Example Territory North, not exclusive')).toBeInTheDocument();
     expect(screen.queryByText(SAMPLE_DATA_TITLE)).not.toBeInTheDocument();
     expect(screen.queryByText('Royalty due')).not.toBeInTheDocument();
+    expect(screen.getByText(/Centre bookings and rooms/)).toBeInTheDocument();
   });
 
   it('in mock mode shows no later-phase figure without its own permission', async () => {

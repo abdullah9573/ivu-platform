@@ -18,20 +18,31 @@ const calls = vi.hoisted(() => [] as string[]);
 vi.mock('@/lib/api', async (importOriginal) => {
   const real = await importOriginal<typeof import('@/lib/api')>();
   const answers: Record<string, unknown> = {
-    studentProfile: { name: 'Sample Student', cgpaX100: 300, cgpaChangeX100: 0 },
     franchiseDashboard: {
-      period: '2026-12-01',
-      currency: 'GBP',
-      territory: 'Example Territory',
-      contractStatus: 'Active',
-      contractEndsAt: '2027-08-31T00:00:00Z',
-      activeLearners: 10,
-      activeLearnersChange: 1,
-      newEnrolments: 2,
-      enrolmentTarget: 3,
-      funnel: { newLeads: 2, enquiries: 4, applied: 3, offers: 1, enrolled: 0 },
-      invoicedMinor: '100',
-      collectedMinor: '50',
+      tenantId: '00000000-0000-4000-8000-0000000000b1',
+      name: 'Example Centre',
+      status: 'active',
+      timezone: 'UTC',
+      asOf: '2026-12-20T09:00:00Z',
+      month: '2026-12',
+      contract: {
+        status: 'active',
+        effectiveFrom: null,
+        expiresOn: '2027-08-31',
+        renewalNoticeOn: null,
+      },
+      territories: [],
+      upNext: [],
+      figures: {
+        activeLearners: 10,
+        activeLearnersChange: 1,
+        newEnrolments: 2,
+        openTickets: 0,
+        ticketsPastTimeLimit: 0,
+      },
+      funnel: { enquiries: 4, applied: 3, offers: 1, enrolled: 0 },
+      statement: { month: '2026-12', book: 'franchise', totals: [] },
+      thisWeek: [],
     },
     invoices: [
       {
@@ -176,9 +187,8 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
 
   it('student home: shows real invoices without later-phase widgets or their calls', async () => {
     show('/app', <StudentHome />);
-    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(
-      /Good morning, .*Sample/,
-    );
+    // No one is signed in here, so the greeting carries no name (it comes from GET /v1/me).
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(/Good morning/);
     expect(await screen.findByRole('region', { name: 'Up next' })).toHaveTextContent(/Pay GBP 100/);
     expect(screen.queryByText('Cumulative GPA')).not.toBeInTheDocument();
     // The design's later-phase sections keep their place but hold no records, only a note.

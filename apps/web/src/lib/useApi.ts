@@ -33,9 +33,6 @@ function useTenantQuery<T, S = T>(
   return useQuery({ queryKey: [...key, tenantId], queryFn: () => queryFn(tenantId), ...options });
 }
 
-/** The student's own profile. */
-export const useStudentProfile = () =>
-  useTenantQuery(['student-profile'], () => api.studentProfile());
 /** The next thing the student should do. */
 export const useUpNext = (enabled = true) =>
   useTenantQuery(['up-next'], () => api.upNext(), { enabled });
@@ -72,9 +69,9 @@ function useOwnQuery<T>(
 /** The query key prefix of the signed-in student's own data, for invalidation after a change. */
 export const OWN_KEY = 'own';
 
-/** The student's own record: number, email and emergency contact. */
+/** The student's own profile: number, name and emergency contact. */
 export const useMyRecord = () => useOwnQuery(['record'], (v) => api.myRecord(v));
-/** The programs the student studies, with the award disclosure. */
+/** The programs the student studies. */
 export const useMyPrograms = (enabled = true) =>
   useOwnQuery(['programs'], (v) => api.myPrograms(v), { enabled });
 /** Sessions, the courses taken and the courses that could be added. */
@@ -198,10 +195,7 @@ export const useNotifications = (enabled = true) =>
   useTenantQuery(['notifications'], () => api.notifications(), { enabled });
 /** The unread number on the top bar. */
 export const useUnreadCount = (enabled: boolean) =>
-  useTenantQuery(['notifications'], () => api.notifications(), {
-    enabled,
-    select: (list) => list.filter((n) => n.unread).length,
-  });
+  useOwnQuery(['notifications', 'unread'], (v) => api.unreadCount(v), { enabled });
 /** Classes, deadlines and exams. */
 export const useEvents = (enabled = true) =>
   useTenantQuery(['events'], () => api.events(), { enabled });
