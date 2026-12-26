@@ -232,7 +232,6 @@ export const mockApi: Api = {
   },
   tenantLabel: async (tenantId) => copy(fx.previewTenants[tenantId]),
 
-  studentProfile: () => copy(fx.student),
   ...studentMockApi,
   upNext: () => copy(fx.upNext),
   courses: () => copy(fx.courses),
@@ -240,6 +239,7 @@ export const mockApi: Api = {
   course: (id) => copy(fx.courseDetail(id)),
   lessonContent: (id) => copy(fx.lessonContentFor(id)),
   notifications: () => copy(fx.notifications),
+  unreadCount: () => Promise.resolve(fx.notifications.filter((n) => n.unread).length),
   events: () => copy(fx.events),
   submitAssignment: async (courseId, assignmentId, _files, key) => {
     await delay(null, 200);

@@ -26,6 +26,8 @@ import {
   formatTime,
   formatToday,
 } from '@/lib/format';
+import { useAuth } from '@/features/auth/AuthContext';
+import { NO_NAME } from '@/features/auth/identity';
 import { useNavigate } from '@/lib/router';
 import { safeHref } from '@/lib/safeHref';
 import { QueryState } from '@/lib/QueryState';
@@ -37,7 +39,6 @@ import {
   useInvoices,
   useMyHolds,
   useNotifications,
-  useStudentProfile,
   useUpNext,
 } from '@/lib/useApi';
 
@@ -58,6 +59,12 @@ function FeeNextStep({ invoices }: { invoices: StudentInvoice[] }) {
   ) : (
     <NextStepCard title="Nothing is due right now" meta="Your next task will show here." />
   );
+}
+
+/** The first name to greet with, or empty when GET /v1/me gave no name. */
+export function greetingName(displayName: string | undefined): string {
+  if (!displayName || displayName === NO_NAME) return '';
+  return displayName.trim().split(/\s+/)[0] ?? '';
 }
 
 /** Said in a later-phase home section outside mock mode, so the design's layout stays. */
@@ -113,7 +120,8 @@ function HomeFees({ invoices, holds }: { invoices: StudentInvoice[]; holds: Hold
  * (decision 9). The fees block is real.
  */
 export function StudentHome({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
-  const me = useStudentProfile();
+  const { user } = useAuth();
+  const firstName = greetingName(user?.displayName);
   const next = useUpNext(laterPhase);
   const courses = useCourses(laterPhase);
   const events = useEvents(laterPhase);
@@ -132,15 +140,12 @@ export function StudentHome({ laterPhase = showLaterPhaseData() }: { laterPhase?
             <span className="desk-only">{formatToday(now)}</span>
             <span className="phone-only">{formatToday(now, true)}</span>
           </p>
-          <QueryState q={me}>
-            {(m) => (
-              <h1>
-                <span className="desk-only">Good morning, </span>
-                <span className="phone-only">Hi </span>
-                {m.name.split(' ')[0]}
-              </h1>
-            )}
-          </QueryState>
+          {/* The name is the person's display name from GET /v1/me (the record holds no name). */}
+          <h1>
+            <span className="desk-only">Good morning{firstName ? ', ' : ''}</span>
+            <span className="phone-only">Hi{firstName ? ' ' : ''}</span>
+            {firstName}
+          </h1>
         </div>
         {laterPhase && events.data ? (
           <p className="muted desk-only">
