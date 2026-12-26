@@ -95,7 +95,7 @@ describe('later-phase pages (owner decision 9)', () => {
     expect(staticSampleOutsideMocks('/hq/people')).toBe(false);
   });
 
-  it.each(['/franchise/settlements', '/app/grades', '/exam/e1', '/verify'])(
+  it.each(['/franchise/settlements', '/app/grades', '/exam/e1', '/verify', '/centres'])(
     'shows an empty state, no records and no actions on %s outside mock mode',
     (pathname) => {
       render(
