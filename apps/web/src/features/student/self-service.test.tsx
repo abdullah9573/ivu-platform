@@ -3,13 +3,11 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ToastProvider } from '@/design-system';
 import { AuthProvider } from '@/features/auth/AuthContext';
-import { ApiError } from '@/lib/errors';
 import { mockApi, resetMockStore } from '@/mocks/server';
 import { setStudentClock } from '@/mocks/student-server';
 import { violations } from '@/test-utils/axe';
 import { signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
-import { EnrolmentPage } from './EnrolmentPage';
 import { FeesPage } from './FeesPage';
 import { HoldsPage } from './HoldsPage';
 import { InvoicePage } from './InvoicePage';
@@ -22,7 +20,6 @@ const OTHER = 'p-student-b';
 const ROUTES = [
   { pattern: '/app/profile', element: <ProfilePage /> },
   { pattern: '/app/programme', element: <ProgramPage /> },
-  { pattern: '/app/enrolment', element: <EnrolmentPage /> },
   { pattern: '/app/holds', element: <HoldsPage /> },
   { pattern: '/app/fees', element: <FeesPage /> },
   { pattern: '/app/fees/return', element: <PaymentReturnPage /> },
@@ -138,116 +135,7 @@ describe('programme (CMS-SIS-02, HEF-03)', () => {
   });
 });
 
-/** Moves through the fees step to the confirm step of the enrolment flow. */
-async function toConfirm() {
-  await userEvent.click(screen.getByRole('button', { name: 'Continue to fees' }));
-  await userEvent.click(await screen.findByRole('button', { name: 'Continue to confirm' }));
-}
-
-describe('course enrolment (CMS-SIS-03)', () => {
-  it('heads the flow with the open session and its closing day, on the choose-courses step', async () => {
-    open('/app/enrolment');
-    expect(
-      await screen.findByRole('heading', { name: 'Enrol for Spring term 2027' }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/enrolment closes 15 January/)).toBeInTheDocument();
-    expect(screen.getByText('Choose courses')).toHaveAttribute('aria-current', 'step');
-  });
-
-  it('adds a chosen course only after the student confirms', async () => {
-    open('/app/enrolment');
-    await userEvent.click(await screen.findByRole('checkbox', { name: /^Data Structures/ }));
-    await toConfirm();
-    expect(screen.getByText('Add CS201 Data Structures, 3 credits')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm my courses' }));
-    expect(await screen.findByText('Your courses are saved.')).toBeInTheDocument();
-    await vi.waitFor(async () =>
-      expect(await screen.findByRole('checkbox', { name: /^Data Structures/ })).toBeChecked(),
-    );
-  });
-
-  it('shows why a course with an unmet prerequisite cannot be chosen, and locks it', async () => {
-    open('/app/enrolment');
-    const radio = await screen.findByRole('radio', { name: /^Algorithms/ });
-    expect(radio).toBeDisabled();
-    expect(screen.getByText(/Not available: You need to pass CS201 first/)).toBeInTheDocument();
-  });
-
-  it('marks the AI adviser suggestion with the AI label (Design principle 7)', async () => {
-    open('/app/enrolment');
-    const label = (await screen.findByText(/Good fit: it builds on/)).closest(
-      'span',
-    ) as HTMLElement;
-    expect(within(label).getByText('AI')).toBeInTheDocument();
-  });
-
-  it('sends no drop when an add fails, and retries each change with the same key', async () => {
-    const add = vi
-      .spyOn(mockApi, 'addCourse')
-      .mockRejectedValueOnce(new ApiError(422, 'This course is full.'));
-    const change = vi.spyOn(mockApi, 'changeCourse');
-    open('/app/enrolment');
-    await userEvent.click(await screen.findByRole('checkbox', { name: /^Data Structures/ }));
-    await userEvent.click(screen.getByRole('checkbox', { name: /^Databases/ }));
-    await toConfirm();
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm my courses' }));
-    expect(await screen.findByText(/Your drops were not sent/)).toBeInTheDocument();
-    expect(change).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm my courses' }));
-    expect(await screen.findByText('Your courses are saved.')).toBeInTheDocument();
-    expect(add.mock.calls[1]?.[2]).toBe(add.mock.calls[0]?.[2]);
-    add.mockRestore();
-    change.mockRestore();
-  });
-
-  it('drops a course before the drop deadline after the student confirms', async () => {
-    open('/app/enrolment');
-    await userEvent.click(await screen.findByRole('checkbox', { name: /^Databases/ }));
-    await toConfirm();
-    expect(screen.getByText(/Drop CS210 Databases/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Confirm my courses' }));
-    expect(await screen.findByText('Your courses are saved.')).toBeInTheDocument();
-  });
-
-  it('offers withdrawal, not drop, after the drop deadline, and keeps the course as W', async () => {
-    open('/app/enrolment');
-    await userEvent.click(await screen.findByRole('button', { name: 'Withdraw from MA110' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/Your record shows W/)).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Withdraw from course' }));
-    expect(await screen.findByText('You withdrew from MA110.')).toBeInTheDocument();
-    expect(await screen.findByText('Withdrawn (W)')).toBeInTheDocument();
-  });
-
-  it('a retried drop with the same key returns the first answer, not a deadline error', async () => {
-    const viewer = {
-      personId: STUDENT,
-      displayName: '',
-      permissions: ['sis.enrolment.change_own'],
-    };
-    const first = await mockApi.changeCourse('ce-cs210', 'drop', viewer, 'key-drop');
-    const again = await mockApi.changeCourse('ce-cs210', 'drop', viewer, 'key-drop');
-    expect(again).toEqual(first);
-  });
-
-  it('offers no changes to a student who may only read their record', async () => {
-    open('/app/enrolment', STUDENT, ['sis.record.read_own']);
-    await screen.findByRole('checkbox', { name: /^Data Structures/ });
-    for (const c of [...screen.getAllByRole('checkbox'), ...screen.getAllByRole('radio')])
-      expect(c).toBeDisabled();
-    expect(screen.queryByRole('button', { name: /^Withdraw/ })).not.toBeInTheDocument();
-  });
-});
-
 describe('holds never remove access to earned records (FINF-07, FMS-08, REG-06)', () => {
-  it('a registration hold locks adding courses but the courses taken stay visible', async () => {
-    open('/app/enrolment', OTHER);
-    expect(await screen.findByText(/A hold stops new course choices/)).toBeInTheDocument();
-    expect(await screen.findByText('Web Development')).toBeInTheDocument();
-    for (const c of [...screen.getAllByRole('checkbox'), ...screen.getAllByRole('radio')])
-      expect(c).toBeDisabled();
-  });
-
   it('the holds page says what each hold stops and that records stay open', async () => {
     open('/app/holds', OTHER);
     expect(await screen.findByText('Overdue fees')).toBeInTheDocument();
@@ -429,7 +317,6 @@ describe('accessibility of the student portal screens', () => {
   const pages: [string, string, string][] = [
     ['profile', '/app/profile', 'Example Student'],
     ['programme', '/app/programme', 'Your programme'],
-    ['enrolment', '/app/enrolment', 'Enrol for Spring term 2027'],
     ['holds', '/app/holds', 'Holds on your account'],
     ['fees', '/app/fees', 'Fees and payments'],
     ['invoice', '/app/fees/inv-102', 'Invoice INV-2026-000102'],

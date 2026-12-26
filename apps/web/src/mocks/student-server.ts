@@ -8,36 +8,24 @@
 import type { Api, Viewer } from '@/lib/api';
 import type {
   CheckoutSession,
-  CourseEnrolment,
-  CourseOffering,
-  EnrolmentView,
   InvoiceState,
   PaymentPlan,
   StudentInvoice,
   StudentRecord,
 } from '@/lib/contracts/student';
 import { ApiError, FRIENDLY } from '@/lib/errors';
-import {
-  freshStudents,
-  offerings,
-  sessions,
-  type StoredEnrolment,
-  type StoredInvoice,
-  type StudentState,
-} from './student-data';
+import { freshStudents, type StoredInvoice, type StudentState } from './student-data';
 
 const delay = <T>(v: T, ms = 120) =>
   new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), ms));
 
 let students = freshStudents();
-let offeringSeats = new Map(offerings.map((o) => [o.id, o.taken]));
 let receiptCounter = 0;
 let clock: () => number = () => Date.now();
 
 /** Tests call this so one test's changes do not leak into the next. */
 export const resetStudentStore = () => {
   students = freshStudents();
-  offeringSeats = new Map(offerings.map((o) => [o.id, o.taken]));
   receiptCounter = 0;
 };
 
@@ -46,11 +34,8 @@ export const setStudentClock = (now: () => number) => {
   clock = now;
 };
 
-/** Needed to add, drop or withdraw; reading one's own record alone is not enough. */
-const CHANGE_OWN = 'sis.enrolment.change_own';
 /** The student's own-data permission; it also covers changing their own profile. */
 const OWN_RECORD = 'sis.record.read_own';
-const mayChange = (viewer: Viewer) => viewer.permissions.includes(CHANGE_OWN);
 const forbidden = () => new ApiError(403, FRIENDLY[403] ?? 'You cannot do this.');
 
 /**
@@ -77,13 +62,6 @@ const own = (viewer: Viewer): StudentState => {
   if (!s) throw notFound();
   return s;
 };
-
-const sessionOf = (id: string) => {
-  const s = sessions.find((x) => x.id === id);
-  if (!s) throw notFound();
-  return s;
-};
-const before = (iso: string) => clock() <= Date.parse(iso);
 
 /** Total of an invoice's lines with their tax, in exact integers. */
 const totalOf = (inv: StoredInvoice): bigint =>
@@ -126,78 +104,6 @@ const invoiceOf = (s: StudentState, id: string) => {
   return inv;
 };
 
-const blocksRegistration = (s: StudentState) => s.holds.some((h) => h.blocks.registration);
-const active = (s: StudentState, offeringId: string) =>
-  s.enrolments.find((e) => e.offeringId === offeringId && e.status === 'enrolled');
-
-const enrolmentActions = (
-  e: StoredEnrolment,
-  canChange = true,
-): CourseEnrolment['allowedActions'] => {
-  if (e.status !== 'enrolled' || !canChange) return [];
-  const ses = sessionOf(e.sessionId);
-  if (before(ses.dropUntil)) return ['drop'];
-  if (before(ses.withdrawUntil)) return ['withdraw'];
-  return [];
-};
-
-const showEnrolment = (e: StoredEnrolment, canChange = true): CourseEnrolment => {
-  const o = offerings.find((x) => x.id === e.offeringId);
-  if (!o) throw notFound();
-  return {
-    id: e.id,
-    sessionId: e.sessionId,
-    courseCode: o.courseCode,
-    courseTitle: o.courseTitle,
-    credits: o.credits,
-    section: e.section,
-    status: e.status,
-    allowedActions: enrolmentActions(e, canChange),
-    offeringId: o.id,
-    kind: o.kind,
-    schedule: o.schedule,
-    delivery: o.delivery,
-    liveClassesPerWeek: o.liveClassesPerWeek,
-  };
-};
-
-/** Why the student cannot add the offering now, or null when they can (CMS-SIS-03). */
-const whyNot = (s: StudentState, offeringId: string): string | null => {
-  const o = offerings.find((x) => x.id === offeringId);
-  if (!o) return 'This course is not open.';
-  if (blocksRegistration(s))
-    return 'A hold on your account stops new course choices. See your holds to clear it.';
-  if (!before(sessionOf(o.sessionId).addUntil))
-    return 'The add deadline for this course has passed.';
-  const missing = o.prerequisites.filter((p) => !s.passed.includes(p));
-  if (missing.length > 0)
-    return `You need to pass ${missing.join(' and ')} first. Ask your programme adviser if you think an exception applies.`;
-  if ((offeringSeats.get(o.id) ?? 0) >= o.capacity) return 'This course is full.';
-  return null;
-};
-
-const showOffering = (s: StudentState, id: string, canChange: boolean): CourseOffering => {
-  const o = offerings.find((x) => x.id === id);
-  if (!o) throw notFound();
-  const reason = whyNot(s, id);
-  return {
-    id: o.id,
-    sessionId: o.sessionId,
-    courseCode: o.courseCode,
-    courseTitle: o.courseTitle,
-    credits: o.credits,
-    schedule: o.schedule,
-    seatsLeft: Math.max(0, o.capacity - (offeringSeats.get(o.id) ?? 0)),
-    prerequisites: o.prerequisites,
-    allowedActions: reason || !canChange ? [] : ['add'],
-    notOpenReason: reason,
-    kind: o.kind,
-    delivery: o.delivery,
-    liveClassesPerWeek: o.liveClassesPerWeek,
-    adviserNote: o.adviserNote,
-  };
-};
-
 const showCheckout = (s: StudentState, sessionId: string): CheckoutSession => {
   const c = s.checkouts.find((x) => x.sessionId === sessionId);
   if (!c) throw notFound();
@@ -221,9 +127,6 @@ type StudentApi = Pick<
   | 'myRecord'
   | 'saveEmergencyContact'
   | 'myPrograms'
-  | 'myEnrolment'
-  | 'addCourse'
-  | 'changeCourse'
   | 'myHolds'
   | 'invoices'
   | 'invoice'
@@ -289,69 +192,6 @@ export const studentMockApi: StudentApi = {
   },
   myPrograms: async (viewer) => delay(own(viewer).programs),
 
-  myEnrolment: async (viewer) => {
-    const s = own(viewer);
-    const canChange = mayChange(viewer);
-    const view: EnrolmentView = {
-      sessions: sessions.map((x) => ({ ...x, addOpen: before(x.addUntil) })),
-      programCredits: s.programCredits,
-      // A dropped course leaves no record (CMS-SIS-03); a withdrawal stays and shows W.
-      enrolled: s.enrolments
-        .filter((e) => e.status !== 'dropped')
-        .map((e) => showEnrolment(e, canChange)),
-      offerings: offerings
-        // Only courses still open for adding, and none the student took, withdrew from or passed.
-        .filter((o) => before(sessionOf(o.sessionId).addUntil))
-        .filter((o) => !s.enrolments.some((e) => e.offeringId === o.id && e.status !== 'dropped'))
-        .map((o) => showOffering(s, o.id, canChange)),
-    };
-    return delay(view);
-  },
-  addCourse: async (offeringId, viewer, key) => {
-    const s = own(viewer);
-    if (!mayChange(viewer)) throw forbidden();
-    // A retried click with the same key returns the same enrollment (CMS-FIN-02 style replay).
-    const replay = s.enrolments.find((e) => e.key === key);
-    if (replay) return delay(showEnrolment(replay));
-    // No second active enrollment in one offering (OPS-06).
-    if (active(s, offeringId)) throw new ApiError(409, 'You are already taking this course.');
-    const reason = whyNot(s, offeringId);
-    if (reason) throw refuse(reason);
-    const o = offerings.find((x) => x.id === offeringId);
-    if (!o) throw notFound();
-    const created: StoredEnrolment = {
-      id: `ce-${s.enrolments.length + 1}-${o.courseCode.toLowerCase()}`,
-      sessionId: o.sessionId,
-      offeringId,
-      status: 'enrolled',
-      section: 'A',
-      key,
-    };
-    s.enrolments.push(created);
-    offeringSeats.set(o.id, (offeringSeats.get(o.id) ?? 0) + 1);
-    return delay(showEnrolment(created));
-  },
-  changeCourse: async (enrolmentId, action, viewer, key) => {
-    const s = own(viewer);
-    if (!mayChange(viewer)) throw forbidden();
-    // A retried drop or withdrawal returns the first answer instead of a deadline error.
-    const replay = replayOf<CourseEnrolment>(s, key, { enrolmentId, action });
-    if (replay) return delay(replay);
-    const e = s.enrolments.find((x) => x.id === enrolmentId);
-    if (!e) throw notFound();
-    if (!enrolmentActions(e).includes(action))
-      throw refuse(
-        action === 'drop'
-          ? 'The drop deadline has passed. You can still withdraw until the withdrawal deadline.'
-          : 'You cannot withdraw from this course now.',
-      );
-    e.status = action === 'drop' ? 'dropped' : 'withdrawn';
-    if (action === 'drop')
-      offeringSeats.set(e.offeringId, (offeringSeats.get(e.offeringId) ?? 1) - 1);
-    const shown = showEnrolment(e);
-    remember(s, key, { enrolmentId, action }, shown);
-    return delay(shown);
-  },
   myHolds: async (viewer) => delay(own(viewer).holds),
 
   invoices: async (viewer) => {

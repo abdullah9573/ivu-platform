@@ -44,6 +44,7 @@ import { createApplicationsApi } from './api-applications';
 import { createCentreApi } from './api-centre';
 import { createApplicantApi } from './api-applicant';
 import { createPilotApi } from './api-pilot';
+import { createSelfServicesApi } from './api-self-services';
 import { createStudentApi } from './api-student';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
 import type * as fr from '@/features/franchise/model';
@@ -331,14 +332,9 @@ const route = (name: string): string => {
   return name;
 };
 /**
- * A read of the caller's own data. The viewer is in the signature for the mock server only: the
- * real API knows the student from the token, so nothing about the viewer is sent.
+ * A read of one item of the caller's own data, found by id. The viewer is in the signature for
+ * the mock server only: the real API knows the student from the token.
  */
-const ownRead =
-  <T>(path: string): ((viewer: Viewer) => Promise<T>) =>
-  () =>
-    http<T>(path);
-/** The same for one item of the caller's own data, found by id. */
 const ownReadOf =
   <T>(path: (id: string) => string): ((id: string, viewer: Viewer) => Promise<T>) =>
   (id) =>
@@ -421,22 +417,6 @@ export const liveApi = {
   grades: () => http<fx.Grade[]>('/students/me/grades'),
   // Student self-service (Milestone 1 task 44). Every path is under /students/me: the API takes the
   // student from the token, and anything outside the caller's own record answers 404 (CMS-SIS-01).
-  // TODO(M1-44): switch to contract when task 29 lands (course enrollment).
-  myEnrolment: ownRead<st.EnrolmentView>('/students/me/course-enrollments'),
-  /** Adds a course. The server checks deadlines, prerequisites, seats and holds. */
-  addCourse: (offeringId: string, _viewer: Viewer, key: string) =>
-    post<st.CourseEnrolment>('/students/me/course-enrollments', key, { offeringId }),
-  /** Drops or withdraws. The server decides which one the date allows. */
-  changeCourse: (
-    enrolmentId: string,
-    action: st.CourseEnrolmentAction,
-    _viewer: Viewer,
-    key: string,
-  ) =>
-    post<st.CourseEnrolment>(
-      `/students/me/course-enrollments/${seg(enrolmentId)}/${route(action)}`,
-      key,
-    ),
   // TODO(M1-44): switch to contract when task 31 lands (hosted checkout sessions).
   /** Opens a hosted checkout session; card details never reach IVU (CMS-FIN-02). */
   startCheckout: (
@@ -694,6 +674,7 @@ export const liveApi = {
   ...createCentreFinanceApi({ http, seg, tenantOf }),
   ...createStaffRecordApi({ http, recordId }),
   ...createStudentApi({ http, recordId }),
+  ...createSelfServicesApi({ http, post, recordId }),
   ...createApplicationsApi({ http, post, recordId, tenantOf }),
   /** Sends a file's bytes to storage with its presigned POST (the configured origin only). */
   sendToStorage,
