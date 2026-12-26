@@ -1,6 +1,7 @@
 'use client';
 
 import type { MenuCount, NavEntry } from '@/features/auth/portals';
+import { useWaitingApplications } from '@/features/hq/network-data';
 import { showLaterPhaseData } from '@/features/later-phase/laterPhase';
 import {
   useEvents,
@@ -33,9 +34,9 @@ export function useMenuCounts(menu: readonly NavEntry[]): MenuCounts {
   const centre = useFranchiseLaterPhase(
     sample && (has('franchise.support') || has('franchise.compliance')),
   );
-  // Pilot data, read only by a person whose menu holds Franchises, from the same list the
-  // applications page reads (never the network overview's figures).
-  const applications = useRows('franchise-applications', has('hq.applications'));
+  // Pilot data, read only by a person whose menu holds Franchises, from the real applications
+  // list filtered by status (`GET /v1/franchise-applications?status=`), shared with the HQ home.
+  const applications = useWaitingApplications(has('hq.applications'));
 
   const counts: MenuCounts = {};
   const set = (key: MenuCount, value: number | undefined) => {
@@ -49,10 +50,7 @@ export function useMenuCounts(menu: readonly NavEntry[]): MenuCounts {
   set('franchise.support', centre.data?.dashboard.openTickets);
   const audit = centre.data?.compliance.audit;
   set('franchise.compliance', audit ? audit.total - audit.done : undefined);
-  set(
-    'hq.applications',
-    applications.data?.filter((r) => r.status === 'Ready for decision').length,
-  );
+  set('hq.applications', applications.data?.count);
   return counts;
 }
 
@@ -65,5 +63,5 @@ export const COUNT_WORDS: Record<MenuCount, string> = {
   'franchise.leads': 'new',
   'franchise.support': 'open',
   'franchise.compliance': 'to do',
-  'hq.applications': 'ready to decide',
+  'hq.applications': 'waiting for review',
 };

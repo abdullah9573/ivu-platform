@@ -18,6 +18,7 @@ import {
   EquivalenceQueuePage,
 } from '@/features/staff/EquivalenceLettersPage';
 import { FinanceOfficePage } from '@/features/staff/FinanceOfficePage';
+import { FranchisesPage } from '@/features/hq/FranchisesPage';
 import { FranchiseApplicationsPage } from '@/features/hq/FranchiseApplicationsPage';
 import { NotificationsPage } from '@/features/student/NotificationsPage';
 import { QueryState } from '@/lib/QueryState';
@@ -113,6 +114,7 @@ export function SectionPage() {
   )
     return <NotificationsPage />;
   if (pathname === '/hq/applications') return <FranchiseApplicationsPage />;
+  if (pathname === '/hq/contracts') return <FranchisesPage />;
   const spec = PAGES[pathname];
   if (spec) return <ResourcePage spec={spec} locked={actionsLocked(pathname)} />;
   if (pathname === '/hq/territories') return <TerritoriesPage />;

@@ -12,6 +12,7 @@ import {
   type DueDiligenceCheckType,
   type FranchiseAgreement,
   type FranchiseApplicationPage,
+  type FranchiseApplicationStatus,
   type FranchiseApplicationReview,
   type GrantTerritoryRightRequest,
   type Lead,
@@ -28,6 +29,7 @@ import {
   type RejectFranchiseApplicationRequest,
   type WithdrawAgreementVersionRequest,
 } from '@ivu/contracts';
+import { createHqNetworkApi } from './api-hq-network';
 import { createCentreApi } from './api-centre';
 import { createPilotApi } from './api-pilot';
 import { createStudentApi } from './api-student';
@@ -36,7 +38,6 @@ import type * as fr from '@/features/franchise/model';
 import type * as fx from '@/mocks/fixtures';
 import type * as pd from '@/mocks/portal-data';
 import type * as sm from '@/mocks/summaries';
-import type * as md from '@/mocks/more-data';
 import type * as hq from '@/features/hq/model';
 import type * as sf from '@/features/staff/model';
 import type * as st from './contracts/student';
@@ -550,20 +551,23 @@ export const liveApi = {
     post<{ endsAt: string; secondsLeft: number }>(`/assessments/${seg(id)}/attempts`, key),
   submitExam: (id: string, answers: Record<string, string>, key: string) =>
     post<{ receipt: string }>(`/assessments/${seg(id)}/submissions`, key, { answers }),
-  detail: (kind: 'application' | 'contract', id: string, tenantId: string) =>
-    http<md.Detail>(
-      kind === 'application'
-        ? `/franchise-applications/${recordId(id)}`
-        : tenantPath(tenantId, `/contracts/${recordId(id)}`),
-    ),
-  territories: (tenantId: string) => http<pd.TerritoryNode[]>(tenantPath(tenantId, '/territories')),
 
   // HQ franchise network (Milestone 1 task 42; tasks 19 and 20 contracts).
   /** Franchise applications waiting for HQ review or already decided (task 19). */
-  hqFranchiseApplications: (_viewer: Viewer, cursor?: string) =>
-    http<FranchiseApplicationPage>(
-      `/franchise-applications${cursor ? `?cursor=${seg(cursor)}` : ''}`,
-    ),
+  hqFranchiseApplications: (
+    _viewer: Viewer,
+    cursor?: string,
+    status?: FranchiseApplicationStatus,
+  ) => {
+    // With a status, one page of the largest size: the HQ home and menu count only count it.
+    const query = [
+      cursor ? `cursor=${seg(cursor)}` : '',
+      status ? `status=${seg(status)}&limit=100` : '',
+    ].filter(Boolean);
+    return http<FranchiseApplicationPage>(
+      `/franchise-applications${query.length ? `?${query.join('&')}` : ''}`,
+    );
+  },
   /** One franchise application with its owners, documents and due-diligence checks (task 19). */
   hqFranchiseApplication: (_viewer: Viewer, id: string) =>
     http<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}`),
@@ -683,6 +687,7 @@ export const liveApi = {
     ),
   ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
   ...createCentreApi({ http, post, recordId, tenantOf }),
+  ...createHqNetworkApi({ http, seg, recordId }),
   ...createStudentApi({ http, recordId }),
 
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
