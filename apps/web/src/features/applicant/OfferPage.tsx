@@ -60,7 +60,12 @@ function OfferReply({ offer, app }: { offer: Offer; app: Application | undefined
     setFailed(null);
     try {
       // The same key on a retry returns the first answer, so a double click accepts once (task 27).
-      const result = await api.replyToOffer(offer.id, choice, keyFor([offer.id, choice]));
+      const result = await api.replyToOffer(
+        offer.applicationId,
+        offer.id,
+        choice,
+        keyFor([offer.id, choice]),
+      );
       // Only the list: refreshing this page's own query would replace the confirmation.
       await client.invalidateQueries({ queryKey: ['applicant', 'applications'] });
       setDone(result);
@@ -103,7 +108,8 @@ function OfferReply({ offer, app }: { offer: Offer; app: Application | undefined
             </h1>
           )}
           <p className="applicant-intro">
-            {offer.programmeTitle}, starting {offer.intakeLabel}. Application{' '}
+            {offer.programmeTitle}
+            {offer.intakeLabel ? `, starting ${offer.intakeLabel}` : ''}. Application{' '}
             {offer.applicationNumber}.
           </p>
           {done ? (

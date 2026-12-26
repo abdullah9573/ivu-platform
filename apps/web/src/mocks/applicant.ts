@@ -496,7 +496,12 @@ export const applicantMock = {
     if (!hit) throw notFound();
     return offerView(hit.offer);
   },
-  replyToOffer: async (offerId: string, reply: 'accept' | 'decline', key: string) => {
+  replyToOffer: async (
+    _applicationId: string,
+    offerId: string,
+    reply: 'accept' | 'decline',
+    key: string,
+  ) => {
     await delay(null, 150);
     const hit = store.offers.get(offerId);
     if (!hit || hit.owner !== registeredCaller()) throw notFound();

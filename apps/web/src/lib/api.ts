@@ -37,6 +37,7 @@ import {
 } from '@ivu/contracts';
 import { createStaffRecordApi } from './api-staff-record';
 import { createCentreApi } from './api-centre';
+import { createApplicantApi } from './api-applicant';
 import { createPilotApi } from './api-pilot';
 import { createStudentApi } from './api-student';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
@@ -368,6 +369,17 @@ const listRows: (resource: string, viewer: Viewer) => Promise<pd.ListRow[]> = (r
 // Decisions 17). The person's own routes (/v1/me, /students/me/...) and the public routes do not.
 // The route names after the tenant are the web app's proposals until each backend task defines
 // its routes (docs/screen-data.md).
+/** A public catalog entry, or null once it is no longer published (the applicant's own pages). */
+const catalogEntryOrNull = async (id: string): Promise<PublicCatalogEntryDetail | null> => {
+  if (!UUID.test(id)) return null;
+  try {
+    return await publicCall<PublicCatalogEntryDetail>(`/public/catalog/${id}`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+};
+
 /**
  * The calls the screens make against the real API. The mock server implements the same list.
  * Exported for tests; screens use `api`.
@@ -469,10 +481,6 @@ export const liveApi = {
   /** Creates the signed-in person (task 2). Idempotent by itself: no Idempotency-Key. */
   register: (body: ap.RegisterPersonRequest) =>
     http<ap.RegisteredPerson>('/registrations', { method: 'POST', body: JSON.stringify(body) }),
-  /** The signed-in applicant's own applications. */
-  myApplications: () => http<ap.Application[]>('/me/applications'),
-  /** One of the signed-in applicant's applications. */
-  myApplication: (id: string) => http<ap.Application>(`/me/applications/${seg(id)}`),
   /**
    * Starts a draft from a public catalog entry; the server takes the intake and the handling
    * franchise from the entry (TODO(M1-24): the task 24 contract confirms the body). The draft
@@ -505,11 +513,6 @@ export const liveApi = {
   /** Submits the draft. The server checks it is complete and the intake is open (CMS-ADM-02). */
   submitApplication: (id: string, key: string) =>
     post<ap.Application>(`/me/applications/${seg(id)}/submit`, key),
-  /** The offer on one of the applicant's applications. */
-  offer: (applicationId: string) => http<ap.Offer>(`/me/applications/${seg(applicationId)}/offer`),
-  /** Accepts or declines an offer. Only these two: staff alone manage the waiting list. */
-  replyToOffer: (offerId: string, reply: 'accept' | 'decline', key: string) =>
-    post<ap.Offer>(`/me/offers/${seg(offerId)}/${reply === 'accept' ? 'accept' : 'decline'}`, key),
   /** Appeals the decision on an application, with the applicant's grounds (CMS-ADM-04). */
   appealDecision: (applicationId: string, body: ap.AppealRequest, key: string) =>
     post<ap.Application>(`/me/applications/${seg(applicationId)}/appeals`, key, body),
@@ -694,6 +697,7 @@ export const liveApi = {
     ),
   ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
   ...createCentreApi({ http, post, recordId, tenantOf }),
+  ...createApplicantApi({ http, post, recordId, catalogEntry: catalogEntryOrNull }),
   ...createStaffRecordApi({ http, recordId }),
   ...createStudentApi({ http, recordId }),
 

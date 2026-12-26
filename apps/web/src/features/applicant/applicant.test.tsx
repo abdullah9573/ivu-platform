@@ -417,7 +417,7 @@ describe('offer reply (CMS-ADM-04, task 27)', () => {
 
   it('a declined offer ends the application for good (owner decision 2026-12-22)', async () => {
     signInAs('student', { personId: 'p-applicant', permissions: [APPLY_PERMISSION] });
-    await mockApi.replyToOffer('o-3f9a2c', 'decline', 'decline-key');
+    await mockApi.replyToOffer('a-3f9a2c', 'o-3f9a2c', 'decline', 'decline-key');
     const app = await mockApi.myApplication('a-3f9a2c');
     expect(app.status).toBe('declined');
     expect(app.allowedActions).toEqual([]);
@@ -428,10 +428,12 @@ describe('offer reply (CMS-ADM-04, task 27)', () => {
 
   it('a second acceptance with the same key returns the first result', async () => {
     signInAs('student', { personId: 'p-applicant', permissions: [APPLY_PERMISSION] });
-    const first = await mockApi.replyToOffer('o-3f9a2c', 'accept', 'same-key');
-    const again = await mockApi.replyToOffer('o-3f9a2c', 'accept', 'same-key');
+    const first = await mockApi.replyToOffer('a-3f9a2c', 'o-3f9a2c', 'accept', 'same-key');
+    const again = await mockApi.replyToOffer('a-3f9a2c', 'o-3f9a2c', 'accept', 'same-key');
     expect(again).toEqual(first);
-    await expect(mockApi.replyToOffer('o-3f9a2c', 'decline', 'other-key')).rejects.toMatchObject({
+    await expect(
+      mockApi.replyToOffer('a-3f9a2c', 'o-3f9a2c', 'decline', 'other-key'),
+    ).rejects.toMatchObject({
       status: 409,
     });
   });
