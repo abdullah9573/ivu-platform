@@ -46,9 +46,12 @@ const seedNotices = (): InAppNotification[] => [
 
 const seedPrefs = (): NotificationPreferences => ({
   topics: [
+    // The API's topic codes (task 59); the pilot marks every topic mandatory, the preview keeps two
+    // optional so switching a channel can be tried.
+    { topic: 'academic_record', mandatory: true, channels: { email: true, in_app: true } },
     { topic: 'account_security', mandatory: true, channels: { email: true, in_app: true } },
-    { topic: 'classes_and_exams', mandatory: false, channels: { email: true, in_app: true } },
-    { topic: 'fees_and_payments', mandatory: false, channels: { email: true, in_app: true } },
+    { topic: 'admissions', mandatory: false, channels: { email: true, in_app: true } },
+    { topic: 'payments', mandatory: false, channels: { email: true, in_app: true } },
   ],
 });
 

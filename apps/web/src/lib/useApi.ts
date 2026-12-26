@@ -74,8 +74,6 @@ export const useMyRecord = () => useOwnQuery(['record'], (v) => api.myRecord(v))
 /** The programs the student studies. */
 export const useMyPrograms = (enabled = true) =>
   useOwnQuery(['programs'], (v) => api.myPrograms(v), { enabled });
-/** Sessions, the courses taken and the courses that could be added. */
-export const useMyEnrolment = () => useOwnQuery(['enrolment'], (v) => api.myEnrolment(v));
 /** Active holds on the student's account. */
 export const useMyHolds = () => useOwnQuery(['holds'], (v) => api.myHolds(v));
 /** The student's issued invoices. */

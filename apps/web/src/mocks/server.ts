@@ -12,6 +12,7 @@ import { applicationsMockApi, resetApplicationsStore } from './applications-serv
 import { centreMockApi, resetCentreStore } from './centre-server';
 import { hqNetworkMockApi } from './hq-network-server';
 import { centreFinanceMockApi } from './centre-finance-server';
+import { resetSelfServicesStore, selfServicesMockApi } from './self-services-server';
 import { staffRecordMockApi } from './staff-record-server';
 import { filesMockApi, resetFilesStore } from './files-server';
 import { offersMockApi } from './offers-server';
@@ -164,6 +165,7 @@ export const resetMockStore = () => {
   resetCentreStore();
   resetApplicationsStore();
   resetFilesStore();
+  resetSelfServicesStore();
   resetCatalogMockStore();
 };
 
@@ -396,6 +398,7 @@ export const mockApi: Api = {
   ...hqNetworkMockApi,
   ...centreFinanceMockApi,
   ...staffRecordMockApi,
+  ...selfServicesMockApi,
   ...applicationsMockApi,
   ...offersMockApi,
   ...filesMockApi,

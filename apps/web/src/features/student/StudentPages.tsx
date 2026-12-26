@@ -348,7 +348,7 @@ export function CoursesPage() {
       <h1>My courses</h1>
       <div>
         <span className="row">
-          <Button href="/app/enrolment">Add or drop courses</Button>
+          <Button href="/app/enrolment">Your enrolment</Button>
           <Button href="/app/courses/discussions">Open discussions</Button>
           <Button href="/app/courses/labs">Open virtual labs</Button>
           <Button href="/app/courses/library">Open the library</Button>
@@ -359,8 +359,8 @@ export function CoursesPage() {
           list.length === 0 ? (
             <EmptyState
               title="You are not enrolled yet"
-              text="Choose your courses to get started."
-              actionLabel="Choose courses"
+              text="Your programme team adds your courses; you can see them under Enrolment."
+              actionLabel="Open enrolment"
               href="/app/enrolment"
             />
           ) : (
@@ -479,21 +479,6 @@ export function TutorPage() {
         </Button>
         <Button>Ask a person instead</Button>
       </div>
-    </>
-  );
-}
-
-/** Ways to reach a person. */
-export function HelpPage() {
-  return (
-    <>
-      <h1>Help</h1>
-      <EmptyState
-        title="No open requests"
-        text="Questions about fees, courses or access go to our support team."
-        actionLabel="Contact support"
-        href="/app/help"
-      />
     </>
   );
 }

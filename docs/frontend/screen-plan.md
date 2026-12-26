@@ -105,10 +105,10 @@ Columns: **ID**, **screen and route**, **who** (role from the role catalog), **w
 | STU-02 | My programme `/app/programme` | Student | Programme, cohort, awarding body disclosure | CMS-SIS-01, HEF-03 | None: design system + 03-08 | `GET /students/me` | Ready (rewire) |
 | STU-03 | Profile and settings `/app/profile` | Student | Profile, emergency contact, accessibility settings, own accommodations | CMS-SIS-01, NFR-06 | 03-08 | `GET /students/me`, `GET/PUT /me/emergency-contact`, `GET /students/me/accommodations` | Ready (rewire) |
 | STU-04 | Academic history (tab of `/app/programme`) | Student | Programmes, courses, transfer credit | CMS-SIS-01, HEF-02 | None: design system + 03-04 | `GET /students/me/academic-history` | Ready |
-| STU-05 | Enrolment `/app/enrolment` | Student | Registered courses, waitlist, overrides (read); add and drop | CMS-SIS-03 | 03-09 | Read: `GET /students/me/registration`. Self add/drop: no student route | Ready (read only; add/drop needs a backend task) |
+| STU-05 | Enrolment `/app/enrolment` | Student | Registered courses, waitlist, overrides (read); add and drop | CMS-SIS-03 | 03-09 | Read: `GET /students/me/registration`. Drop and withdraw: `POST /students/me/course-enrollments/{id}/drop`, `/withdrawal` (task 29b). Add: no route lists the offerings open to the student | Done (read, drop, withdraw; add waits for the offerings list, live-test batch 2) |
 | STU-06 | Holds `/app/holds` | Student | Holds and what clears them | CMS-SIS-03 | None: design system + 03-17 | `holds` in `GET /students/me/registration` | Ready (rewire) |
-| STU-07 | Requests `/app/requests` | Student | Enrolment letters, own transfers, tickets | CMS-SIS-06, OPS-06, CMS-SVC-02 | 03-17 | `/students/me/enrolment-letters*`, `GET /students/me/transfers`, `/me/tickets*` | Ready (letters part done) |
-| STU-08 | Help and support `/app/help` | Student | Help topics, ticket, accessibility request, complaint, report a concern | CMS-SVC-02, REG-04 | 03-12 | `/me/tickets*`, `/me/safeguarding-reports` (PR #147) | Ready |
+| STU-07 | Requests `/app/requests` | Student | Enrolment letters, own transfers, tickets | CMS-SIS-06, OPS-06, CMS-SVC-02 | 03-17 | `/students/me/enrolment-letters*`, `GET /students/me/transfers`, `/me/tickets*` | Letters and tickets are on STU-08 for now (live-test batch 2); own transfers still to do |
+| STU-08 | Help and support `/app/help` | Student | Help topics, ticket, accessibility request, complaint, report a concern | CMS-SVC-02, REG-04 | 03-12 | `/me/tickets*`, `/me/safeguarding-reports` (PR #147), `/students/me/enrolment-letters*` | Done (live-test batch 2: requests with replies and withdrawal, a complaint about the own centre to HQ, enrolment letters, a safeguarding concern) |
 | STU-09 | Fees and payments `/app/fees` | Student | Invoices, balance, plan, payment history | CMS-FIN-01, CMS-FIN-02 | 03-05, 08-08 | No student read of own invoices, payments or plan | Wait: needs a backend task |
 | STU-10 | Invoice and pay `/app/fees/[id]`, `/app/fees/return` | Student | Award disclosure, hosted checkout, result | CMS-FIN-02, HEF-03 | 03-05 | `POST /students/me/invoices/{id}/checkout-sessions`, `GET /students/me/checkout-sessions/{id}`; invoice read missing | Wait: needs a backend task |
 | STU-11 | Timetable `/app/timetable` | Student | Calendar in local time, reminders, attendance | LMS-CLASS-05 | 03-16 | M2-28 | Wait: M2-28 |
@@ -376,7 +376,7 @@ Screens marked Done need no package. Each package lists its screens and a done-w
 
 - [ ] Small cohorts are suppressed in shared reports; survey answers never show identity.
 
-**FE-18: Screens that need a backend task not yet planned.** Screens: STU-05 (add and drop), RGY-10, CEN-08, HQ-01, HQ-37. Start each one only after the owner plans its backend task (section 5.2).
+**FE-18: Screens that need a backend task not yet planned.** Screens: STU-05 (add: the offerings list), RGY-10, CEN-08, HQ-01, HQ-37. Start each one only after the owner plans its backend task (section 5.2).
 
 ### 4.4 On hold
 
@@ -427,7 +427,7 @@ Screens marked Done need no package. Each package lists its screens and a done-w
 The owner can plan these. Items 1 to 7 block screens the pilot or Milestone 2 could otherwise ship.
 
 1. **Student's own invoices, payment history and payment plan** (CMS-FIN-01, CMS-FIN-02): only checkout routes exist; the invoice routes need the finance read code. Blocks STU-09 and STU-10.
-2. **Student self-service add, drop and withdraw, and the list of offerings open to the student** (CMS-SIS-03): every registration change and the offerings list need `sis.record.manage` on HQ. Design 03-09 shows the student enrolling. Blocks part of STU-05.
+2. **The list of offerings open to the student, for a self-service add** (CMS-SIS-03): drop and withdraw have student routes since task 29b; the offerings list still needs `sis.record.manage` on HQ. Design 03-09 shows the student enrolling. Blocks the add part of STU-05.
 3. **Staff student search or list** (CMS-SIS-01) in the registrar's and franchise staff's scope. Blocks RGY-10.
 4. **HQ network summary** (OPS-01, FMS-08): one read for the network overview. M2-57 and M2-60 may cover the metrics; confirm. Blocks HQ-01.
 5. **Franchise-side read of its own agreement and renewal items** (FMS-06, FMS-10): `franchise_admin` holds `franchise.agreement.read`, but no route uses it. Blocks CEN-08.
