@@ -270,8 +270,18 @@ export const privacyFileSchema = z.strictObject({
           versionNo: positive,
           locale: z.string().regex(/^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/),
           countryCode: countryCode.nullable(),
-          /** The notice text (core.files, task 6); required once published. */
+          /** The notice text, `refdata/files/<fileId>.txt` (fixtures: `refdata/fixtures/files/`); required once published. */
           fileId: id.nullable(),
+          /**
+           * SHA-256 of the text file `files/<fileId>.txt`, so the reviewed JSON pins the exact
+           * text an applicant reads; required once published (click-through pass 2026-12-26).
+           * Optional in the schema, so files written before it keep their data hash.
+           */
+          textSha256: z
+            .string()
+            .regex(/^[0-9a-f]{64}$/)
+            .nullable()
+            .optional(),
           effectiveFrom: date,
           status: z.enum(['published', 'retired']),
           purposes: z.array(code).min(1),

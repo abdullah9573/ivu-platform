@@ -44,6 +44,7 @@ import {
   auditReaderDatabaseSettings,
   createDatabaseClients,
   createPersonalDataKeyStore,
+  fixturesAllowed,
   loadCallerAccess,
   type AlertSink,
   type AppConfig,
@@ -316,7 +317,10 @@ function recordsAndServicesModules(config: AppConfig, options: AppModuleOptions,
     }),
     // Data-subject requests, legal holds and retention (Milestone 1 task
     // 46), with the same key store (exports decrypt, erasure destroys).
-    PrivacyModule.forRoot({ keyStore }),
+    PrivacyModule.forRoot({
+      keyStore,
+      fixtureNoticeTexts: fixturesAllowed(config.NODE_ENV),
+    }),
     // The safeguarding report route (Milestone 1 task 45, go-live gate
     // (b)), with the same key store (case envelopes and reporter HMACs).
     ServicesModule.forRoot({

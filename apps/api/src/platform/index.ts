@@ -202,3 +202,6 @@ export type {
   WorkerRuntimeDependencies,
   WorkerSchedule,
 } from './worker/worker-runtime.js';
+export { readNoticeText, NOTICE_TEXT_MAX_BYTES } from './refdata/notice-text.js';
+export { fixturesAllowed } from './refdata/refdata-files.js';
+export type { NoticeTextOptions } from './refdata/notice-text.js';

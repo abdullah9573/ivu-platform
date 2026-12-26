@@ -4,6 +4,7 @@ import { configureApiAuth, liveApi } from './api';
 const APP = '01a2afbf-b3dd-7a2b-8d50-26938178f9aa';
 const FILE = '01a2afca-cb7e-7472-b1db-2331ce678f3e';
 const UPLOAD = 'http://localhost:4566/ivu-local-files';
+const NOTICE = '01a2af00-0000-7000-8000-00000000000a';
 
 /** A contract-shaped draft (only what the mapping reads). */
 const application = {
@@ -44,6 +45,24 @@ function stubFetch() {
         { status: 201 },
       );
     if (u.endsWith(`/v1/me/files/${FILE}/complete`)) return Response.json({ id: FILE });
+    if (u.endsWith(`/v1/me/applications/${APP}/privacy-notice`) && init?.method === undefined)
+      return Response.json({
+        noticeVersionId: NOTICE,
+        title: 'Example notice',
+        versionNo: 2,
+        locale: 'en',
+        effectiveFrom: '2027-01-01',
+        fileId: null,
+      });
+    if (u.endsWith(`/v1/public/privacy-notices/${NOTICE}`))
+      return Response.json({
+        noticeVersionId: NOTICE,
+        title: 'Example notice',
+        versionNo: 2,
+        locale: 'en',
+        effectiveFrom: '2027-01-01',
+        text: 'Example text, fake.',
+      });
     if (u.includes('/v1/public/catalog/')) return new Response(null, { status: 404 });
     void init;
     return Response.json(application);
@@ -123,6 +142,33 @@ describe('the applicant draft on the real routes (task 6 and task 24)', () => {
       noticeVersionId: '01a2af00-0000-7000-8000-00000000000a',
       rowVersion: 3,
     });
+  });
+
+  it('reads the full text of the notice version it asks the applicant to accept', async () => {
+    stubFetch();
+    expect(await liveApi.consentNotice(APP)).toEqual({
+      noticeVersionId: NOTICE,
+      title: 'Example notice',
+      versionNo: 2,
+      text: 'Example text, fake.',
+    });
+  });
+
+  it('fails the whole notice when its published text cannot be read', async () => {
+    const mock = stubFetch();
+    mock.mockImplementation(async (url: RequestInfo | URL) =>
+      String(url).includes('/v1/public/privacy-notices/')
+        ? new Response(null, { status: 404 })
+        : Response.json({
+            noticeVersionId: NOTICE,
+            title: 'Example notice',
+            versionNo: 2,
+            locale: 'en',
+            effectiveFrom: '2027-01-01',
+            fileId: null,
+          }),
+    );
+    await expect(liveApi.consentNotice(APP)).rejects.toMatchObject({ status: 404 });
   });
 
   it('removes a document with DELETE', async () => {

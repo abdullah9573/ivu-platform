@@ -11,6 +11,7 @@ import type {
   FileRecord,
   FileUpload,
   PublicCatalogEntryDetail,
+  PublicPrivacyNotice,
 } from '@ivu/contracts';
 import { applicationOf, offerOf } from '@/features/applicant/adapters';
 import type * as ap from '@/features/applicant/contracts';
@@ -22,6 +23,8 @@ interface ApplicantHelpers extends Pick<PilotHttpHelpers, 'http' | 'post' | 'pat
   catalogEntry: (id: string) => Promise<PublicCatalogEntryDetail | null>;
   /** A DELETE with an idempotency key. */
   del: <T>(path: string, key: string) => Promise<T>;
+  /** A published privacy notice version with its text (public, no sign-in). */
+  publicNotice: (noticeVersionId: string) => Promise<PublicPrivacyNotice>;
   /** Sends a file's bytes to storage with its presigned POST. */
   sendToStorage: (upload: FileUpload['upload'], file: Blob) => Promise<void>;
 }
@@ -95,7 +98,7 @@ export function createApplicantApi(helpers: ApplicantHelpers) {
 
 /** The draft's own commands: start, save, documents, the privacy notice and submitting. */
 function createDraftCalls(
-  { http, post, patch, recordId, del, sendToStorage }: ApplicantHelpers,
+  { http, post, patch, recordId, del, sendToStorage, publicNotice }: ApplicantHelpers,
   base: (id: string) => string,
   shown: (app: Application) => Promise<ap.Application>,
 ) {
@@ -145,7 +148,15 @@ function createDraftCalls(
     /** The privacy notice version this application asks the applicant to accept. */
     consentNotice: async (id: string): Promise<ap.ConsentNotice> => {
       const n = await http<ApplicationPrivacyNotice>(`${base(id)}/privacy-notice`);
-      return { noticeVersionId: n.noticeVersionId, title: n.title, versionNo: n.versionNo };
+      // The text of exactly that version, from the public notice route (GDPR Art. 13): without
+      // it the applicant cannot accept, so a failed read fails the whole notice.
+      const published = await publicNotice(n.noticeVersionId);
+      return {
+        noticeVersionId: n.noticeVersionId,
+        title: n.title,
+        versionNo: n.versionNo,
+        text: published.text,
+      };
     },
     /** Records on the application the notice version the applicant read (task 24; no consent event). */
     giveConsent: async (id: string, noticeVersionId: string, rowVersion: number, key: string) =>

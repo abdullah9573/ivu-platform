@@ -396,3 +396,8 @@
     white-space: normal;
   }
 }
+
+/* Notice paragraphs keep the line breaks of the published text. */
+.applicant-notice p {
+  white-space: pre-line;
+}

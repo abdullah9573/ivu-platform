@@ -180,6 +180,8 @@ export interface ConsentNotice {
   noticeVersionId: string;
   title: string;
   versionNo: number;
+  /** The version's full text, as published; paragraphs are separated by blank lines. */
+  text: string;
 }
 
 // TODO(M1-40): switch to contract when task 27 lands. Shaped by data model 2.6 `offers` and

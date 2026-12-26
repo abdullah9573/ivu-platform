@@ -20,6 +20,7 @@ import {
   type LeadForm,
   type LeadPage,
   type Membership as StaffMembership,
+  type PublicPrivacyNotice,
   type PublicCatalogEntryDetail,
   type PublicCatalogFilters,
   type PublicCatalogPage,
@@ -685,6 +686,8 @@ export const liveApi = {
     del,
     recordId,
     sendToStorage,
+    publicNotice: (id: string) =>
+      publicCall<PublicPrivacyNotice>(`/public/privacy-notices/${recordId(id)}`),
     catalogEntry: catalogEntryOrNull,
   }),
   ...createHqNetworkApi({ http, seg, recordId }),
