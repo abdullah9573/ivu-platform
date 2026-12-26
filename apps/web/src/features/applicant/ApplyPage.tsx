@@ -17,6 +17,7 @@ import { ApiError } from '@/lib/errors';
 import { formatDateTime, formatMinor, formatTime } from '@/lib/format';
 import { QueryState } from '@/lib/QueryState';
 import { useParams } from '@/lib/router';
+import { sha256Hex } from '@/features/files/useTenantUpload';
 import { countryChoices } from './countries';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { usePublicCatalogEntry } from '@/lib/useApi';
@@ -119,11 +120,6 @@ const emptyAnswers = (): FormAnswers => ({
   highestQualification: '',
   alternativeVerification: null,
 });
-
-async function sha256Hex(file: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 /** A document's check state as a word (Design principle 5). */
 function DocumentState({ doc }: { doc: ApplicationDocument }) {

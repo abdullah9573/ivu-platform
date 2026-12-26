@@ -107,7 +107,7 @@ In real-API mode these calls answer 404 (or the page shows its later-phase empty
 
 - Staff home `GET /v1/tenants/{t}/staff/summary`.
 - Student portal: `GET /v1/students/me/record`, `courses`, `courses/{id}`, `grades`, `calendar`, `up-next`, `holds`, `program-enrollments`, `emergency-contact`. The API has `GET /v1/students/me`, `/registration`, `/academic-history` and others instead.
-- Applicant pages: `POST /v1/me/applications/{id}/consent`, `/offer`, `/documents/{id}/complete`, `/documents/{id}/remove`, and `GET /v1/intakes/form`.
+- Intake form choices: `GET /v1/tenants/{t}/intakes/form`.
 - Others: `GET /v1/memberships`, `/appeals/{id}`, `/moderation/items`.
 - Students' and applicants' menus are empty: the web app reads only `access` from `GET /v1/me`, not `selfPermissions` (`TODO(M1-37b)` in `apps/web/src/features/auth/identity.ts`).
 - Staff lists show "staff member …" where the API returns no display name for the viewer.

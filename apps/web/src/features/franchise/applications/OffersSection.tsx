@@ -72,7 +72,8 @@ function OfferBlock(p: { view: StaffOffersView; offer: Offer; open: (o: Open) =>
             <li key={c.id}>
               <span>{CONDITION[c.code]}</span>
               <span>{word(c)}</span>
-              {live && c.status === 'pending' && can('decide_condition') ? (
+              {/* A deposit is met only by its payment or an HQ waiver (M2-5): no result here. */}
+              {live && c.status === 'pending' && c.code !== 'deposit' && can('decide_condition') ? (
                 <Button onClick={() => p.open({ kind: 'condition', offer: p.offer, condition: c })}>
                   Record result
                 </Button>

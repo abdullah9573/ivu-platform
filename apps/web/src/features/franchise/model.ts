@@ -13,11 +13,9 @@ import type {
 } from '@ivu/contracts';
 
 /**
- * Shapes of the franchise portal's admissions and dashboard data. Leads use `@ivu/contracts`
- * (`admissions/leads.ts`). The remaining shapes follow docs/architecture/03-data-model.md section 2.6
- * (`admissions`) and SRS OPS-01..03, CMS-ADM-02..04 until their backend contracts land:
- * TODO(M1-41): switch to contract when task 24 (applications), task 26 (eligibility), task 27
- * (offers) and task 34 (dashboard) land.
+ * Shapes of the franchise portal. Leads, applications, offers and the dashboard are the
+ * `@ivu/contracts` types (re-exported here where the pages import them); what remains are the
+ * later-phase checklist and sample shapes.
  */
 
 export type {

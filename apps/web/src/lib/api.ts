@@ -775,7 +775,7 @@ export const liveApi = {
   duplicatePersons: (viewer: Viewer, status?: DuplicatePersonStatus) => {
     void viewer;
     return http<DuplicatePersonFlagPage>(
-      status === undefined ? '/duplicate-persons' : `/duplicate-persons?status=${status}`,
+      status === undefined ? '/duplicate-persons' : `/duplicate-persons?status=${seg(status)}`,
     );
   },
   /**
