@@ -52,14 +52,6 @@ export interface HqAgent {
   health: 'healthy' | 'watch';
   note: string;
 }
-/** A learning centre in the public directory. */
-export interface Centre {
-  id: string;
-  name: string;
-  city: string;
-  country: string;
-  note: string;
-}
 
 /** Invented staff counts. */
 export const staffSummary: StaffSummary = {
@@ -154,21 +146,3 @@ export const hqSummary: HqSummary = {
     detail: 'Started after a course source update on 10 Dec · grading is not affected',
   },
 };
-
-/** Invented learning centres. */
-export const centres: Centre[] = [
-  {
-    id: 'ct1',
-    name: 'IVU Dubai Centre',
-    city: 'Dubai',
-    country: 'United Arab Emirates',
-    note: 'Approved for classes and exams',
-  },
-  {
-    id: 'ct3',
-    name: 'IVU Lahore Centre',
-    city: 'Lahore',
-    country: 'Pakistan',
-    note: 'Approved for classes and exams',
-  },
-];
