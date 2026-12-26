@@ -244,6 +244,8 @@ describe('OpenAPI document (task 14)', () => {
       '/v1/public/catalog',
       '/v1/public/catalog/filters',
       '/v1/public/catalog/{entryId}',
+      // The published privacy notice text (click-through pass 2026-12-26).
+      '/v1/public/privacy-notices/{noticeVersionId}',
       // The franchise refund rules (Milestone 1 task 54).
       '/v1/refund-rule-versions/{versionId}',
       '/v1/refund-rule-versions/{versionId}/decision',

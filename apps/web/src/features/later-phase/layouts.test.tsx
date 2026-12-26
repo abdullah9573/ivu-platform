@@ -44,15 +44,6 @@ vi.mock('@/lib/api', async (importOriginal) => {
       statement: { month: '2026-12', book: 'franchise', totals: [] },
       thisWeek: [],
     },
-    hqSummary: {
-      applicationsReady: 1,
-      activeFranchises: 2,
-      onboarding: 0,
-      countriesApproved: 1,
-      countriesInReview: 0,
-      openFindings: 3,
-      overdueFindings: 1,
-    },
     invoices: [
       {
         id: 'inv-1',
@@ -223,12 +214,12 @@ describe('later-phase pages outside mock mode (owner decision 9)', () => {
     expect([...new Set(calls)]).toEqual(['franchiseDashboard']);
   });
 
-  it('headquarters home: shows pilot figures without the audit-findings tile', async () => {
+  it('headquarters home: says the network figures are coming and never calls the summary', async () => {
     show('/hq', <HqHome />);
-    expect(await screen.findByText('Active centres')).toBeInTheDocument();
+    expect(await screen.findByText('Network figures are coming.')).toBeInTheDocument();
+    expect(screen.queryByText('Active centres')).not.toBeInTheDocument();
     expect(screen.queryByText('Royalties collected')).not.toBeInTheDocument();
     expect(screen.queryByText('AI agents')).not.toBeInTheDocument();
-    expect(screen.queryByText('Open audit findings')).not.toBeInTheDocument();
-    expect([...new Set(calls)]).toEqual(['hqSummary']);
+    expect(calls).not.toContain('hqSummary');
   });
 });

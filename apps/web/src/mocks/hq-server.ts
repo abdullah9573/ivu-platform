@@ -4,8 +4,14 @@
  * two-person rule (never the requester, never the person the request is about) and idempotent
  * retries. Never part of a production build (server.ts, check-no-mocks.mjs).
  */
+import type {
+  DecideEligibilityExceptionRequest,
+  DuplicatePersonFlag,
+  EligibilityExceptionSummary,
+  EligibilityView,
+} from '@ivu/contracts';
 import type * as hq from '@/features/hq/model';
-import type { Api, Viewer } from '@/lib/api';
+import type { Api, DuplicateStep, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 import * as data from './hq-data';
 import { resetHqAgreementsStore } from './hq-agreements-server';
@@ -97,6 +103,62 @@ const removalCaller = (viewer: Viewer): Viewer => {
   inHq(viewer);
   return viewer;
 };
+
+/** The status a duplicate step leads to, or a refusal (two officers for a link). */
+function duplicateStep(d: DuplicatePersonFlag, step: DuplicateStep, personId: string) {
+  const at = now();
+  if (step === 'keep-separate' || step === 'link') {
+    if (d.status !== 'open') throw conflict();
+    return step === 'link'
+      ? { status: 'link_proposed' as const, proposedBy: personId, proposedAt: at }
+      : { status: 'kept_separate' as const, decidedBy: personId, decidedAt: at };
+  }
+  if (d.status !== 'link_proposed') throw conflict();
+  // The proposer never approves their own proposal, but may withdraw it (link-rejection).
+  if (step === 'link-approval' && d.proposedBy === personId) throw notOwn();
+  return step === 'link-approval'
+    ? { status: 'linked' as const, decidedBy: personId, decidedAt: at }
+    : { status: 'open' as const, proposedBy: null, proposedAt: null };
+}
+
+/** The eligibility view after a decision, as the real route answers it (contract shape). */
+function eligibilityAfter(
+  e: EligibilityExceptionSummary,
+  body: DecideEligibilityExceptionRequest,
+  personId: string,
+  first: boolean,
+): EligibilityView {
+  const outcome = first
+    ? 'exception_first_approval'
+    : body.decision === 'approve'
+      ? 'exception_approved'
+      : 'not_eligible';
+  return {
+    applicationId: e.applicationId,
+    applicationNumber: e.applicationNumber,
+    handlingTenantId: e.handlingTenantId,
+    applicationStatus: 'under_review',
+    rule: null,
+    outcome,
+    checks: [],
+    decisions: [
+      {
+        id: `${e.applicationId.slice(0, -4)}9999`,
+        sequenceNo: 2,
+        ruleVersionId: e.ruleVersionId,
+        outcome,
+        decidedByKind: 'person',
+        decidedBy: personId,
+        reasonCode: body.reasonCode,
+        programAuthorizationId: null,
+        createdAt: now(),
+      },
+    ],
+    identityConfirmations: [],
+    offerBlockers: [],
+    allowedActions: [],
+  };
+}
 
 /** The HQ operations calls of the mock server. */
 export const hqMockApi: Pick<
@@ -226,42 +288,50 @@ export const hqMockApi: Pick<
   eligibilityExceptions: async (viewer) => {
     inHq(viewer);
     allow(viewer, 'admissions.eligibility_exception.decide');
-    return copy(page(store.exceptions));
+    return copy({ items: store.exceptions, nextCursor: null });
   },
-  decideEligibilityException: (viewer, row, decision, body, key) =>
+  decideEligibilityException: (viewer, applicationId, body, key) =>
     once(key, () => {
+      inHq(viewer);
       allow(viewer, 'admissions.eligibility_exception.decide');
-      const e = find(store.exceptions, row.id);
-      underRowTenant(viewer, row.tenantId, e.tenantId);
-      if (e.requestedBy === viewer.personId) throw notOwn();
-      if (e.status !== 'exception_requested') throw conflict();
-      if (body.reason.trim().length < 20)
-        throw new ApiError(422, 'Write the reason for this decision, then try again.');
-      Object.assign(e, {
-        // A refusal is a person-decided not_eligible (data model 2.6).
-        status: decision === 'approve' ? 'exception_approved' : 'not_eligible',
-        decidedBy: viewer.personId,
-        decidedAt: now(),
-      });
-      return e;
+      const index = store.exceptions.findIndex((e) => e.applicationId === applicationId);
+      if (index < 0) throw notFound();
+      const e = store.exceptions[index]!;
+      // Never the requester, and an approval needs two different officers.
+      if (e.requestedBy === viewer.personId || e.firstApprovedBy === viewer.personId) {
+        throw notOwn();
+      }
+      const approvals = ['meets_program_intent', 'equivalent_experience', 'alternative_evidence'];
+      if ((body.decision === 'approve') !== approvals.includes(body.reasonCode)) {
+        throw new ApiError(422, 'Choose a reason that fits this decision, then try again.');
+      }
+      const first = body.decision === 'approve' && e.firstApprovedBy === null;
+      if (first) e.firstApprovedBy = viewer.personId;
+      else store.exceptions.splice(index, 1);
+      return eligibilityAfter(e, body, viewer.personId, first);
     }),
 
-  duplicatePersons: async (viewer) => {
+  duplicatePersons: async (viewer, status) => {
     inHq(viewer);
     allow(viewer, 'admissions.duplicate_person.review');
-    return copy(page(store.duplicates));
+    // A flag about the caller is never listed to them (the API answers 404 for it).
+    const items = store.duplicates.filter(
+      (d) =>
+        (status === undefined || d.status === status) &&
+        ![d.personId, d.otherPersonId].includes(viewer.personId),
+    );
+    return copy({ items, nextCursor: null });
   },
-  decideDuplicatePerson: (viewer, id, decision, key) =>
+  decideDuplicatePerson: (viewer, flag, step, key) =>
     once(key, () => {
       inHq(viewer);
       allow(viewer, 'admissions.duplicate_person.review');
-      const d = find(store.duplicates, id);
-      if (d.status !== 'open') throw conflict();
-      Object.assign(d, {
-        status: decision === 'link' ? 'linked' : 'kept_separate',
-        decidedBy: viewer.personId,
-        decidedAt: now(),
-      });
+      const d = find(store.duplicates, flag.id);
+      // A flag about the caller does not exist for them (404), before any other check.
+      if ([d.personId, d.otherPersonId].includes(viewer.personId)) throw notFound();
+      if (d.rowVersion !== flag.rowVersion) throw conflict();
+      const next = duplicateStep(d, step, viewer.personId);
+      Object.assign(d, next, { rowVersion: d.rowVersion + 1, updatedAt: now() });
       return d;
     }),
 

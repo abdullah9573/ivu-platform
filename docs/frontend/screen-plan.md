@@ -204,17 +204,18 @@ Columns: **ID**, **screen and route**, **who** (role from the role catalog), **w
 | CEN-01 | Dashboard `/franchise` | `franchise_admin`, `centre_manager` | Territory, contract, funnel, learners, compliance, tickets | OPS-01 | 07-01 | `GET /franchises/{t}/dashboard`; fees and royalties widgets M2-49 | Done |
 | CEN-02 | Leads and students `/franchise/leads` | `counsellor` | Capture with consent, progress, duplicate check, consent withdrawal | OPS-02 | 07-04 | `/tenants/{t}/leads*` | Done |
 | CEN-03 | Daily lead limit (HQ console) | `franchise_director` | Set a franchise's daily lead cap | OPS-02 | None: design system + 07-04 | `GET/PUT /tenants/{t}/lead-daily-cap` | Ready for the HQ console, not the centre portal: HQ sets each franchise's limit (owner decision 2026-12-23), so both routes check `franchise.lifecycle.activate` (HQ `franchise_director`); a centre read would need a new catalog code (owner approval) |
-| CEN-04 | Applications `/franchise/applications`, `/[id]` | `admissions_officer`, `counsellor` | Documents, eligibility checks, exception request, decisions, offers, conditions, waiver requests, reassign | OPS-03, CMS-ADM-03, CMS-ADM-04 | 06-01, 02-18 | `/tenants/{t}/applications/{id}/eligibility*`, `/decisions`, `/offers*`, `/reassign`, `/documents/{d}/download` | Ready (rewire) |
+| CEN-04 | Applications `/franchise/applications`, `/[id]` | `admissions_officer`, `counsellor` | Documents, eligibility checks, exception request, decisions, offers, conditions, waiver requests, reassign | OPS-03, CMS-ADM-03, CMS-ADM-04 | 06-01, 02-18 | `/tenants/{t}/applications/{id}/eligibility*`, `/decisions`, `/offers*`, `/documents/{d}/download` (`/reassign` is HQ-only) | Done (FE-5b) |
 | CEN-05 | Staff `/franchise/staff` | `franchise_admin` | Invite, end membership, revoke invitation, set-up link | OPS-05 | 07-11 | `/tenants/{t}/memberships*`, `/invitations*` | Done (revoke invitation: FE-5a) |
 | CEN-06 | Student transfers `/franchise/transfers` | `franchise_admin` | Accept, decline or comment on a transfer | OPS-06 | None: design system + 07-04 | `GET /tenants/{t}/transfers`, `.../{id}/acceptance`, `/decline`, `/comment` | Done (FE-5a) |
 | CEN-07 | Support cases `/franchise/support` | `support_agent` | Tickets for this centre (shares SUP-01) | OPS-09, CMS-SVC-02 | 07-12 | `/tenants/{t}/support-tickets*` | Ready |
 | CEN-08 | Compliance and contract `/franchise/quality` | `franchise_admin` | Contract summary, renewal items, audit findings | FMS-06, FMS-10, REG-05 | 07-06 | No franchise-side read of the agreement or renewal (the code `franchise.agreement.read` has no route); audits Phase 4 | Wait: needs a backend task |
-| CEN-09 | Staff checks | `franchise_admin` | Record training and lawful background checks; expiry | OPS-05, FMS-07 | 07-11 | `GET/POST /tenants/{t}/staff-checks` | Done (FE-5a; the evidence upload of a passed training or certification: FE-5b) |
+| CEN-09 | Staff checks | `franchise_admin` | Record training and lawful background checks; expiry | OPS-05, FMS-07 | 07-11 | `GET/POST /tenants/{t}/staff-checks` | Done (FE-5a; certificate upload FE-5b) |
 | CEN-10 | Centre and rooms `/franchise/centres` | `centre_manager` | Rooms, equipment, capacity, hours, bookings | OPS-04 | 07-10 | None (Phase 4) | Hold: Phase 4 |
 | CEN-11 | Brand assets `/franchise/centres/brand-assets` | `franchise_admin` | Approved logos and templates | OPS-10 | 07-16 | None (Phase 4) | Hold: Phase 4 |
 | CEN-12 | Exam sessions `/franchise/exams` | `invigilator`, `centre_manager` | Open a session, identity checks, incidents | HEF-08, LMS-EXAM-04 | 07-13 | None (Phase 3 and 4) | Hold: Phase 4 |
 | CEN-13 | Fees and royalties `/franchise/settlements` | `finance_officer` | Statements, settlements, disputes | FINF-02, FINF-05 | 07-08 | M2-46, M2-49 | Wait: M2-46, M2-49 |
 | CEN-14 | Finance reports for own students | `finance_officer`, `finance_approver` | The franchise view of the HQ book | CMS-FIN-06 | 06-02 | M2-8 | Wait: M2-8 |
+| CEN-16 | Fees and invoices `/franchise/finance` | `finance_officer`, `finance_approver` | The franchise's own-book invoices (local fees), read only; menu's second section (not in the 07 menu design) | CMS-FIN-01 | None: design system + 06-02 | `GET /tenants/{t}/invoices` | Done (live-test fix 2026-12-26; royalties stay CEN-13, reports CEN-14) |
 | CEN-15 | Quality dashboard (centre) | `franchise_admin` | Own metrics with small-cohort suppression | OPS-11 | 07-06 | M2-57, M2-60 | Wait: M2-60 |
 
 ### 3.10 HQ console
@@ -244,8 +245,8 @@ Columns: **ID**, **screen and route**, **who** (role from the role catalog), **w
 | HQ-21 | Role grants `/hq/people/grants` | `hq_staff_admin`, second approver | Approve or reject grants | SEC-02, TEN-05 | 06-03 | `/tenants/{t}/role-grants*` | Done |
 | HQ-22 | Privileged removals `/hq/people/removals` | `hq_staff_admin`, `privacy_officer` or `security_auditor` | Two-person removal | SEC-02 | 06-03 | `/privileged-removals*` | Done |
 | HQ-23 | Admissions `/hq/admissions` | `admissions_officer` (HQ) | Decision appeals, condition waivers, identity confirmation | CMS-ADM-02, CMS-ADM-04 | 06-01 | `/decision-appeals*`, `/condition-waivers*`, `POST /applications/{id}/identity-confirmations` | Ready |
-| HQ-24 | Eligibility exceptions `/hq/admissions/exceptions` | Exception officer | Decide exceptions | CMS-ADM-03, OPS-03 | 06-01 | `GET /eligibility-exceptions`, `POST /applications/{id}/eligibility/exception-decision` | Ready (rewire) |
-| HQ-25 | Duplicate persons `/hq/admissions/duplicates` | Duplicate reviewer | Keep separate, link with a second approver, link releases | CMS-ADM-05, OPS-02 | 06-01 | `/duplicate-persons*` (no tenant in the path) | Ready (rewire) |
+| HQ-24 | Eligibility exceptions `/hq/admissions/exceptions` | Exception officer | Decide exceptions | CMS-ADM-03, OPS-03 | 06-01 | `GET /eligibility-exceptions`, `POST /applications/{id}/eligibility/exception-decision` | Done (FE-6a) |
+| HQ-25 | Duplicate persons `/hq/admissions/duplicates` | Duplicate reviewer | Keep separate, link with a second approver, link releases | CMS-ADM-05, OPS-02 | 06-01 | `/duplicate-persons*` (no tenant in the path) | Partly done (FE-6a: keep separate, propose, approve, reject, withdraw; FE-6b: link releases and reopen) |
 | HQ-26 | Lead disputes | `admissions_officer` (HQ) | Decide disputed leads | OPS-02 | 07-04 | `/lead-disputes*` | Ready |
 | HQ-27 | Programmes and intakes `/hq/catalog` | Catalog manager | Catalog entries, review, publish, withdraw; intakes | CMS-ADM-01, REG-02, HEF-01 | None: design system + 05-03 | `/tenants/{t}/catalog-entries*`, `/catalog-review`, `/catalog-intakes`, `/intakes*` | Ready (rewire intakes) |
 | HQ-28 | Finance `/hq/finance` | `hq_finance_officer`, `hq_finance_approver` | Ledger, invoices, credit notes, scholarships and waivers, reports and exports | CMS-FIN-01, CMS-FIN-03, CMS-FIN-06 | 06-02 | `/tenants/{t}/ledger/*`, `/invoices*`, `/credit-notes*`, `/student-awards*`, `/finance-reports/{code}`, `/finance-report-exports*` | Ready |
@@ -308,14 +309,14 @@ Screens marked Done need no package. Each package lists its screens and a done-w
 
 **FE-5: Centre portal admissions and operations.** Screens: CEN-03, CEN-04, CEN-05 (revoke invitation), CEN-06, CEN-09, SAF-01. Split (2026-12-25): **FE-5a** CEN-05 revoke, CEN-06, CEN-09, SAF-01; **FE-5b** CEN-04 (the application detail commands) and the staff-check evidence upload; CEN-03 moves to the HQ console (its routes need an HQ code).
 
-- [ ] The application detail page uses the real commands: eligibility checks and evaluate, exception request, decisions, offers with conditions, condition decisions, waiver requests, offer withdrawal, reassign. The proposal types in `src/features/franchise/model.ts` are replaced by `@ivu/contracts` types.
+- [x] The application detail page uses the real commands: eligibility checks and evaluate, exception request, decisions, offers with conditions, condition decisions, waiver requests, offer withdrawal. The proposal types in `src/features/franchise/model.ts` are replaced by `@ivu/contracts` types. Reassign is an HQ route (`admissions.lead_dispute.decide`), so it is not in the centre portal. (FE-5b)
 - [x] Transfers use `/v1/tenants/{t}/transfers` (not the mock `franchise/transfers`). (FE-5a)
 - [x] The safeguarding form posts to `/v1/tenants/{t}/safeguarding-reports` and shows the receipt; there is no list (no list route). (FE-5a)
 - [ ] The daily lead limit and staff checks are editable only by holders of the right codes. (Staff checks: FE-5a, `core.membership.manage`; the daily lead limit: HQ console, see CEN-03.)
 
-**FE-6: HQ admissions, catalog and academic structure.** Screens: OFF-01, HQ-23..27, RGY-06, RGY-07.
+**FE-6: HQ admissions, catalog and academic structure.** Screens: OFF-01, HQ-23..27, RGY-06, RGY-07. Split (2026-12-25): **FE-6a** HQ-24 and HQ-25 on their real routes; **FE-6b** HQ-25 link releases and reopen, HQ-27 intakes (needs a program-version list route for the add-intake form), RGY-06, RGY-07, HQ-23, HQ-26 and OFF-01.
 
-- [ ] Known mismatches fixed: `/tenants/{t}/eligibility-exceptions` → `GET /v1/eligibility-exceptions` and `POST /v1/applications/{id}/eligibility/exception-decision`; `/tenants/{t}/duplicate-persons` → `/v1/duplicate-persons`; `/tenants/{t}/intakes` and `/intakes/form` → `/v1/intakes`.
+- [ ] Known mismatches fixed (exceptions and duplicates done in FE-6a; intakes in FE-6b): `/tenants/{t}/eligibility-exceptions` → `GET /v1/eligibility-exceptions` and `POST /v1/applications/{id}/eligibility/exception-decision`; `/tenants/{t}/duplicate-persons` → `/v1/duplicate-persons`; `/tenants/{t}/intakes` and `/intakes/form` → `/v1/intakes`.
 - [ ] Decision appeals, condition waivers and lead disputes are decided by a person other than the one who raised them.
 - [ ] Calendars, sessions, key dates, offerings and sections are managed by the HQ registrar.
 

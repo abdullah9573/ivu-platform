@@ -8,6 +8,7 @@ import type { StaffCheck } from '@ivu/contracts';
 import type { Api, Viewer } from '@/lib/api';
 import { ApiError, FRIENDLY } from '@/lib/errors';
 import * as data from './centre-data';
+import { isCheckedFile } from './files-server';
 import { currentMembershipOf, invitationOf } from './franchise-server';
 import { ownSafeguardingReceipt } from './hq-services-server';
 
@@ -177,6 +178,15 @@ export const centreMockApi: CentreCalls = {
       if (!member) throw invalid('Choose a current member of your staff.');
       if (member.personId === viewer.personId)
         throw new ApiError(403, 'Another administrator records your own checks.');
+      if (
+        body.evidenceFileId &&
+        !isCheckedFile(tenantId, body.evidenceFileId, 'franchise.staff_check', viewer.personId)
+      )
+        throw new ApiError(
+          422,
+          FRIENDLY[422] ?? 'Check the form.',
+          'franchise.evidence_not_checked',
+        );
       const recorded: data.StoredStaffCheck = {
         id: crypto.randomUUID(),
         tenantId,

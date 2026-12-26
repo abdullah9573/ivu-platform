@@ -12,6 +12,8 @@ import { membership, signInAs } from '@/test-utils/session';
 import { TestRouter } from '@/test-utils/test-router';
 import { FranchiseAgreementPage } from './FranchiseAgreementPage';
 import { FranchiseApplicationsPage } from './FranchiseApplicationsPage';
+import { FranchisesPage } from './FranchisesPage';
+import { NetworkPilotView } from './NetworkPilotView';
 
 function show(
   portal: PortalId,
@@ -75,11 +77,62 @@ describe('franchise agreements and territory rights (task 20)', () => {
 });
 
 describe('territories (07-franchise-and-hq page 14)', () => {
-  it('FMS-03: says a clash of exclusive rights first and shows the tree as a table', async () => {
-    show('hq', '/hq/territories', '/hq/territories', <TerritoriesPage />);
-    expect(await screen.findByText('Territory clash found.')).toBeInTheDocument();
-    const tree = screen.getByRole('table', { name: 'Territory tree' });
-    expect(within(tree).getByRole('rowheader', { name: /IVU Dubai Centre/ })).toBeInTheDocument();
+  it('FMS-01: shows the tenant tree as a table to a person who may read it', async () => {
+    show('hq', '/hq/territories', '/hq/territories', <TerritoriesPage />, [
+      ...permissionsFor('hq'),
+      'core.tenant.read',
+    ]);
+    const tree = await screen.findByRole('table', { name: 'Territory tree' });
+    expect(
+      within(tree).getByRole('rowheader', { name: /Example North Centre/ }),
+    ).toBeInTheDocument();
+    expect(within(tree).getByText('Franchise · XB')).toBeInTheDocument();
+    expect(within(tree).getByText('Onboarding')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add a territory' })).toBeDisabled();
+  });
+
+  it('says why the tree is closed, and reads nothing, without core.tenant.read', async () => {
+    const codes = permissionsFor('hq').filter((c) => c !== 'core.tenant.read');
+    show('hq', '/hq/territories', '/hq/territories', <TerritoriesPage />, codes);
+    expect(await screen.findByText('The network tree is not open to you')).toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Territory tree' })).not.toBeInTheDocument();
+  });
+});
+
+describe('franchises list (07-franchise-and-hq page 15)', () => {
+  it('FMS-06: lists every franchise from the tenant tree, each opening its agreement', async () => {
+    show('hq', '/hq/contracts', '/hq/contracts', <FranchisesPage />, [
+      ...permissionsFor('hq'),
+      'core.tenant.read',
+    ]);
+    const table = await screen.findByRole('table', { name: 'Franchises' });
+    expect(within(table).getByRole('link', { name: 'Example North Franchise' })).toHaveAttribute(
+      'href',
+      '/hq/contracts/00000000-0000-4000-8000-0000000000a3',
+    );
+    expect(within(table).getByText('Onboarding')).toBeInTheDocument();
+    expect(within(table).queryByText('Example North Centre')).not.toBeInTheDocument();
+  });
+
+  it('says why the list is closed without core.tenant.read', async () => {
+    const codes = permissionsFor('hq').filter((c) => c !== 'core.tenant.read');
+    show('hq', '/hq/contracts', '/hq/contracts', <FranchisesPage />, codes);
+    expect(await screen.findByText('This list is not open to you')).toBeInTheDocument();
+  });
+});
+
+describe('HQ home outside mock mode (07-franchise-and-hq page 02)', () => {
+  it('FMS-05: shows the waiting applications from the real list', async () => {
+    show('hq', '/hq', '/hq', <NetworkPilotView />);
+    expect(await screen.findByText('Applications waiting')).toBeInTheDocument();
+    expect(screen.getByText('Network figures are coming.')).toBeInTheDocument();
+  });
+
+  it('shows no figure to a person who may not open the applications', async () => {
+    const codes = permissionsFor('hq').filter((c) => !c.startsWith('franchise.application.'));
+    show('hq', '/hq', '/hq', <NetworkPilotView />, codes);
+    expect(await screen.findByText('Network figures are coming.')).toBeInTheDocument();
+    expect(screen.queryByText('Applications waiting')).not.toBeInTheDocument();
   });
 });
 

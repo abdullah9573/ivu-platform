@@ -30,6 +30,7 @@
     "demo:reset": "bash scripts/local-demo/reset.sh",
     "seed:demo": "node scripts/local-demo/seed/index.js",
     "demo:otp": "node scripts/local-demo/otp.js",
+    "demo:pay": "node scripts/local-demo/pay.js",
     "demo:browser": "node scripts/local-demo/browser.js",
     "demo:check": "node scripts/local-demo/check.js",
     "dev:openfga-bootstrap": "bash scripts/dev-stack.sh openfga-bootstrap",

@@ -304,6 +304,8 @@ export const PERMISSIONS = {
     'sis.transfer.accept',
     // Role catalog: franchise_admin reports safeguarding concerns (task 45).
     'safeguarding.report.create',
+    // Role catalog: franchise_admin uploads staff-check certificates (task 6 purposes).
+    'core.file.upload',
     'franchise.audit.read',
     'franchise.audit.respond',
     // Role catalog: the counsellor reviews applications, verifies documents and issues offers to
@@ -313,6 +315,8 @@ export const PERMISSIONS = {
     // `invigilator` role; support cases use the later-phase read code of task 64.
     'assessment.session.open',
     'services.ticket.read',
+    // Fees and invoices: the finance officer's real invoice list (live-test fix 2026-12-26).
+    'finance.invoice.read',
   ],
   hq: [
     'franchise.network.read',

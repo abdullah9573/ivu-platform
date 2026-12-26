@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { noticeTextProblems } from './notice-texts-check.js';
 import { canonicalJson, sha256Hex } from './refdata-hash.js';
 import { mergeSets, parseSet, type ApprovalStatus, type RawRefdataFiles } from './refdata-parse.js';
 import { checkReferences } from './refdata-references.js';
@@ -23,7 +24,10 @@ import { REFDATA_FILES, type RefdataFileName, type RefdataSet } from './refdata-
 //    five distinct signatories, one per role of the authorization matrix,
 //    and an approved country a cleared legal review of every REG-01 area
 //    (SRS §30, milestone Decisions 20; Milestone 1 task 16); fixture
-//    signatories, and only they, carry the fixture prefix.
+//    signatories, and only they, carry the fixture prefix;
+// 5. every published privacy notice's text file `files/<fileId>.txt` exists,
+//    has 1 to NOTICE_TEXT_MAX characters and matches the version's
+//    `textSha256` (notice-texts-check.ts).
 //
 // The approver record does not prove that the owner approved: the owner's
 // approval on the pull request does, and merging needs it. The record makes
@@ -129,9 +133,13 @@ export class RefdataFixturesRefusedError extends Error {
   }
 }
 
+/** True only in development and test, the environments that hold the fake test rows (D2). */
+export const fixturesAllowed = (nodeEnv: string): boolean =>
+  nodeEnv === 'development' || nodeEnv === 'test';
+
 /** Refuses the fixture rows unless the validated config says development or test. */
 export function assertFixturesAllowed(nodeEnv: string): void {
-  if (nodeEnv !== 'development' && nodeEnv !== 'test') {
+  if (!fixturesAllowed(nodeEnv)) {
     throw new RefdataFixturesRefusedError(nodeEnv);
   }
 }
@@ -146,10 +154,15 @@ export interface LoadRefdataOptions {
 /** Reads and validates the files (the committed production set by default). */
 export async function loadRefdata(options: LoadRefdataOptions = {}): Promise<LoadedRefdata> {
   if (options.fixtures !== undefined) assertFixturesAllowed(options.fixtures.nodeEnv);
-  const raw = await readRefdataFiles(options.dir ?? REFDATA_DIR);
-  const fixtures =
-    options.fixtures === undefined
-      ? undefined
-      : await readRefdataFiles(options.fixtures.dir ?? REFDATA_FIXTURES_DIR);
-  return validateRefdata(raw, fixtures);
+  const dir = options.dir ?? REFDATA_DIR;
+  const raw = await readRefdataFiles(dir);
+  const fixturesDir = options.fixtures?.dir ?? REFDATA_FIXTURES_DIR;
+  const fixtures = options.fixtures === undefined ? undefined : await readRefdataFiles(fixturesDir);
+  const loaded = validateRefdata(raw, fixtures);
+  const problems = [
+    ...(await noticeTextProblems(raw, dir, '')),
+    ...(fixtures === undefined ? [] : await noticeTextProblems(fixtures, fixturesDir, 'fixtures/')),
+  ];
+  if (problems.length > 0) throw new RefdataFileError(problems);
+  return loaded;
 }

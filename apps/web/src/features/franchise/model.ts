@@ -13,11 +13,9 @@ import type {
 } from '@ivu/contracts';
 
 /**
- * Shapes of the franchise portal's admissions and dashboard data. Leads use `@ivu/contracts`
- * (`admissions/leads.ts`). The remaining shapes follow docs/architecture/03-data-model.md section 2.6
- * (`admissions`) and SRS OPS-01..03, CMS-ADM-02..04 until their backend contracts land:
- * TODO(M1-41): switch to contract when task 24 (applications), task 26 (eligibility), task 27
- * (offers) and task 34 (dashboard) land.
+ * Shapes of the franchise portal. Leads, applications, offers and the dashboard are the
+ * `@ivu/contracts` types (re-exported here where the pages import them); what remains are the
+ * later-phase checklist and sample shapes.
  */
 
 export type {
@@ -32,119 +30,6 @@ export type {
   LeadStatus,
   RecordContactRequest,
 };
-
-/** Application status as a franchise sees it (data model 2.6); drafts stay with the applicant. */
-export type ApplicationStatus =
-  | 'submitted'
-  | 'under_review'
-  | 'waitlisted'
-  | 'offer_made'
-  | 'accepted'
-  | 'rejected'
-  | 'withdrawn';
-
-/** Eligibility outcome (data model 2.6 `eligibility_decisions.outcome`). */
-export type EligibilityOutcome =
-  'eligible' | 'not_eligible' | 'exception_requested' | 'exception_approved';
-
-/** One row of the application list. */
-export interface ApplicationSummary {
-  id: string;
-  applicationNumber: string;
-  applicantName: string;
-  programme: string;
-  intake: string;
-  submittedAt: string;
-  status: ApplicationStatus;
-  /** The latest eligibility outcome, or `pending` before the rule has run. */
-  eligibility: EligibilityOutcome | 'pending';
-  documentsVerified: number;
-  documentsTotal: number;
-}
-
-/** How a counsellor checked a document (CMS-ADM-02 accessible alternative to upload). */
-export type VerificationMethod = 'file' | 'video_call' | 'post';
-
-/** One document of an application (data model 2.6 `application_documents`). */
-export interface ApplicationDocument {
-  id: string;
-  kind: 'transcript' | 'id' | 'english_test' | 'other';
-  fileName: string;
-  /** Issued outside the country of the programme: goes to the equivalence check (CMS-ADM-06). */
-  foreign: boolean;
-  verification: {
-    method: VerificationMethod;
-    result: 'matches' | 'does_not_match';
-    by: string;
-    at: string;
-  } | null;
-}
-
-/** One append-only eligibility decision (data model 2.6 `eligibility_decisions`). */
-export interface EligibilityDecision {
-  id: string;
-  ruleVersion: string;
-  outcome: EligibilityOutcome;
-  decidedByKind: 'rule' | 'person';
-  /** A job title or "Eligibility rule", never a personal email. */
-  decidedBy: string;
-  reason: string;
-  at: string;
-}
-
-/** One condition of a conditional offer (data model 2.6 `offer_conditions`). */
-export interface OfferCondition {
-  code: string;
-  description: string;
-  status: 'pending' | 'met' | 'waived' | 'failed';
-}
-
-/** An offer (data model 2.6 `offers`). */
-export interface ApplicationOffer {
-  id: string;
-  kind: 'conditional' | 'unconditional';
-  status: 'issued' | 'accepted' | 'declined' | 'expired' | 'withdrawn';
-  expiresAt: string;
-  issuedBy: string;
-  conditions: OfferCondition[];
-}
-
-/** A command the server may allow on an application. */
-export type ApplicationCommand =
-  'verify-document' | 'request-exception' | 'make-offer' | 'withdraw-offer' | 'waitlist';
-
-/** The body of each application command. Only what the person chose; the server adds the rest. */
-export type ApplicationCommandBody =
-  | {
-      command: 'verify-document';
-      documentId: string;
-      method: VerificationMethod;
-      result: 'matches' | 'does_not_match';
-    }
-  | { command: 'request-exception'; reason: string }
-  | {
-      command: 'make-offer';
-      kind: 'conditional' | 'unconditional';
-      conditions: string[];
-      /**
-       * A calendar date, `YYYY-MM-DD`. The server sets the end of that day in the intake's time
-       * zone, so the expiry never depends on the counsellor's browser.
-       */
-      replyBy: string;
-    }
-  | { command: 'withdraw-offer'; reason: string }
-  | { command: 'waitlist'; reason: string };
-
-/** One application with its documents, eligibility history and offer. */
-export interface ApplicationDetail extends ApplicationSummary {
-  documents: ApplicationDocument[];
-  /** Oldest first. Never edited: a new decision is a new row. */
-  eligibilityHistory: EligibilityDecision[];
-  /** The headquarters equivalence check of a foreign credential (CMS-ADM-06, task 56). */
-  equivalence: 'not_needed' | 'pending' | 'approved' | 'refused';
-  offer: ApplicationOffer | null;
-  allowedActions: ApplicationCommand[];
-}
 
 /** The franchise dashboard (`GET /v1/franchises/{id}/dashboard`), the contract's own type. */
 export type { FranchiseDashboard } from '@ivu/contracts';
@@ -213,50 +98,6 @@ export const CONTACT_METHOD: Record<ContactMethod, string> = {
   email: 'Email',
   in_person: 'In person',
   message: 'Message',
-};
-
-/** Words shown for each application status. */
-export const APPLICATION_STATUS: Record<ApplicationStatus, string> = {
-  submitted: 'Submitted',
-  under_review: 'In review',
-  waitlisted: 'Waitlisted',
-  offer_made: 'Offer made',
-  accepted: 'Accepted',
-  rejected: 'Rejected',
-  withdrawn: 'Withdrawn',
-};
-
-/** Words shown for each eligibility outcome. */
-export const ELIGIBILITY: Record<EligibilityOutcome | 'pending', string> = {
-  pending: 'Not checked yet',
-  eligible: 'Eligible',
-  not_eligible: 'Not eligible',
-  exception_requested: 'Exception asked',
-  exception_approved: 'Exception approved',
-};
-
-/** Words shown for each document kind. */
-export const DOCUMENT_KIND: Record<ApplicationDocument['kind'], string> = {
-  transcript: 'Transcript',
-  id: 'Identity document',
-  english_test: 'English test result',
-  other: 'Other document',
-};
-
-/** Words shown for each verification method. */
-export const METHOD: Record<VerificationMethod, string> = {
-  file: 'Uploaded file checked',
-  video_call: 'Checked in a video call',
-  post: 'Original sent by post',
-};
-
-/** Words shown for each offer status. */
-export const OFFER_STATUS: Record<ApplicationOffer['status'], string> = {
-  issued: 'Waiting for the applicant',
-  accepted: 'Accepted',
-  declined: 'Declined',
-  expired: 'Expired',
-  withdrawn: 'Withdrawn',
 };
 
 /** Words shown for each duplicate check result. */

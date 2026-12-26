@@ -55,7 +55,11 @@ interface BodyProps {
 }
 
 /** Right-hand review panel for one franchise application (task 19; design 07-07). */
-export function FranchiseApplicationPanel({ row }: { row: FranchiseApplicationSummary }) {
+export function FranchiseApplicationPanel({
+  row,
+}: {
+  row: Pick<FranchiseApplicationSummary, 'id'>;
+}) {
   const viewer = useViewer();
   const client = useQueryClient();
   const q = useHqQuery(`franchise-application-${row.id}`, (v) =>

@@ -10,7 +10,7 @@ import { TimetablePage } from '@/features/student/TimetablePage';
 import { resetMockStore } from '@/mocks/server';
 import { TestRouter } from '@/test-utils/test-router';
 import { signInAs } from '@/test-utils/session';
-import { DetailPage } from './DetailPage';
+import { FranchiseApplicationDetailPage } from '@/features/hq/FranchiseApplicationDetailPage';
 import { SectionPage } from './PortalPages';
 
 function setup(
@@ -56,29 +56,15 @@ describe('franchise forms and follow-up', () => {
 });
 
 describe('headquarters detail pages', () => {
-  it('shows the due diligence checks for one application', async () => {
+  it('FMS-05: shows one franchise application from its review route', async () => {
     setup(
-      '/hq/applications/fa1',
-      <DetailPage kind="application" />,
+      '/hq/applications/00000000-0000-4000-8000-00000000fa01',
+      <FranchiseApplicationDetailPage />,
       'hq',
       permissionsFor('hq'),
       '/hq/applications/:id',
     );
-    expect(
-      await screen.findByRole('heading', { name: 'Example Education Ltd' }),
-    ).toBeInTheDocument();
-    expect(screen.getByText('Money')).toBeInTheDocument();
-  });
-
-  it('says plainly when the record does not exist', async () => {
-    setup(
-      '/hq/contracts/none',
-      <DetailPage kind="contract" />,
-      'hq',
-      permissionsFor('hq'),
-      '/hq/contracts/:id',
-    );
-    expect(await screen.findByText('We could not find this.')).toBeInTheDocument();
+    expect(await screen.findByText('Example Learning Group')).toBeInTheDocument();
   });
 });
 

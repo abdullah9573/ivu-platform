@@ -1394,6 +1394,13 @@ export {
   type LegalHoldPage,
 } from './privacy/legal-holds.js';
 export {
+  NOTICE_TEXT_MAX,
+  PublicPrivacyNoticeParamsSchema,
+  PublicPrivacyNoticeSchema,
+  type PublicPrivacyNoticeParams,
+  type PublicPrivacyNotice,
+} from './privacy/notices.js';
+export {
   AddSafeguardingNoteRequestSchema,
   CloseSafeguardingCaseRequestSchema,
   CreateSafeguardingReportRequestSchema,

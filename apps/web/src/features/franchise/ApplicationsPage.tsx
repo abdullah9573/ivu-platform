@@ -1,37 +1,23 @@
 'use client';
 
-import { DataTable, EmptyState, type DataTableColumn } from '@/design-system';
+import type { StaffApplicationSummary } from '@ivu/contracts';
+import { Button, DataTable, EmptyState, type DataTableColumn } from '@/design-system';
 import { formatDate } from '@/lib/format';
-import { useFranchiseApplications } from '@/lib/useApi';
+import { useTenantApplications } from './applications/queries';
+import { APPLICATION_STATUS } from './applications/words';
 import { CentreTabs } from './CentreTabs';
-import { APPLICATION_STATUS, ELIGIBILITY, type ApplicationSummary } from './model';
 import { Loaded, PageHead, Status } from './ui';
 
-const columns: DataTableColumn<ApplicationSummary & Record<string, unknown>>[] = [
+const columns: DataTableColumn<StaffApplicationSummary & Record<string, unknown>>[] = [
   {
-    key: 'applicantName',
-    label: 'Person',
+    key: 'applicationNumber',
+    label: 'Application',
     render: (a) => (
-      <>
-        <a href={`/franchise/applications/${encodeURIComponent(a.id)}`}>{a.applicantName}</a>
-        <br />
-        <span className="muted">
-          {a.applicationNumber} · submitted {formatDate(a.submittedAt)}
-        </span>
-      </>
+      <a href={`/franchise/applications/${encodeURIComponent(a.id)}`}>{a.applicationNumber}</a>
     ),
   },
-  { key: 'programme', label: 'Programme', render: (a) => `${a.programme}, ${a.intake}` },
-  {
-    key: 'documents',
-    label: 'Documents checked',
-    render: (a) => `${a.documentsVerified} of ${a.documentsTotal}`,
-  },
-  {
-    key: 'eligibility',
-    label: 'Eligibility',
-    render: (a) => <Status>{ELIGIBILITY[a.eligibility]}</Status>,
-  },
+  { key: 'submittedAt', label: 'Submitted', render: (a) => formatDate(a.submittedAt) },
+  { key: 'updatedAt', label: 'Last change', render: (a) => formatDate(a.updatedAt) },
   {
     key: 'status',
     label: 'Stage',
@@ -40,35 +26,48 @@ const columns: DataTableColumn<ApplicationSummary & Record<string, unknown>>[] =
 ];
 
 /**
- * The Applications tab of Leads and students (SRS OPS-03, CMS-ADM-02..04; tasks 24, 26, 27). No
- * screen design covers application review, so it follows the closest one, 07 page 04. The
- * counsellor opens an application to check documents and make an offer.
+ * The Applications tab of Leads and students (SRS OPS-03, CMS-ADM-02..04; screen plan CEN-04).
+ * No screen design covers the list, so it follows the closest one, 07 page 04. The counsellor
+ * opens an application to record findings, run the rule and make an offer.
  */
 export function ApplicationsPage() {
-  const q = useFranchiseApplications();
+  const q = useTenantApplications();
+  const items = q.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <>
       <PageHead
         title="Leads and students"
         sub="People interested in studying through your centre. Only your centre's records are shown."
       />
-      <CentreTabs current="applications" applications={q.data?.length} />
+      <CentreTabs
+        current="applications"
+        applications={q.data && !q.hasNextPage ? items.length : undefined}
+      />
       <Loaded q={q} back="/franchise" backLabel="Go to the dashboard">
-        {(list) =>
-          list.length === 0 ? (
+        {() =>
+          items.length === 0 ? (
             <EmptyState title="No applications yet" text="Submitted applications appear here." />
           ) : (
-            <DataTable
-              columns={columns}
-              rows={list.map((a) => ({ ...a }))}
-              caption="Applications"
-            />
+            <>
+              <DataTable
+                columns={columns}
+                rows={items.map((a) => ({ ...a }))}
+                caption="Applications"
+              />
+              {q.hasNextPage ? (
+                <div>
+                  <Button onClick={() => void q.fetchNextPage()} disabled={q.isFetchingNextPage}>
+                    {q.isFetchingNextPage ? 'Loading' : 'Show more applications'}
+                  </Button>
+                </div>
+              ) : null}
+            </>
           )
         }
       </Loaded>
       <p className="muted">
-        You check documents and make offers to eligible applicants. You cannot change an eligibility
-        result: IVU HQ decides every exception.
+        You record findings and make offers to eligible applicants. You cannot change an eligibility
+        result: headquarters decides every exception.
       </p>
     </>
   );

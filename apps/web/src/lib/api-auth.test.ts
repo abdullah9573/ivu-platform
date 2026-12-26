@@ -52,11 +52,9 @@ describe('calls to the API (live mode)', () => {
       onStepUp: () => undefined,
       onSignedOut: () => undefined,
     });
-    await api.territories('00000000-0000-4000-8000-0000000000a1');
+    await api.tenantRecord('00000000-0000-4000-8000-0000000000a1');
     const [url, init] = fetchMock.mock.calls[0] ?? [];
-    expect(String(url)).toMatch(
-      /\/v1\/tenants\/00000000-0000-4000-8000-0000000000a1\/territories$/,
-    );
+    expect(String(url)).toMatch(/\/v1\/tenants\/00000000-0000-4000-8000-0000000000a1$/);
     const headers = new Headers(init?.headers);
     expect(headers.get('Authorization')).toBe('Bearer FAKE-ACCESS-1');
     expect([...headers.keys()].some((k) => /tenant/i.test(k))).toBe(false);
@@ -104,7 +102,9 @@ describe('calls to the API (live mode)', () => {
     const onStepUp = vi.fn();
     const onSignedOut = vi.fn();
     configureApiAuth({ accessToken: async () => 'FAKE-ACCESS-1', onStepUp, onSignedOut });
-    await expect(api.territories('00000000-0000-4000-8000-0000000000a1')).rejects.toThrow(ApiError);
+    await expect(api.tenantRecord('00000000-0000-4000-8000-0000000000a1')).rejects.toThrow(
+      ApiError,
+    );
     expect(onStepUp).toHaveBeenCalledWith({ acrValues: 'mfa', maxAge: 300 });
     expect(onSignedOut).not.toHaveBeenCalled();
   });
@@ -117,7 +117,9 @@ describe('calls to the API (live mode)', () => {
     const onStepUp = vi.fn();
     const onSignedOut = vi.fn();
     configureApiAuth({ accessToken: async () => 'FAKE-ACCESS-1', onStepUp, onSignedOut });
-    await expect(api.territories('00000000-0000-4000-8000-0000000000a1')).rejects.toThrow(ApiError);
+    await expect(api.tenantRecord('00000000-0000-4000-8000-0000000000a1')).rejects.toThrow(
+      ApiError,
+    );
     expect(onSignedOut).toHaveBeenCalled();
     expect(onStepUp).not.toHaveBeenCalled();
   });
