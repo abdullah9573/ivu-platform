@@ -11,10 +11,14 @@ import { QueryState } from '@/lib/QueryState';
 import { OWN_KEY } from '@/lib/useApi';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 
+/** Topic names, by the API's topic codes (task 59); a mandatory topic adds "(required)". */
 const TOPIC_LABEL: Record<string, string> = {
-  account_security: 'Account and security (required)',
-  classes_and_exams: 'Classes and exams',
-  fees_and_payments: 'Fees and payments',
+  academic_record: 'Your academic record',
+  account_security: 'Account and security',
+  admissions: 'Admissions',
+  franchise: 'Your centre',
+  payments: 'Fees and payments',
+  safeguarding: 'Safeguarding',
 };
 
 const EMAIL_STATUS: Record<string, string> = {
@@ -158,12 +162,13 @@ function PreferencesSection({
   return (
     <section className="app-group" aria-label="Preferences">
       <h2>How we contact you</h2>
-      <p className="muted">
-        Important security and account messages are always sent and cannot be switched off.
-      </p>
+      <p className="muted">Messages marked required are always sent and cannot be switched off.</p>
       {prefs.topics.map((t) => (
         <fieldset className="ivu-radio" key={t.topic} disabled={t.mandatory || busy}>
-          <legend>{TOPIC_LABEL[t.topic] ?? t.topic.replaceAll('_', ' ')}</legend>
+          <legend>
+            {TOPIC_LABEL[t.topic] ?? t.topic.replaceAll('_', ' ')}
+            {t.mandatory ? ' (required)' : ''}
+          </legend>
           <div className="row">
             <Checkbox
               label="Email"
