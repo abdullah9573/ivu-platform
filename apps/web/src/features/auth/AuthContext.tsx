@@ -66,17 +66,18 @@ function read(): Me | null {
   }
 }
 
-// TODO(M1-37b): read the tenant name and type from GET /v1/me itself, and drop the per-tenant
-// GET /v1/tenants/{id} calls, once each access entry carries them.
 /**
- * Loads `GET /v1/me` and the names of its tenants, and builds the menus' view of the person. A
- * tenant the person may not read keeps a plain name. An answer that is not the contract's shape
- * signs nobody in.
+ * Loads `GET /v1/me` and builds the menus' view of the person. Each access entry carries its
+ * tenant's name and type (task 37b (a)), so no tenant is read separately: a person without
+ * `core.tenant.read` still sees their organisation. Only an entry without them (an older answer)
+ * asks `GET /v1/tenants/{id}`, and a tenant the person may not read keeps a plain name. An answer
+ * that is not the contract's shape signs nobody in.
  */
 async function loadMe(previewPersonId?: string): Promise<Me | null> {
   const response = parseMeResponse(await api.me(previewPersonId));
   if (!response) return null;
-  const ids = [...new Set(response.access.map((a) => a.tenantId))];
+  const unlabelled = response.access.filter((a) => !a.tenantName || !a.tenantType);
+  const ids = [...new Set(unlabelled.map((a) => a.tenantId))];
   const labels = await Promise.all(
     ids.map((id) => api.tenantLabel(id).catch((): TenantLabel | undefined => undefined)),
   );
