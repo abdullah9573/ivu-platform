@@ -29,6 +29,7 @@ import {
   type WithdrawAgreementVersionRequest,
 } from '@ivu/contracts';
 import { createCentreApi } from './api-centre';
+import { createApplicantApi } from './api-applicant';
 import { createPilotApi } from './api-pilot';
 import { createStudentApi } from './api-student';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
@@ -147,7 +148,9 @@ export function tenantPath(tenantId: string, path: string): string {
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
   const token = await auth.accessToken();
   const headers = new Headers(init?.headers);
-  headers.set('Content-Type', 'application/json');
+  // Only a request with a body says it is JSON: the API refuses a JSON request with an empty body
+  // (400), which every body-less command (submit, complete an upload, start a check) is.
+  if (init?.body !== undefined) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
   // Bearer tokens only: the browser sends no cookies to the API (CONTRIBUTING.md section 4).
   const res = await fetch(`${BASE}${path}`, { ...init, headers, credentials: 'omit' });
@@ -259,6 +262,9 @@ const patch = <T>(path: string, key: string, body: unknown) =>
     body: JSON.stringify(body),
   });
 
+const del = <T>(path: string, key: string) =>
+  http<T>(path, { method: 'DELETE', headers: { 'Idempotency-Key': key } });
+
 /**
  * True when a presigned upload URL is under the configured upload URL: the same origin and a path
  * that starts with the configured path, so a shared storage host never lets another bucket through
@@ -279,7 +285,7 @@ export function isUploadUrl(url: string, configured: string | undefined): boolea
  * to the configured upload origin, which the Content Security Policy also allows, and without
  * cookies or the API token: the signed policy is the only permission.
  */
-async function sendToStorage(upload: ap.PresignedUpload, file: Blob): Promise<void> {
+export async function sendToStorage(upload: ap.PresignedUpload, file: Blob): Promise<void> {
   if (!isUploadUrl(upload.url, process.env.NEXT_PUBLIC_FILES_UPLOAD_URL))
     throw new ApiError(400, 'We could not upload this file. Try again later.');
   const form = new FormData();
@@ -357,6 +363,17 @@ const listRows: (resource: string, viewer: Viewer) => Promise<pd.ListRow[]> = (r
 // Decisions 17). The person's own routes (/v1/me, /students/me/...) and the public routes do not.
 // The route names after the tenant are the web app's proposals until each backend task defines
 // its routes (docs/screen-data.md).
+/** A public catalog entry, or null once it is no longer published (the applicant's own pages). */
+const catalogEntryOrNull = async (id: string): Promise<PublicCatalogEntryDetail | null> => {
+  if (!UUID.test(id)) return null;
+  try {
+    return await publicCall<PublicCatalogEntryDetail>(`/public/catalog/${id}`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+};
+
 /**
  * The calls the screens make against the real API. The mock server implements the same list.
  * Exported for tests; screens use `api`.
@@ -454,51 +471,12 @@ export const liveApi = {
     http<CertificateResult>(`/credentials/verify?code=${seg(code)}`),
   // The applicant journey (task 40). Every route is a self route: the person comes from the token
   // and no tenant travels (Decisions 17); the API answers 404 for anyone else's application.
-  // TODO(M1-40): switch to contract when task 24 lands (route names are the web app's proposal).
+  // The draft's commands (start, save, documents, privacy notice, submit) are on the real routes
+  // in `api-applicant.ts`.
+  // TODO(M1-40): switch registration and appeals to their contracts (task 24 routes).
   /** Creates the signed-in person (task 2). Idempotent by itself: no Idempotency-Key. */
   register: (body: ap.RegisterPersonRequest) =>
     http<ap.RegisteredPerson>('/registrations', { method: 'POST', body: JSON.stringify(body) }),
-  /** The signed-in applicant's own applications. */
-  myApplications: () => http<ap.Application[]>('/me/applications'),
-  /** One of the signed-in applicant's applications. */
-  myApplication: (id: string) => http<ap.Application>(`/me/applications/${seg(id)}`),
-  /**
-   * Starts a draft from a public catalog entry; the server takes the intake and the handling
-   * franchise from the entry (TODO(M1-24): the task 24 contract confirms the body). The draft
-   * lives only on the server (task 24, Decisions 17).
-   */
-  startDraft: (catalogEntryId: string, key: string) =>
-    post<ap.Application>('/me/applications', key, { catalogEntryId }),
-  /** Saves the draft's own answers; an older `rowVersion` answers 409. */
-  saveDraft: (id: string, body: ap.SaveDraftRequest, key: string) =>
-    patch<ap.Application>(`/me/applications/${seg(id)}`, key, body),
-  /** Asks for an upload of one document (task 6 shape, purpose `admissions.evidence`). */
-  startDocumentUpload: (id: string, body: ap.StartDocumentUploadRequest, key: string) =>
-    post<ap.DocumentUpload>(`/me/applications/${seg(id)}/documents`, key, body),
-  /** Sends the bytes to storage with the presigned POST. */
-  sendToStorage,
-  /** Says the bytes are sent; the server then checks size, hash, type and the malware scan. */
-  completeDocumentUpload: (id: string, documentId: string, key: string) =>
-    post<ap.ApplicationDocument>(
-      `/me/applications/${seg(id)}/documents/${seg(documentId)}/complete`,
-      key,
-    ),
-  /** Takes a document off the draft. */
-  removeDocument: (id: string, documentId: string, key: string) =>
-    post<ap.Application>(`/me/applications/${seg(id)}/documents/${seg(documentId)}/remove`, key),
-  /** The privacy notice version this application asks consent to. */
-  consentNotice: (id: string) => http<ap.ConsentNotice>(`/me/applications/${seg(id)}/consent`),
-  /** Records the applicant's consent to that notice version (`privacy.consent_events`). */
-  giveConsent: (id: string, noticeVersionId: string, key: string) =>
-    post<ap.Application>(`/me/applications/${seg(id)}/consent`, key, { noticeVersionId }),
-  /** Submits the draft. The server checks it is complete and the intake is open (CMS-ADM-02). */
-  submitApplication: (id: string, key: string) =>
-    post<ap.Application>(`/me/applications/${seg(id)}/submit`, key),
-  /** The offer on one of the applicant's applications. */
-  offer: (applicationId: string) => http<ap.Offer>(`/me/applications/${seg(applicationId)}/offer`),
-  /** Accepts or declines an offer. Only these two: staff alone manage the waiting list. */
-  replyToOffer: (offerId: string, reply: 'accept' | 'decline', key: string) =>
-    post<ap.Offer>(`/me/offers/${seg(offerId)}/${reply === 'accept' ? 'accept' : 'decline'}`, key),
   /** Appeals the decision on an application, with the applicant's grounds (CMS-ADM-04). */
   appealDecision: (applicationId: string, body: ap.AppealRequest, key: string) =>
     post<ap.Application>(`/me/applications/${seg(applicationId)}/appeals`, key, body),
@@ -683,6 +661,15 @@ export const liveApi = {
     ),
   ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
   ...createCentreApi({ http, post, recordId, tenantOf }),
+  ...createApplicantApi({
+    http,
+    post,
+    patch,
+    del,
+    recordId,
+    sendToStorage,
+    catalogEntry: catalogEntryOrNull,
+  }),
   ...createStudentApi({ http, recordId }),
 
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the

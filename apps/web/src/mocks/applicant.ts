@@ -6,6 +6,7 @@
  */
 import type * as ap from '@/features/applicant/contracts';
 import { DOCUMENT_TYPES } from '@/features/applicant/contracts';
+import type { DocumentToAttach } from '@/lib/api-applicant';
 import { ApiError, FRIENDLY, type ProblemField } from '@/lib/errors';
 import { CATALOG_IDS, catalogEntries, INTAKE_IDS } from './catalog-data';
 
@@ -43,11 +44,7 @@ const nowIso = () => clock().toISOString();
 const NOTICE: ap.ConsentNotice = {
   noticeVersionId: 'notice-admissions-v3',
   title: 'How we use your application information',
-  paragraphs: [
-    'We use your answers and documents only to decide on this application and, if you join, to create your student record.',
-    'An AI may summarise your documents for the officer. A person checks every document and makes every decision.',
-    'We keep your application for the time our retention policy sets, then delete it. You can ask for a copy or a correction at any time.',
-  ],
+  versionNo: 3,
 };
 
 interface Store {
@@ -384,64 +381,44 @@ export const applicantMock = {
     app.rowVersion += 1;
     return view(app);
   },
-  startDocumentUpload: (id: string, body: ap.StartDocumentUploadRequest, key: string) =>
-    once(key, (): ap.DocumentUpload => {
+  // One call, as the live client: upload, complete and attach (task 6 and task 24).
+  attachDocument: (id: string, doc: DocumentToAttach, key: string) =>
+    once(key, () => {
       const app = draft(id);
       // Academic evidence only: identity documents wait for a sensitive purpose (task 6 (e)).
-      if (body.kind === 'id')
+      if (doc.kind === 'id')
         throw new ApiError(403, FRIENDLY[403] ?? 'Not allowed.', 'files.purpose_not_allowed');
-      if (!(DOCUMENT_TYPES as readonly string[]).includes(body.contentType))
+      if (!(DOCUMENT_TYPES as readonly string[]).includes(doc.contentType))
         throw new ApiError(415, 'Upload a PDF, PNG or JPEG file.', 'files.type_not_allowed');
-      if (body.sizeBytes > MAX_DOCUMENT_BYTES)
+      if (doc.file.size > MAX_DOCUMENT_BYTES)
         throw new ApiError(413, FRIENDLY[413] ?? 'Too large.', 'files.too_large');
-      if (!/^[0-9a-f]{64}$/.test(body.sha256))
+      if (!/^[0-9a-f]{64}$/.test(doc.sha256))
         throw unprocessable('validation_failed', [{ path: 'sha256', code: 'invalid_string' }]);
+      const fileName = doc.file instanceof File ? doc.file.name.slice(0, 200) : doc.kind;
       const document: ap.ApplicationDocument = {
         id: `d-${app.id}-${app.documents.length + 1}`,
-        kind: body.kind,
-        fileName: body.fileName.slice(0, 200),
-        contentType: body.contentType,
-        sizeBytes: body.sizeBytes,
-        status: 'awaiting_upload',
+        kind: doc.kind,
+        fileName,
+        contentType: doc.contentType,
+        sizeBytes: doc.file.size,
+        status: 'uploaded',
         scanStatus: 'pending',
         rejectionReason: null,
       };
       app.documents.push(document);
-      return {
-        document,
-        upload: {
-          method: 'POST',
-          url: 'https://files.example.com/preview-bucket',
-          fields: { key: 'server-chosen', policy: 'preview' },
-          expiresAt: '2027-01-01T00:05:00Z',
-        },
-      };
-    }),
-  // The preview has no storage: the bytes stay in the browser.
-  sendToStorage: async (upload: ap.PresignedUpload, file: Blob) => {
-    void upload;
-    void file;
-    await delay(null, 60);
-  },
-  completeDocumentUpload: (id: string, documentId: string, key: string) =>
-    once(key, () => {
-      const app = draft(id);
-      const doc = app.documents.find((d) => d.id === documentId);
-      if (!doc) throw notFound();
-      doc.status = 'uploaded';
       // The preview scanner flags the EICAR test name, as the local fake of task 6 flags its bytes.
       setTimeout(() => {
-        if (/eicar/i.test(doc.fileName)) {
-          Object.assign(doc, {
+        if (/eicar/i.test(fileName)) {
+          Object.assign(document, {
             status: 'rejected',
             scanStatus: 'infected',
             rejectionReason: 'infected',
           });
         } else {
-          Object.assign(doc, { status: 'available', scanStatus: 'clean' });
+          Object.assign(document, { status: 'available', scanStatus: 'clean' });
         }
       }, scanMs);
-      return structuredClone(doc);
+      return view(app);
     }),
   removeDocument: async (id: string, documentId: string) => {
     await delay(null);
@@ -454,12 +431,14 @@ export const applicantMock = {
     own(id);
     return structuredClone(NOTICE);
   },
-  giveConsent: (id: string, noticeVersionId: string, key: string) =>
+  giveConsent: (id: string, noticeVersionId: string, rowVersion: number, key: string) =>
     once(key, () => {
       const app = draft(id);
+      if (rowVersion !== app.rowVersion) throw new ApiError(409, FRIENDLY[409] ?? 'Changed.');
       if (noticeVersionId !== NOTICE.noticeVersionId)
         throw unprocessable('privacy.notice_outdated');
       app.consent = { noticeVersionId, givenAt: nowIso() };
+      app.rowVersion += 1;
       return view(app);
     }),
   submitApplication: (id: string, key: string) =>
@@ -496,7 +475,12 @@ export const applicantMock = {
     if (!hit) throw notFound();
     return offerView(hit.offer);
   },
-  replyToOffer: async (offerId: string, reply: 'accept' | 'decline', key: string) => {
+  replyToOffer: async (
+    _applicationId: string,
+    offerId: string,
+    reply: 'accept' | 'decline',
+    key: string,
+  ) => {
     await delay(null, 150);
     const hit = store.offers.get(offerId);
     if (!hit || hit.owner !== registeredCaller()) throw notFound();
