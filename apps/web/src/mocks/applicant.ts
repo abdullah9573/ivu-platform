@@ -45,6 +45,7 @@ const NOTICE: ap.ConsentNotice = {
   noticeVersionId: 'notice-admissions-v3',
   title: 'How we use your application information',
   versionNo: 3,
+  text: 'Example privacy notice, fake text for the preview.\n\nWe use your application only to decide on it.',
 };
 
 interface Store {

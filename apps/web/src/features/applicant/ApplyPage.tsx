@@ -723,7 +723,7 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
               <h2 id="apply-permission">Your permission</h2>
               <Checkbox
                 id="apply-consent"
-                label="I agree to IVU using my information as the privacy notice says."
+                label="I have read and accept the privacy notice."
                 checked={consentTicked}
                 error={errors['apply-consent']}
                 onChange={(c) => {
@@ -733,12 +733,17 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
               />
               <QueryState q={notice}>
                 {(n) => (
-                  <details className="applicant-notice">
+                  <details className="applicant-notice" open>
                     <summary>Read the privacy notice</summary>
                     <h3>{n.title}</h3>
-                    {/* TODO(M1-40): link the notice document (`fileId`) once a route serves it;
-                        interim decision in the decision log, 2026-12-26. */}
-                    <p>Version {n.versionNo}. The full text of this version is not online yet.</p>
+                    <p className="muted">Version {n.versionNo}</p>
+                    {n.text
+                      .split(/\n\s*\n/)
+                      .map((para) => para.trim())
+                      .filter(Boolean)
+                      .map((para, k) => (
+                        <p key={k}>{para}</p>
+                      ))}
                   </details>
                 )}
               </QueryState>

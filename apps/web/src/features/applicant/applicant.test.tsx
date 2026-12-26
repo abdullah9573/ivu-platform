@@ -67,7 +67,7 @@ async function uploadDocument(file = pdf()) {
   await userEvent.upload(screen.getByLabelText('Choose a file'), file);
 }
 
-const CONSENT = 'I agree to IVU using my information as the privacy notice says.';
+const CONSENT = 'I have read and accept the privacy notice.';
 
 async function toReview() {
   await userEvent.click(await screen.findByLabelText(CONSENT));
@@ -333,6 +333,27 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
       expect(screen.queryByText(/Some answers need a change/)).toBeNull();
     } finally {
       mockApi.submitApplication = original;
+    }
+  });
+
+  it('shows the full notice text before the applicant accepts it (GDPR Art. 13)', async () => {
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
+    await fillDetails();
+    expect(await screen.findByText(/We use your application only to decide on it/)).toBeVisible();
+    expect(screen.getByLabelText(CONSENT)).toBeInTheDocument();
+  });
+
+  it('never lets the applicant continue when the notice text cannot be read', async () => {
+    const original = mockApi.consentNotice;
+    mockApi.consentNotice = async () => {
+      throw new ApiError(404, 'We could not find this.');
+    };
+    try {
+      open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
+      await fillDetails();
+      expect(await screen.findByRole('button', { name: 'Save and continue' })).toBeDisabled();
+    } finally {
+      mockApi.consentNotice = original;
     }
   });
 
