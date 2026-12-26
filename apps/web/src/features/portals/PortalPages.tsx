@@ -17,6 +17,7 @@ import {
   EnrolmentLettersPage,
   EquivalenceQueuePage,
 } from '@/features/staff/EquivalenceLettersPage';
+import { FindStudentPage } from '@/features/staff/FindStudentPage';
 import { FinanceOfficePage } from '@/features/staff/FinanceOfficePage';
 import { FranchisesPage } from '@/features/hq/FranchisesPage';
 import { FranchiseApplicationsPage } from '@/features/hq/FranchiseApplicationsPage';
@@ -107,6 +108,7 @@ export function SectionPage() {
   if (pathname === '/staff/finance') return <FinanceOfficePage />;
   if (pathname === '/staff/applications') return <EquivalenceQueuePage />;
   if (pathname === '/staff/letters') return <EnrolmentLettersPage />;
+  if (pathname === '/staff/records') return <FindStudentPage />;
   if (
     pathname === '/staff/notifications' ||
     pathname === '/franchise/notifications' ||

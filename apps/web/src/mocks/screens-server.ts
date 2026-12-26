@@ -23,33 +23,6 @@ const allow = (viewer: Viewer, ...codes: string[]) => {
   if (!codes.some((c) => viewer.permissions.includes(c))) throw forbidden();
 };
 
-/** Invented student records, one per row of the preview records list (portal-data `records`). */
-const RECORDS: Record<string, st.StudentRecord> = {
-  st1: {
-    id: 'st1',
-    name: 'Example Student A',
-    number: 'STU-00-0001',
-    programme: 'BSc Computer Science',
-    cohort: 'Cohort 2024',
-    curriculum: 'Curriculum 2024.1',
-    centre: 'IVU Dubai Centre',
-    standing: 'Good standing',
-    adjustments: true,
-    gpaX100: 342,
-    creditsEarned: 64,
-    creditsTotal: 132,
-    fees: 'Up to date',
-    expectedGraduation: 'June 2028',
-    semester: 'Semester 3',
-    courses: [
-      { code: 'CS-210', title: 'Data Structures', credits: 3, status: 'Enrolled' },
-      { code: 'MA-201', title: 'Statistics I', credits: 3, status: 'Enrolled' },
-      { code: 'CS-230', title: 'Databases', credits: 3, status: 'Enrolled' },
-      { code: 'HU-105', title: 'Professional Practice', credits: 2, status: 'Enrolled' },
-    ],
-  },
-};
-
 let sets: st.ResultSet[] = structuredClone([...SAMPLE_RESULT_SETS]);
 /** Tests call this so one test's changes do not leak into the next. */
 export const resetScreensMockStore = () => {
@@ -65,7 +38,6 @@ export const screensMockApi: Pick<
   | 'refundDetail'
   | 'resultSets'
   | 'releaseResultSet'
-  | 'studentRecord'
 > = {
   royaltyOverview: async (viewer) => {
     allow(viewer, 'finance.settlement.read', 'finance.settlement.approve');
@@ -107,11 +79,5 @@ export const screensMockApi: Pick<
       throw new ApiError(409, FRIENDLY[409] ?? 'This changed. Try again.');
     Object.assign(set, { release: 'released', releasedOn: new Date().toISOString().slice(0, 10) });
     return delay(set);
-  },
-  studentRecord: async (viewer, id) => {
-    allow(viewer, 'sis.record.manage');
-    const record = RECORDS[id];
-    if (!record) throw notFound();
-    return delay(record);
   },
 };

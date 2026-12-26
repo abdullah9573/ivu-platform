@@ -110,32 +110,6 @@ export const resources: Record<string, Row[]> = {
       owner: 'Example Registrar',
     },
   ],
-  records: [
-    {
-      id: 'st1',
-      student: 'Example Student A',
-      programme: 'BSc Computer Science',
-      year: 'Year 2',
-      standing: 'Good standing',
-      centre: 'IVU Dubai Centre',
-    },
-    {
-      id: 'st2',
-      student: 'Student 3377',
-      programme: 'BSc Computer Science',
-      year: 'Year 1',
-      standing: 'Academic notice',
-      centre: 'Online',
-    },
-    {
-      id: 'st3',
-      student: 'Student 5102',
-      programme: 'MBA',
-      year: 'Year 1',
-      standing: 'Good standing',
-      centre: 'IVU Lahore Centre',
-    },
-  ],
   // Franchise
   centres: [
     {
