@@ -44,7 +44,7 @@ describe('student records (CMS-SIS-01)', () => {
     expect(push).toHaveBeenCalledWith(`/staff/records/${history.studentId}`);
   });
 
-  it('keeps open holds only and accommodations in force, by label only', () => {
+  it('keeps open holds only and accommodations in force, with their instructions', () => {
     const registration = {
       studentId: history.studentId,
       studentNumber: history.studentNumber,
@@ -76,8 +76,43 @@ describe('student records (CMS-SIS-01)', () => {
       Date.parse('2026-12-01T00:00:00.000Z'),
     );
     expect(view.openHolds.map((h) => h.id)).toEqual(['h1']);
-    expect(view.accommodations).toEqual([{ id: 'a1', label: 'Extra time', extraTimeBp: 2500 }]);
+    expect(view.accommodations).toEqual([
+      {
+        id: 'a1',
+        label: 'Extra time',
+        extraTimeBp: 2500,
+        details: 'Example instruction',
+        detailsErased: false,
+      },
+    ]);
     expect(view.program).toBeNull();
+  });
+
+  it('keeps the erased flag so the page can say the instructions were erased', () => {
+    const registration = { holds: [] } as unknown as StudentRegistration;
+    const view = recordViewOf(
+      history,
+      registration,
+      [
+        {
+          id: 'a1',
+          accommodationType: 'extra_time',
+          label: 'Extra time',
+          extraTimeBp: null,
+          details: null,
+          validFrom: '2026-09-01T09:00:00.000Z',
+          validTo: null,
+          replacesId: null,
+          endedAt: null,
+          endReason: null,
+          detailsErased: true,
+        },
+      ],
+      Date.parse('2026-12-01T00:00:00.000Z'),
+    );
+    expect(view.accommodations).toEqual([
+      { id: 'a1', label: 'Extra time', extraTimeBp: null, details: null, detailsErased: true },
+    ]);
   });
 
   it('leaves accommodations unknown (null) when not read, and says when the read failed', () => {

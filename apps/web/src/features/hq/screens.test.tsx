@@ -86,7 +86,7 @@ describe('territories (07-franchise-and-hq page 14)', () => {
 describe('student record (06-staff-portal page 04)', () => {
   const path = `/staff/records/${EXAMPLE_STUDENT_ID}`;
 
-  it('CMS-SIS-01: shows the real record and that adjustments exist, never their details', async () => {
+  it('CMS-SIS-01: shows the real record and the adjustments with their instructions', async () => {
     show('staff', path, '/staff/records/:id', <StudentRecordPage />, [
       'sis.record.manage',
       'sis.accommodation.read',
@@ -95,7 +95,7 @@ describe('student record (06-staff-portal page 04)', () => {
     const courses = screen.getByRole('table', { name: 'Course attempts' });
     expect(within(courses).getByText('Example Course One')).toBeInTheDocument();
     expect(screen.getByText('Extra time')).toBeInTheDocument();
-    expect(screen.queryByText(/Example instruction/)).not.toBeInTheDocument();
+    expect(screen.getByText('Example instruction for invigilators.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Issue an official transcript' })).toBeDisabled();
   });
 

@@ -57,8 +57,9 @@ function useStaffRecord(id: string) {
  * A student's record, laid out as 06-staff-portal page 04 (CMS-SIS-01, NFR-06), from the real
  * academic history, registration and accommodation reads (task 67). The record
  * belongs to HQ; a 404 (also the answer outside the caller's scope) shows "not found". The API
- * gives no name here, so the student number heads the page. Accommodations show by label only,
- * never their details or reasons. No grades, GPA or standing (Phase 3).
+ * gives no name here, so the student number heads the page. Accommodations show with their
+ * instructions, which the registrar may read (owner decision 2026-12-21); the API audits each
+ * read (D15). They never carry a reason or diagnosis. No grades, GPA or standing (Phase 3).
  */
 export function StudentRecordPage() {
   const { id = '' } = useParams();
@@ -167,11 +168,17 @@ function SidePanel({ r }: { r: StaffRecordView }) {
                   {a.extraTimeBp ? (
                     <span className="muted">Extra time {a.extraTimeBp / 100}%</span>
                   ) : null}
+                  {a.details ? <span>{a.details}</span> : null}
+                  {a.detailsErased ? (
+                    <span className="muted">The instructions were erased.</span>
+                  ) : null}
                 </li>
               ))}
             </ul>
           )}
-          <Note>You see that adjustments exist, never the reasons.</Note>
+          <Note>
+            Instructions only; a reason or diagnosis is never recorded here. Your view is logged.
+          </Note>
         </section>
       ) : null}
       <section className="app-group" aria-label="Common tasks">

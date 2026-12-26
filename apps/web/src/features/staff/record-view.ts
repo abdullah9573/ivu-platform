@@ -26,11 +26,21 @@ export interface StaffRecordView {
   externalCredits: number;
   openHolds: { id: string; label: string; placedAt: string; withholds: boolean }[];
   /**
-   * Accommodations in force, by label only; null when the person may not read them, and
-   * 'unavailable' when the read failed (the rest of the record still shows).
+   * Accommodations in force with their instructions (never a reason or diagnosis); null when the
+   * person may not read them, and 'unavailable' when the read failed (the rest of the record
+   * still shows).
    */
   accommodations:
-    { id: string; label: string; extraTimeBp: number | null }[] | null | 'unavailable';
+    | {
+        id: string;
+        label: string;
+        extraTimeBp: number | null;
+        /** The instructions for the people who apply it; null when none or erased. */
+        details: string | null;
+        detailsErased: boolean;
+      }[]
+    | null
+    | 'unavailable';
 }
 
 const PROGRAM_STATUS: Record<string, string> = {
@@ -79,7 +89,8 @@ const inForce = (a: Accommodation, now: number) =>
 
 /**
  * The record page's view (CMS-SIS-01): the newest program, every course attempt newest first,
- * open holds only, and accommodations in force by label only, never their details or reasons.
+ * open holds only, and accommodations in force with their instructions. The registrar is the
+ * staff role that reads them (owner decision 2026-12-21); each read is audited by the API (D15).
  */
 export function recordViewOf(
   history: AcademicHistory,
@@ -112,6 +123,8 @@ export function recordViewOf(
               id: a.id,
               label: a.label ?? 'Accommodation',
               extraTimeBp: a.extraTimeBp,
+              details: a.details,
+              detailsErased: a.detailsErased,
             })),
   };
 }
