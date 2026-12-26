@@ -199,7 +199,6 @@ const LONG_FUNCTION_FILES = [
   'apps/web/src/features/franchise/DashboardPage.tsx',
   'apps/web/src/features/franchise/LeadsPage.tsx',
   'apps/web/src/features/franchise/StaffPage.tsx',
-  'apps/web/src/features/hq/AdmissionsPages.tsx',
   'apps/web/src/features/hq/ApprovalQueue.tsx',
   'apps/web/src/features/hq/CatalogPage.tsx',
   'apps/web/src/features/hq/FinancePages.tsx',
