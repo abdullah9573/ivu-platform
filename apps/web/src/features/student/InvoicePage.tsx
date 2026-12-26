@@ -5,7 +5,7 @@ import { formatMinor } from '@/lib/format';
 import { QueryState } from '@/lib/QueryState';
 import { useParams } from '@/lib/router';
 import { useInvoice } from '@/lib/useApi';
-import { formatDueOn } from './FeesPage';
+import { formatDueOn, isOpenInvoice } from './FeesPage';
 import { INVOICE_STATE } from './labels';
 import { PayPanel } from './PayPanel';
 
@@ -26,7 +26,7 @@ export function InvoicePage() {
               </p>
             </header>
             {/* The same pay block as Fees and payments; the server decides if it may open. */}
-            {inv.state !== 'paid' ? <PayPanel invoice={inv} /> : null}
+            {isOpenInvoice(inv) ? <PayPanel invoice={inv} /> : null}
             <section className="app-group" aria-labelledby="inv-details">
               <h2 id="inv-details">{inv.description}</h2>
               <dl className="facts" style={{ maxWidth: '40rem' }}>
@@ -56,12 +56,18 @@ export function InvoicePage() {
                     align: 'right',
                     render: (r) => formatMinor(String(r.amountMinor), inv.currency),
                   },
-                  {
-                    key: 'taxMinor',
-                    label: 'Tax',
-                    align: 'right',
-                    render: (r) => formatMinor(String(r.taxMinor), inv.currency),
-                  },
+                  // The tax column only where the answer carries a tax per line.
+                  ...(inv.lines.some((l) => l.taxMinor !== undefined)
+                    ? [
+                        {
+                          key: 'taxMinor',
+                          label: 'Tax',
+                          align: 'right' as const,
+                          render: (r: Record<string, unknown>) =>
+                            formatMinor(String(r.taxMinor ?? '0'), inv.currency),
+                        },
+                      ]
+                    : []),
                 ]}
               />
               <dl className="facts" style={{ maxWidth: '40rem' }}>
@@ -69,6 +75,12 @@ export function InvoicePage() {
                   <dt>Total</dt>
                   <dd>{formatMinor(inv.totalMinor, inv.currency)}</dd>
                 </div>
+                {inv.creditedMinor && BigInt(inv.creditedMinor) > 0n ? (
+                  <div>
+                    <dt>Credited</dt>
+                    <dd>{formatMinor(inv.creditedMinor, inv.currency)}</dd>
+                  </div>
+                ) : null}
                 <div>
                   <dt>Paid so far</dt>
                   <dd>{formatMinor(inv.paidMinor, inv.currency)}</dd>

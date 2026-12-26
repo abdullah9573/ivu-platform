@@ -53,6 +53,16 @@ function BeforeYouPay({ invoice }: { invoice: StudentInvoice }) {
       </Banner>
     );
   const d = disclosure.data;
+  const award = d.award;
+  // Paying needs a confirmed award text version (HEF-03). With neither text recorded on the invoice
+  // nor a current authorization of the programme there is nothing to confirm, so the student is
+  // sent to support instead of to the checkout.
+  if (!award)
+    return (
+      <Banner tone="warning" title="You cannot pay this invoice online right now.">
+        Contact support to pay this invoice.
+      </Banner>
+    );
 
   const pay = async () => {
     if (!read) {
@@ -66,7 +76,7 @@ function BeforeYouPay({ invoice }: { invoice: StudentInvoice }) {
         d.invoiceId,
         // The amount shown and the award text version confirmed; the server refuses a mismatch and
         // keeps the text version as evidence (HEF-03, owner decision 2026-12-21).
-        { amountMinor: d.amountMinor, disclosureId: d.award.disclosureId },
+        { amountMinor: d.amountMinor, disclosureId: award.disclosureId },
         viewer,
         // Kept in this tab, so a reload or Back after leaving for the provider reuses the key and
         // never opens a second checkout for the same amount (CMS-FIN-02, FINF-04). A new balance
@@ -89,15 +99,23 @@ function BeforeYouPay({ invoice }: { invoice: StudentInvoice }) {
   return (
     <div className="app-group">
       <p>
-        You are paying <strong>{formatMinor(d.amountMinor, d.currency)}</strong> for {d.programName}
-        . Read who awards your qualification and how it is recognised.
+        You are paying <strong>{formatMinor(d.amountMinor, d.currency)}</strong>
+        {d.programName ? ` for ${d.programName}` : ''}. Read who awards your qualification and how
+        it is recognised.
       </p>
-      {/* The text is the version recorded at issue, so it is never read as today's position. */}
-      <p className="muted">
-        As recorded when this invoice was issued on{' '}
-        {formatDate(`${invoice.issuedOn}T00:00:00Z`, 'UTC')}.
-      </p>
-      <AwardFacts award={d.award} />
+      {/* Recorded text is the version of the issue day, never read as today's position; without
+          it, the API gives the current authorization of the programme and says so (source). */}
+      {award.source === 'enrollment' ? (
+        <p className="muted">
+          No text was recorded on this invoice: this is the current approval of your programme.
+        </p>
+      ) : (
+        <p className="muted">
+          As recorded when this invoice was issued on{' '}
+          {formatDate(`${invoice.issuedOn}T00:00:00Z`, 'UTC')}.
+        </p>
+      )}
+      <AwardFacts award={award} />
       <Checkbox
         label="I have read who awards my qualification and how it is recognised"
         checked={read}

@@ -19,14 +19,17 @@ export interface EmergencyContact {
 
 /**
  * The signed-in student's own record (`sis.students` plus identity).
- * TODO(M1-44): switch to contract when task 28 lands.
+ * The view of the API's answers (`@ivu/contracts`), combined in `lib/api-student.ts`.
  */
 export interface StudentRecord {
   /** The server-made student number, such as `IVU-26-000123`. */
   studentNumber: string;
   displayName: string;
-  /** The sign-in email. Read-only here: a student never changes it on this page (IDN-12). */
-  email: string;
+  /**
+   * The sign-in email, where the answer carries it (the real profile reads do not). Read-only
+   * here: a student never changes it on this page (IDN-12).
+   */
+  email?: string;
   emergencyContact: EmergencyContact | null;
   /** Optimistic lock: a stale save answers 409. */
   rowVersion: number;
@@ -53,13 +56,20 @@ export interface AwardDisclosure {
    */
   disclosureId: string;
   awardingBody: string;
-  qualificationLevel: string;
+  /** Absent where the API's answer does not carry it (the checkout disclosure). */
+  qualificationLevel?: string;
   recognitionNotes: string;
+  /**
+   * Where the text comes from (the checkout disclosure): `invoice`, recorded on the invoice at
+   * issue, or `enrollment`, the current authorization of the student's programme because no text
+   * was recorded on the invoice. Absent elsewhere.
+   */
+  source?: 'invoice' | 'enrollment';
 }
 
 /**
  * One program the student studies (`sis.program_enrollments`). A student may study several (DM-1).
- * TODO(M1-44): switch to contract when task 28 lands.
+ * The view of the API's answer (`@ivu/contracts`), mapped in `lib/student-adapters.ts`.
  */
 export interface ProgramEnrollment {
   id: string;
@@ -71,10 +81,13 @@ export interface ProgramEnrollment {
   status: ProgramEnrollmentStatus;
   startedOn: string;
   completedOn: string | null;
-  /** The name of the franchise or centre the student enrolled through. */
-  enrolledVia: string;
-  /** Null when no current authorization covers the program here. */
-  award: AwardDisclosure | null;
+  /** The name of the franchise or centre the student enrolled through, when the API gives it. */
+  enrolledVia?: string;
+  /**
+   * Null when no current authorization covers the program here; absent when the answer does not
+   * carry the award at all (the own record does not).
+   */
+  award?: AwardDisclosure | null;
 }
 
 /** Key dates of one academic session (`sis.session_dates`; CMS-SIS-03). */
@@ -187,7 +200,7 @@ export type HoldSource = 'finance' | 'admissions' | 'registrar';
 
 /**
  * An active hold on the student's account (`sis.holds`).
- * TODO(M1-44): switch to contract when task 29 lands.
+ * The view of the API's answer (`@ivu/contracts`), mapped in `lib/student-adapters.ts`.
  */
 export interface Hold {
   id: string;
@@ -202,18 +215,19 @@ export interface Hold {
 }
 
 /** An invoice's payment state, computed by the server from allocations and credit notes. */
-export type InvoiceState = 'unpaid' | 'part-paid' | 'paid' | 'overdue';
+export type InvoiceState = 'unpaid' | 'part-paid' | 'paid' | 'overdue' | 'credited';
 
 /** One line of an issued invoice, with its price and tax snapshot (FINF-01). */
 export interface InvoiceLine {
   description: string;
   amountMinor: string;
-  taxMinor: string;
+  /** The line's tax, where the answer carries it (the student fee reads do not). */
+  taxMinor?: string;
 }
 
 /**
  * One of the student's issued invoices. Drafts never reach the student.
- * TODO(M1-44): switch to contract when task 18 lands.
+ * The view of the API's answer (`@ivu/contracts`), mapped in `lib/student-adapters.ts`.
  */
 export interface StudentInvoice {
   id: string;
@@ -224,6 +238,8 @@ export interface StudentInvoice {
   dueOn: string;
   lines: InvoiceLine[];
   totalMinor: string;
+  /** Credit notes against the invoice, where the answer carries them. */
+  creditedMinor?: string;
   paidMinor: string;
   balanceMinor: string;
   state: InvoiceState;
@@ -238,15 +254,19 @@ export interface StudentInvoice {
  * invoice when it was issued (HEF-03 "publish awarding body and recognition limitations before
  * payment"; Decisions 16). Paying an issued invoice never depends on a current authorization: that
  * gate is for new enrolments and new invoices (owner decision 2026-12-21).
- * TODO(M1-44): switch to contract when task 31 lands.
+ * The view of the API's answer (`@ivu/contracts`), mapped in `lib/student-adapters.ts`.
  */
 export interface CheckoutDisclosure {
   invoiceId: string;
-  invoiceNumber: string;
   amountMinor: string;
   currency: string;
-  programName: string;
-  award: AwardDisclosure;
+  /** The programme's name, where the answer carries it. */
+  programName?: string;
+  /**
+   * Null when neither text recorded on the invoice nor a current authorization of the student's
+   * programme exists: there is nothing to confirm, so the student cannot pay here.
+   */
+  award: AwardDisclosure | null;
 }
 
 /**
@@ -302,7 +322,7 @@ export interface PlanAward {
 
 /**
  * The student's current payment plan (`finance.installment_plans`; CMS-FIN-01).
- * TODO(M1-44): switch to contract when task 18 lands.
+ * The view of the API's answer (`@ivu/contracts`), mapped in `lib/student-adapters.ts`.
  */
 export interface PaymentPlan {
   title: string;
@@ -320,7 +340,7 @@ export type PaymentState = 'paid' | 'pending' | 'refunded';
 /**
  * One payment or refund in the student's history (`finance.payments`, `finance.refunds`). A
  * refund has a negative amount.
- * TODO(M1-44): switch to contract when task 31 lands.
+ * The view of the API's answer (`@ivu/contracts`), mapped in `lib/student-adapters.ts`.
  */
 export interface PaymentRecord {
   id: string;

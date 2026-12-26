@@ -53,14 +53,18 @@ function PersonalDetails({ record, onDone }: { record: StudentRecord; onDone: ()
       }}
     >
       <dl className="facts">
-        <div>
-          <dt>Name</dt>
-          <dd>{record.displayName}</dd>
-        </div>
-        <div>
-          <dt>Email</dt>
-          <dd>{record.email}</dd>
-        </div>
+        {record.displayName ? (
+          <div>
+            <dt>Name</dt>
+            <dd>{record.displayName}</dd>
+          </div>
+        ) : null}
+        {record.email ? (
+          <div>
+            <dt>Email</dt>
+            <dd>{record.email}</dd>
+          </div>
+        ) : null}
       </dl>
       {/* The sign-in email is never changed by the student here (IDN-12). */}
       <p className="muted">
@@ -178,17 +182,20 @@ export function ProfilePage({ laterPhase = showLaterPhaseData() }: { laterPhase?
       {(r) => (
         <>
           <header className="profile-head">
-            <Avatar initials={initialsOf(r.displayName)} name={r.displayName} size={80} />
+            <Avatar
+              initials={initialsOf(r.displayName)}
+              name={r.displayName || 'Your profile'}
+              size={80}
+            />
             <div>
-              <h1>{r.displayName}</h1>
+              <h1>{r.displayName || 'Your profile'}</h1>
               <p className="muted">
                 Student number {r.studentNumber}
                 {program ? (
                   <>
                     {' · '}
                     <a href="/app/programme">{program.programName}</a>
-                    {' · '}
-                    {program.enrolledVia}
+                    {program.enrolledVia ? ` · ${program.enrolledVia}` : null}
                   </>
                 ) : null}
               </p>
