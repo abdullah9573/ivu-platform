@@ -67,7 +67,7 @@ There is no teacher account: the role catalog has no teacher role (AI agents tea
 | Catalog | North's published catalog entry, visible on the public `/programmes` page |
 | Admissions | The five applicants above, at their stages; eligibility decided by the rule, identity confirmed by HQ, offer issued; the student accepted |
 | Records | The student's programme enrolment and EX101 course registration |
-| Finance | North's accounting periods, fee schedule `demo-fees` (approved by HQ), invoice `INV-…` issued to the student (90,000 minor units of XTS) |
+| Finance | North's accounting periods, fee schedule `demo-fees` (approved by HQ), invoice `INV-…` issued to the student (90,000 minor units of XTS), North's fake payment provider account `acct_demo_north` |
 | Leads | Three North leads: new, contacted, qualified |
 | Franchise | South's open renewal case |
 
@@ -80,6 +80,16 @@ There is no teacher account: the role catalog has no teacher role (AI agents tea
 5. **Registrar:** in the same browser, sign in as `registrar@example.com`: Student records, then paste the student ID that `pnpm seed:demo` prints ("student S… (ID …) is registered in EX101"); the record shows the programme and the EX101 attempt; the demo seed creates no holds or exam adjustments, so those sections are empty. Search by name or number needs a list route that does not exist yet.
 6. **Mail:** http://localhost:8025 shows the setup and enrolment links the worker sent through Keycloak.
 
+## Paying an invoice with the fake provider
+
+The stack uses the fake payment provider (`PAYMENT_PROVIDER=fake`; the real provider is not chosen yet). Sign in as `student@example.com`, open Fees and payments, choose Pay, tick the confirmation and choose **Continue to secure payment**. The fake's "hosted page" is the portal's return page, `/app/fees/return?session=<id>`, which waits for the payment. To play the provider charging the card, copy the session id from the address bar and run:
+
+```sh
+pnpm demo:pay <session id>
+```
+
+It sends the signed webhook the provider would send, through the real receive path, for exactly the amount the student confirmed. The return page then shows the receipt, and the payment appears under Payment history. Running it again for the same session does nothing.
+
 ## What the seed writes directly, and why
 
 Everything goes through the API as the demo people, except steps that have no route yet. These follow the CMS pilot journey test (`apps/api/src/testing/cms-pilot/`):
@@ -88,6 +98,7 @@ Everything goes through the API as the demo people, except steps that have no ro
 - The demo country, its policy and authorization, as the reference-data sync role. They are not in `apps/api/refdata/fixtures/`, which approve no country (Q-14). So, after a seed, `pnpm demo:up` applies the reference data only when its files change. If they change, it asks you to run `pnpm demo:reset --yes`.
 - The franchise and centre tenants, and the franchise preconditions (approved application with its checks, a signed agreement, onboarding checklist, verified domain, staff training checks, funded teach-out plan). Domain verification needs real DNS, and the other steps need about twenty evidence uploads. The lifecycle steps themselves (contract, onboarding, activation by one director and approval by the other) use the API.
 - North's accounting periods, through the finance module's own function in the built API (HQ's book setup has no route). It logs in as `app_api` with the demo finance officer as the acting person. This is a local-only exception to "never use the app_api credentials by hand" (`docs/runbooks/hq-bootstrap-grants.md`; decision log 2026-12-25): the audit event names that officer, although no request of theirs opened the periods.
+- North's fake payment provider account (`acct_demo_north`), through the finance module's own function in the built API (opening a provider account has no route). It logs in as `app_api` with the demo HQ finance officer as the acting person, because only a caller whose scope holds HQ may open one; the same local-only exception as the accounting periods.
 - Staff accounts: the API creates each staff person and the worker creates their Keycloak user. The seed then sets the demo password instead of the emailed setup link, and adds the demo factor once the worker's enrolment job has finished.
 
 ## Screens still on routes the API does not have
@@ -95,7 +106,7 @@ Everything goes through the API as the demo people, except steps that have no ro
 In real-API mode these calls answer 404 (or the page shows its later-phase empty state). They need either new API routes or a change in the web app (the next steps of this work):
 
 - Staff home `GET /v1/tenants/{t}/staff/summary`.
-- Student portal: `GET /v1/students/me/record`, `courses`, `courses/{id}`, `grades`, `calendar`, `up-next`, `holds`, `program-enrollments`, `invoices`, `invoices/{id}`, `invoices/{id}/checkout-disclosure`, `payments`, `payment-plan`, `emergency-contact`. The API has `GET /v1/students/me`, `/registration`, `/academic-history` and others instead.
+- Student portal: `GET /v1/students/me/record`, `courses`, `courses/{id}`, `grades`, `calendar`, `up-next`, `holds`, `program-enrollments`, `emergency-contact`. The API has `GET /v1/students/me`, `/registration`, `/academic-history` and others instead.
 - Applicant pages: `POST /v1/me/applications/{id}/consent`, `/offer`, `/documents/{id}/complete`, `/documents/{id}/remove`, and `GET /v1/intakes/form`.
 - Others: `GET /v1/memberships`, `/appeals/{id}`, `/moderation/items`.
 - Students' and applicants' menus are empty: the web app reads only `access` from `GET /v1/me`, not `selfPermissions` (`TODO(M1-37b)` in `apps/web/src/features/auth/identity.ts`).
