@@ -12,6 +12,7 @@
           "locale": "en",
           "countryCode": null,
           "fileId": "019b2a03-0000-7000-8000-000000000103",
+          "textSha256": "81ff70cc12acd69217fdd5e4dc4d81535e7b44e5561efee63c6110acb38a17d4",
           "effectiveFrom": "2027-01-01",
           "status": "published",
           "purposes": ["application_processing", "marketing"]
@@ -29,6 +30,7 @@
           "locale": "en",
           "countryCode": null,
           "fileId": "019b2a03-0000-7000-8000-000000000203",
+          "textSha256": "b51704fd18bcb8fde2a07e14c47d75bc6f281c48fa3c811e4dc7064ce94734da",
           "effectiveFrom": "2026-12-01",
           "status": "published",
           "purposes": ["recruitment_contact"]
@@ -46,6 +48,7 @@
           "locale": "en",
           "countryCode": null,
           "fileId": "019b2a03-0000-7000-8000-000000000303",
+          "textSha256": "e64b53794ae543af11ba8ece9997748da2fcad83203b681eec32764ab2d5fa24",
           "effectiveFrom": "2026-12-01",
           "status": "published",
           "purposes": ["application_processing"]

@@ -17,6 +17,8 @@ import { ApiError } from '@/lib/errors';
 import { formatDateTime, formatMinor, formatTime } from '@/lib/format';
 import { QueryState } from '@/lib/QueryState';
 import { useParams } from '@/lib/router';
+import { sha256Hex } from '@/features/files/useTenantUpload';
+import { countryChoices } from './countries';
 import { useIdempotencyKey } from '@/lib/useIdempotencyKey';
 import { usePublicCatalogEntry } from '@/lib/useApi';
 import type { PublicCatalogEntryDetail } from '@ivu/contracts';
@@ -63,6 +65,7 @@ const STEPS = ['About you', 'Documents and identity', 'Check and send'];
  * Countries the form offers, by ISO code, plus "Another country" (`ZZ`, the ISO code for an
  * unknown country), so every applicant reaches the server's answer. Whether IVU may enrol there is
  * the server's decision (REG-01, country policies of task 1); the screen never filters by it.
+ * The programme's own market is added in front (`countryChoices`).
  * TODO(M1-24): take the choices from the server's form choices once task 24 defines them.
  */
 export const COUNTRIES = [
@@ -117,11 +120,6 @@ const emptyAnswers = (): FormAnswers => ({
   highestQualification: '',
   alternativeVerification: null,
 });
-
-async function sha256Hex(file: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 /** A document's check state as a word (Design principle 5). */
 function DocumentState({ doc }: { doc: ApplicationDocument }) {
@@ -243,7 +241,6 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
   const startKey = useIdempotencyKey();
   const saveKey = useIdempotencyKey();
   const uploadKey = useIdempotencyKey();
-  const completeKey = useIdempotencyKey();
   const consentKey = useIdempotencyKey();
   const submitKey = useIdempotencyKey();
   const removeKey = useIdempotencyKey();
@@ -414,29 +411,20 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
       return fail(found);
     }
     void run(async () => {
-      const body = {
+      const doc = {
         kind: chosenKind as DocumentKind,
-        fileName: file.name.slice(0, 200),
+        file,
         contentType: file.type as (typeof DOCUMENT_TYPES)[number],
-        sizeBytes: file.size,
         sha256: await sha256Hex(file),
       };
-      const started = await api.startDocumentUpload(
-        app.id,
-        body,
-        uploadKey([app.id, uploadRound, body]),
-      );
-      await api.sendToStorage(started.upload, file);
-      const doc = await api.completeDocumentUpload(
-        app.id,
-        started.document.id,
-        completeKey([app.id, uploadRound, started.document.id]),
-      );
-      setApp((current) =>
-        current
-          ? { ...current, documents: [...current.documents.filter((d) => d.id !== doc.id), doc] }
-          : current,
-      );
+      const meta = { kind: doc.kind, type: doc.contentType, size: file.size, sha256: doc.sha256 };
+      try {
+        setApp(await api.attachDocument(app.id, doc, uploadKey([app.id, uploadRound, meta])));
+      } catch (e) {
+        // A failed round (an expired upload link, say) is retried as a new round, not replayed.
+        setUploadRound((n) => n + 1);
+        throw e;
+      }
       setUploadRound((n) => n + 1);
       setKind('');
       setSavedAt(new Date().toISOString());
@@ -485,7 +473,14 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
     void run(async () => {
       const saved = await save(answers);
       if (saved.consent?.noticeVersionId !== version)
-        setApp(await api.giveConsent(saved.id, version, consentKey([saved.id, version])));
+        setApp(
+          await api.giveConsent(
+            saved.id,
+            version,
+            saved.rowVersion,
+            consentKey([saved.id, version, saved.rowVersion]),
+          ),
+        );
       setStep(3);
     });
   };
@@ -523,7 +518,8 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
     );
 
   const docs = app?.documents ?? [];
-  const country = COUNTRIES.find((c) => c.value === answers.countryOfResidence)?.label ?? '';
+  const choices = countryChoices(programme.countryCode, COUNTRIES);
+  const country = choices.find((c) => c.value === answers.countryOfResidence)?.label ?? '';
   const intro = [
     'Tell us about yourself. You can save and come back at any time.',
     'Upload clear photos or scans. We check every document for viruses, then a person checks it by hand.',
@@ -560,7 +556,7 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
             <Select
               id="apply-country"
               label="Country you live in"
-              options={COUNTRIES}
+              options={choices}
               value={answers.countryOfResidence}
               error={errors['apply-country']}
               onChange={(v) => set('countryOfResidence', v, 'apply-country')}
@@ -723,7 +719,7 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
               <h2 id="apply-permission">Your permission</h2>
               <Checkbox
                 id="apply-consent"
-                label="I agree to IVU using my information as the privacy notice says."
+                label="I have read and accept the privacy notice."
                 checked={consentTicked}
                 error={errors['apply-consent']}
                 onChange={(c) => {
@@ -733,12 +729,17 @@ function ApplyForm({ programme, draft }: ApplyFormProps) {
               />
               <QueryState q={notice}>
                 {(n) => (
-                  <details className="applicant-notice">
+                  <details className="applicant-notice" open>
                     <summary>Read the privacy notice</summary>
                     <h3>{n.title}</h3>
-                    {n.paragraphs.map((p) => (
-                      <p key={p}>{p}</p>
-                    ))}
+                    <p className="muted">Version {n.versionNo}</p>
+                    {n.text
+                      .split(/\n\s*\n/)
+                      .map((para) => para.trim())
+                      .filter(Boolean)
+                      .map((para, k) => (
+                        <p key={k}>{para}</p>
+                      ))}
                   </details>
                 )}
               </QueryState>

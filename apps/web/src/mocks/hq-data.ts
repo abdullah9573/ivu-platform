@@ -3,6 +3,7 @@
  * Identifiers are clearly fake; no record carries another person's name or email, as the real
  * answers do not (data model 2.2). Money is minor units in a string with its currency.
  */
+import type { DuplicatePersonFlag, EligibilityExceptionSummary } from '@ivu/contracts';
 import type * as hq from '@/features/hq/model';
 
 /** Fake UUIDs, easy to recognise as invented. */
@@ -153,63 +154,63 @@ export const removals: hq.PrivilegedRemoval[] = [
   },
 ];
 
-/** Exception requests routed to the HQ admissions officer (task 26 proposal). */
-export const exceptions: hq.EligibilityException[] = [
+/** Open exception requests in the HQ queue, as GET /v1/eligibility-exceptions answers them. */
+export const exceptions: EligibilityExceptionSummary[] = [
   {
-    id: id(401),
-    tenantId: FRANCHISE_TENANT,
     applicationId: id(4101),
     applicationNumber: 'APP-SAMPLE-0001',
-    programTitle: 'BSc Computer Science',
-    ruleVersion: 'entry-rules v3',
-    ruleOutcome: 'borderline',
-    reason: 'Final school grade is one point under the rule; the applicant has two years of work.',
+    handlingTenantId: FRANCHISE_TENANT,
+    programVersionId: id(4201),
+    ruleVersionId: id(4301),
+    ruleReasonCode: 'checks_borderline',
+    requestReasonCode: 'equivalent_experience',
     requestedBy: 'p-counsellor-1',
     requestedAt: '2026-12-19T10:00:00.000Z',
-    status: 'exception_requested',
-    decidedBy: null,
-    decidedAt: null,
+    firstApprovedBy: null,
   },
   {
-    id: id(402),
-    tenantId: FRANCHISE_TENANT,
     applicationId: id(4102),
     applicationNumber: 'APP-SAMPLE-0002',
-    programTitle: 'BBA Business Administration',
-    ruleVersion: 'entry-rules v3',
-    ruleOutcome: 'not_eligible',
-    reason: 'English test is older than the rule allows; a new test is booked for January.',
+    handlingTenantId: FRANCHISE_TENANT,
+    programVersionId: id(4202),
+    ruleVersionId: id(4301),
+    ruleReasonCode: 'checks_not_met',
+    requestReasonCode: 'alternative_evidence',
     requestedBy: 'p-hq',
     requestedAt: '2026-12-20T15:20:00.000Z',
-    status: 'exception_requested',
-    decidedBy: null,
-    decidedAt: null,
+    firstApprovedBy: null,
   },
 ];
 
-/** Possible duplicate persons (task 25 proposal). */
-export const duplicates: hq.DuplicatePersonFlag[] = [
+/** Possible duplicate persons, as GET /v1/duplicate-persons answers them. */
+export const duplicates: DuplicatePersonFlag[] = [
   {
     id: id(501),
     personId: id(5101),
-    matchedPersonId: id(5201),
-    applicationNumber: 'APP-SAMPLE-0003',
-    matchedOn: 'name_and_birth_date',
-    flaggedAt: '2026-12-20T12:00:00.000Z',
+    otherPersonId: id(5201),
+    applicationId: id(5301),
     status: 'open',
+    proposedBy: null,
+    proposedAt: null,
     decidedBy: null,
     decidedAt: null,
+    rowVersion: 1,
+    createdAt: '2026-12-20T12:00:00.000Z',
+    updatedAt: '2026-12-20T12:00:00.000Z',
   },
   {
     id: id(502),
     personId: id(5102),
-    matchedPersonId: id(5202),
-    applicationNumber: 'APP-SAMPLE-0004',
-    matchedOn: 'name_birth_date_and_national_id',
-    flaggedAt: '2026-12-21T09:45:00.000Z',
-    status: 'open',
+    otherPersonId: id(5202),
+    applicationId: id(5302),
+    status: 'link_proposed',
+    proposedBy: 'p-hq',
+    proposedAt: '2026-12-21T09:45:00.000Z',
     decidedBy: null,
     decidedAt: null,
+    rowVersion: 2,
+    createdAt: '2026-12-21T09:00:00.000Z',
+    updatedAt: '2026-12-21T09:45:00.000Z',
   },
 ];
 

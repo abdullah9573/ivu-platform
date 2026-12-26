@@ -23,7 +23,7 @@ export interface RegisteredPerson {
 
 // Copied from the merged file contract of task 6 (`packages/contracts/src/files/files.ts`;
 // `contracts.test.ts` keeps the copy in step), purpose `admissions.evidence`, which holds academic
-// evidence only. The applicant self routes that carry it (with `kind` and `fileName`) are task 24's.
+// evidence only. The applicant attaches an upload to the draft by `{kind, fileId}` (task 24).
 
 /** The types an applicant may upload; the server checks the real bytes against the declared one. */
 export const DOCUMENT_TYPES = ['application/pdf', 'image/png', 'image/jpeg'] as const;
@@ -104,7 +104,10 @@ export interface FormAnswers {
   alternativeVerification: AlternativeVerification | null;
 }
 
-/** The consent the applicant gave to one notice version (`privacy.consent_events`). */
+/**
+ * The privacy notice version the applicant read, recorded on the application (task 24: processing
+ * an application is a contract, not a consent purpose, so this is no consent event).
+ */
 export interface ApplicationConsent {
   noticeVersionId: string;
   givenAt: string;
@@ -172,29 +175,13 @@ export interface SaveDraftRequest {
   rowVersion: number;
 }
 
-/** Body that asks for an upload of one document. */
-export interface StartDocumentUploadRequest {
-  kind: DocumentKind;
-  /** Shown back only to the applicant; the stored object key never uses it. */
-  fileName: string;
-  contentType: DocumentContentType;
-  sizeBytes: number;
-  /** SHA-256 of the bytes, lower-case hex. */
-  sha256: string;
-}
-
-/** Answer to an upload request: the document record and where to send the bytes. */
-export interface DocumentUpload {
-  document: ApplicationDocument;
-  upload: PresignedUpload;
-}
-
-/** The privacy notice the applicant consents to (`privacy.notice_versions`). */
+/** The privacy notice the applicant accepts (`privacy.notice_versions`; task 24 contract). */
 export interface ConsentNotice {
   noticeVersionId: string;
   title: string;
-  /** Plain-language paragraphs of the notice version. */
-  paragraphs: string[];
+  versionNo: number;
+  /** The version's full text, as published; paragraphs are separated by blank lines. */
+  text: string;
 }
 
 // TODO(M1-40): switch to contract when task 27 lands. Shaped by data model 2.6 `offers` and

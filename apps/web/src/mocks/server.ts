@@ -8,10 +8,14 @@ import { ApiError, FRIENDLY } from '@/lib/errors';
 import { applicantMock } from './applicant';
 import { catalogMockApi, resetCatalogMockStore } from './catalog-server';
 import * as fx from './fixtures';
+import { applicationsMockApi, resetApplicationsStore } from './applications-server';
 import { centreMockApi, resetCentreStore } from './centre-server';
+import { hqNetworkMockApi } from './hq-network-server';
+import { centreFinanceMockApi } from './centre-finance-server';
 import { staffRecordMockApi } from './staff-record-server';
+import { filesMockApi, resetFilesStore } from './files-server';
+import { offersMockApi } from './offers-server';
 import { franchiseMockApi, resetFranchiseStore } from './franchise-server';
-import * as md from './more-data';
 import * as pd from './portal-data';
 import * as sm from './summaries';
 import { hqMockApi, resetHqMockStore } from './hq-server';
@@ -42,7 +46,6 @@ const STORE: Record<string, string> = {
   'hq/audit-findings': 'quality',
   'franchise/brand-assets': 'brand-assets',
   'franchise-applications': 'applications',
-  'hq/contracts': 'contracts',
   'hq/authorizations': 'authorizations',
   'hq/settlements': 'hq-settlements',
   'me/appeals': 'my-appeals',
@@ -159,6 +162,8 @@ export const resetMockStore = () => {
   resetStudentStore();
   resetFranchiseStore();
   resetCentreStore();
+  resetApplicationsStore();
+  resetFilesStore();
   resetCatalogMockStore();
 };
 
@@ -379,13 +384,6 @@ export const mockApi: Api = {
     window.sessionStorage.removeItem(endKey(id));
     return { receipt: 'RCPT-' + key.slice(0, 6).toUpperCase() };
   },
-  detail: async (kind, id) => {
-    await delay(null);
-    const found = (kind === 'application' ? md.applicationDetails : md.contractDetails)[id];
-    if (!found) throw new ApiError(404, 'We could not find this record.');
-    return structuredClone(found);
-  },
-  territories: () => copy(pd.territories),
   ...hqMockApi,
   ...hqApplicationsMockApi,
   ...hqAgreementsMockApi,
@@ -395,5 +393,10 @@ export const mockApi: Api = {
   ...screensMockApi,
   ...franchiseMockApi,
   ...centreMockApi,
+  ...hqNetworkMockApi,
+  ...centreFinanceMockApi,
   ...staffRecordMockApi,
+  ...applicationsMockApi,
+  ...offersMockApi,
+  ...filesMockApi,
 };

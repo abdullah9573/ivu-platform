@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AuthProvider } from '@/features/auth/AuthContext';
 import { APPLY_PERMISSION } from '@/features/auth/permissions';
-import { isUploadUrl, liveApi } from '@/lib/api';
+import { isUploadUrl, sendToStorage } from '@/lib/api';
 import { ApiError } from '@/lib/errors';
 import { resetApplicantStore, setApplicantClock, setScanDelay } from '@/mocks/applicant';
 import { CATALOG_IDS } from '@/mocks/catalog-data';
@@ -67,7 +67,7 @@ async function uploadDocument(file = pdf()) {
   await userEvent.upload(screen.getByLabelText('Choose a file'), file);
 }
 
-const CONSENT = 'I agree to IVU using my information as the privacy notice says.';
+const CONSENT = 'I have read and accept the privacy notice.';
 
 async function toReview() {
   await userEvent.click(await screen.findByLabelText(CONSENT));
@@ -336,9 +336,30 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
     }
   });
 
+  it('shows the full notice text before the applicant accepts it (GDPR Art. 13)', async () => {
+    open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
+    await fillDetails();
+    expect(await screen.findByText(/We use your application only to decide on it/)).toBeVisible();
+    expect(screen.getByLabelText(CONSENT)).toBeInTheDocument();
+  });
+
+  it('never lets the applicant continue when the notice text cannot be read', async () => {
+    const original = mockApi.consentNotice;
+    mockApi.consentNotice = async () => {
+      throw new ApiError(404, 'We could not find this.');
+    };
+    try {
+      open(`/apply/${CATALOG_IDS.bscCs}`, 'p-student');
+      await fillDetails();
+      expect(await screen.findByRole('button', { name: 'Save and continue' })).toBeDisabled();
+    } finally {
+      mockApi.consentNotice = original;
+    }
+  });
+
   it('keeps the specific message when the server refuses a file as too large', async () => {
-    const original = mockApi.startDocumentUpload;
-    mockApi.startDocumentUpload = async () => {
+    const original = mockApi.attachDocument;
+    mockApi.attachDocument = async () => {
       throw new ApiError(413, 'This file is too large. Choose a smaller file and try again.');
     };
     try {
@@ -348,7 +369,7 @@ describe('apply (CMS-ADM-02)', { timeout: 60_000 }, () => {
       expect(await screen.findByText(/This file is too large/)).toBeInTheDocument();
       expect(screen.queryByText(UNKNOWN_REFUSAL.title)).toBeNull();
     } finally {
-      mockApi.startDocumentUpload = original;
+      mockApi.attachDocument = original;
     }
   });
 
@@ -513,15 +534,9 @@ describe('uploads outside mock mode (task 6)', () => {
     signInAs('student', { personId: 'p-student', permissions: [APPLY_PERMISSION] });
     const [draft] = (await mockApi.myApplications()).filter((a) => a.status === 'draft');
     await expect(
-      mockApi.startDocumentUpload(
+      mockApi.attachDocument(
         draft!.id,
-        {
-          kind: 'id',
-          fileName: 'x.pdf',
-          contentType: 'application/pdf',
-          sizeBytes: 10,
-          sha256: 'a'.repeat(64),
-        },
+        { kind: 'id', file: pdf(), contentType: 'application/pdf', sha256: 'a'.repeat(64) },
         'k-id',
       ),
     ).rejects.toMatchObject({ status: 403 });
@@ -539,7 +554,7 @@ describe('uploads outside mock mode (task 6)', () => {
 
   it('never sends bytes to an origin that is not the configured upload origin', async () => {
     await expect(
-      liveApi.sendToStorage(
+      sendToStorage(
         {
           method: 'POST',
           url: 'https://elsewhere.example.com/bucket',

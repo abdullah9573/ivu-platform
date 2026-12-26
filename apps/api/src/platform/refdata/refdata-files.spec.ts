@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   approvedDataHash,
@@ -468,6 +469,27 @@ describe('reference-data files (task 1, Q-13)', () => {
 
     expect(problemsOf(prod)).toContainEqual(
       expect.stringContaining('is published without its text file'),
+    );
+  });
+
+  it('fails a published privacy notice without its textSha256 (the reviewed JSON pins the text)', async () => {
+    const { prod, fix } = await committed();
+    const versions = (fix['privacy.json']['notices'] as Json[]).flatMap(
+      (n) => n['versions'] as Json[],
+    );
+    delete versions[0]!['textSha256'];
+    expect(problemsOf(prod, fix)).toContainEqual(
+      expect.stringContaining('is published without its textSha256'),
+    );
+  });
+
+  it('refuses a fixture notice text that no longer matches its textSha256', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'refdata-fixtures-'));
+    await cp(REFDATA_FIXTURES_DIR, dir, { recursive: true });
+    const [file] = await readdir(join(dir, 'files'));
+    await writeFile(join(dir, 'files', file!), 'Example changed text, fake.');
+    await expect(loadRefdata({ fixtures: { nodeEnv: 'test', dir } })).rejects.toThrow(
+      /does not match textSha256/,
     );
   });
 

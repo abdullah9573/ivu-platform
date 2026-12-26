@@ -98,6 +98,8 @@ describe('app shell: side menu (screen designs, owner decision 2026-12-22, menus
         'Support cases',
         'Exam sessions',
         'Compliance',
+        // The second section: not in the 07 menu design (live-test fix 2026-12-26).
+        'Fees and invoices',
       ],
     ],
   ] as const)('%s: the menu of the screen designs, in their order', async (portal, name, items) => {

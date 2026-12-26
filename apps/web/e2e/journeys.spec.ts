@@ -202,6 +202,40 @@ test.describe('franchise portal', () => {
     await expect(page.getByRole('heading', { name: 'Your receipt' })).toBeVisible();
     await expectAccessible(page, 'safeguarding receipt');
   });
+
+  test('fees and invoices pass WCAG 2.2 AA (live-test fix 2026-12-26)', async ({ page }) => {
+    await openPortal(page, 'Centre');
+    await page.goto('/franchise/finance');
+    await expect(page.getByRole('heading', { name: 'Fees and invoices', level: 1 })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Invoices' })).toBeVisible();
+    await expectAccessible(page, 'fees and invoices');
+  });
+
+  test('application review and a staff check with its certificate pass WCAG 2.2 AA (FE-5b)', async ({
+    page,
+  }) => {
+    await openPortal(page, 'Centre');
+    await page.goto('/franchise/applications');
+    await page.getByRole('link', { name: 'APP-2026-0002' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Application APP-2026-0002', level: 1 }),
+    ).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Make an offer' })).toBeVisible();
+    await expectAccessible(page, 'application review');
+    await page.getByRole('button', { name: 'Make an offer' }).click();
+    await expect(page.getByRole('dialog', { name: 'Make an offer' })).toBeVisible();
+    await expectAccessible(page, 'make an offer');
+    await page.goto('/franchise/staff');
+    await page.getByRole('button', { name: 'Record a check' }).first().click();
+    await page.getByRole('radio', { name: 'Training' }).check();
+    await page.getByLabel('Certificate').setInputFiles({
+      name: 'certificate.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from('%PDF-1.4 example certificate'),
+    });
+    await expect(page.getByText(/certificate.pdf, uploaded/)).toBeVisible();
+    await expectAccessible(page, 'staff check with a certificate');
+  });
 });
 
 test.describe('headquarters portal', () => {
@@ -209,6 +243,7 @@ test.describe('headquarters portal', () => {
     ['/hq/catalog', 'Programmes and intakes'],
     ['/hq/finance/fees', 'Fee approval'],
     ['/hq/admissions/exceptions', 'Eligibility exceptions'],
+    ['/hq/admissions/duplicates', 'Possible duplicate persons'],
     ['/hq/people/removals', 'Remove a privileged holder'],
   ];
   test('the headquarters home and approval queues pass WCAG 2.2 AA', async ({ page }) => {

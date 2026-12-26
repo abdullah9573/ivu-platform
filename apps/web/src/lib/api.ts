@@ -12,6 +12,7 @@ import {
   type DueDiligenceCheckType,
   type FranchiseAgreement,
   type FranchiseApplicationPage,
+  type FranchiseApplicationStatus,
   type FranchiseApplicationReview,
   type GrantTerritoryRightRequest,
   type Lead,
@@ -19,6 +20,7 @@ import {
   type LeadForm,
   type LeadPage,
   type Membership as StaffMembership,
+  type PublicPrivacyNotice,
   type PublicCatalogEntryDetail,
   type PublicCatalogFilters,
   type PublicCatalogPage,
@@ -27,8 +29,18 @@ import {
   type RecordSignedEvidenceRequest,
   type RejectFranchiseApplicationRequest,
   type WithdrawAgreementVersionRequest,
+  type DecideDuplicatePersonRequest,
+  type DecideEligibilityExceptionRequest,
+  type DuplicatePersonFlag,
+  type DuplicatePersonFlagPage,
+  type DuplicatePersonStatus,
+  type EligibilityExceptionPage,
+  type EligibilityView,
 } from '@ivu/contracts';
+import { createHqNetworkApi } from './api-hq-network';
+import { createCentreFinanceApi } from './api-centre-finance';
 import { createStaffRecordApi } from './api-staff-record';
+import { createApplicationsApi } from './api-applications';
 import { createCentreApi } from './api-centre';
 import { createApplicantApi } from './api-applicant';
 import { createPilotApi } from './api-pilot';
@@ -38,7 +50,6 @@ import type * as fr from '@/features/franchise/model';
 import type * as fx from '@/mocks/fixtures';
 import type * as pd from '@/mocks/portal-data';
 import type * as sm from '@/mocks/summaries';
-import type * as md from '@/mocks/more-data';
 import type * as hq from '@/features/hq/model';
 import type * as sf from '@/features/staff/model';
 import type * as st from './contracts/student';
@@ -136,6 +147,9 @@ export function parseStepUpChallenge(header: string | null): StepUpRequest | und
   return maxAge === undefined ? { acrValues: acr } : { acrValues: acr, maxAge: Number(maxAge) };
 }
 
+/** The steps on a duplicate-person flag (`POST /v1/duplicate-persons/{id}/{step}`). */
+export type DuplicateStep = 'keep-separate' | 'link' | 'link-approval' | 'link-rejection';
+
 /**
  * A path under the chosen tenant: `/tenants/{tenantId}/...` (Decisions 17). The API checks the
  * tenant against the caller's membership; the tenant never travels in a header (TEN-01).
@@ -149,7 +163,9 @@ export function tenantPath(tenantId: string, path: string): string {
 async function http<T>(path: string, init?: RequestInit): Promise<T> {
   const token = await auth.accessToken();
   const headers = new Headers(init?.headers);
-  headers.set('Content-Type', 'application/json');
+  // Only a request with a body says it is JSON: the API refuses a JSON request with an empty body
+  // (400), which every body-less command (submit, complete an upload, start a check) is.
+  if (init?.body !== undefined) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
   // Bearer tokens only: the browser sends no cookies to the API (CONTRIBUTING.md section 4).
   const res = await fetch(`${BASE}${path}`, { ...init, headers, credentials: 'omit' });
@@ -261,6 +277,9 @@ const patch = <T>(path: string, key: string, body: unknown) =>
     body: JSON.stringify(body),
   });
 
+const del = <T>(path: string, key: string) =>
+  http<T>(path, { method: 'DELETE', headers: { 'Idempotency-Key': key } });
+
 /**
  * True when a presigned upload URL is under the configured upload URL: the same origin and a path
  * that starts with the configured path, so a shared storage host never lets another bucket through
@@ -281,7 +300,7 @@ export function isUploadUrl(url: string, configured: string | undefined): boolea
  * to the configured upload origin, which the Content Security Policy also allows, and without
  * cookies or the API token: the signed policy is the only permission.
  */
-async function sendToStorage(upload: ap.PresignedUpload, file: Blob): Promise<void> {
+export async function sendToStorage(upload: ap.PresignedUpload, file: Blob): Promise<void> {
   if (!isUploadUrl(upload.url, process.env.NEXT_PUBLIC_FILES_UPLOAD_URL))
     throw new ApiError(400, 'We could not upload this file. Try again later.');
   const form = new FormData();
@@ -467,42 +486,12 @@ export const liveApi = {
     http<CertificateResult>(`/credentials/verify?code=${seg(code)}`),
   // The applicant journey (task 40). Every route is a self route: the person comes from the token
   // and no tenant travels (Decisions 17); the API answers 404 for anyone else's application.
-  // TODO(M1-40): switch to contract when task 24 lands (route names are the web app's proposal).
+  // The draft's commands (start, save, documents, privacy notice, submit) are on the real routes
+  // in `api-applicant.ts`.
+  // TODO(M1-40): switch registration and appeals to their contracts (task 24 routes).
   /** Creates the signed-in person (task 2). Idempotent by itself: no Idempotency-Key. */
   register: (body: ap.RegisterPersonRequest) =>
     http<ap.RegisteredPerson>('/registrations', { method: 'POST', body: JSON.stringify(body) }),
-  /**
-   * Starts a draft from a public catalog entry; the server takes the intake and the handling
-   * franchise from the entry (TODO(M1-24): the task 24 contract confirms the body). The draft
-   * lives only on the server (task 24, Decisions 17).
-   */
-  startDraft: (catalogEntryId: string, key: string) =>
-    post<ap.Application>('/me/applications', key, { catalogEntryId }),
-  /** Saves the draft's own answers; an older `rowVersion` answers 409. */
-  saveDraft: (id: string, body: ap.SaveDraftRequest, key: string) =>
-    patch<ap.Application>(`/me/applications/${seg(id)}`, key, body),
-  /** Asks for an upload of one document (task 6 shape, purpose `admissions.evidence`). */
-  startDocumentUpload: (id: string, body: ap.StartDocumentUploadRequest, key: string) =>
-    post<ap.DocumentUpload>(`/me/applications/${seg(id)}/documents`, key, body),
-  /** Sends the bytes to storage with the presigned POST. */
-  sendToStorage,
-  /** Says the bytes are sent; the server then checks size, hash, type and the malware scan. */
-  completeDocumentUpload: (id: string, documentId: string, key: string) =>
-    post<ap.ApplicationDocument>(
-      `/me/applications/${seg(id)}/documents/${seg(documentId)}/complete`,
-      key,
-    ),
-  /** Takes a document off the draft. */
-  removeDocument: (id: string, documentId: string, key: string) =>
-    post<ap.Application>(`/me/applications/${seg(id)}/documents/${seg(documentId)}/remove`, key),
-  /** The privacy notice version this application asks consent to. */
-  consentNotice: (id: string) => http<ap.ConsentNotice>(`/me/applications/${seg(id)}/consent`),
-  /** Records the applicant's consent to that notice version (`privacy.consent_events`). */
-  giveConsent: (id: string, noticeVersionId: string, key: string) =>
-    post<ap.Application>(`/me/applications/${seg(id)}/consent`, key, { noticeVersionId }),
-  /** Submits the draft. The server checks it is complete and the intake is open (CMS-ADM-02). */
-  submitApplication: (id: string, key: string) =>
-    post<ap.Application>(`/me/applications/${seg(id)}/submit`, key),
   /** Appeals the decision on an application, with the applicant's grounds (CMS-ADM-04). */
   appealDecision: (applicationId: string, body: ap.AppealRequest, key: string) =>
     post<ap.Application>(`/me/applications/${seg(applicationId)}/appeals`, key, body),
@@ -554,20 +543,23 @@ export const liveApi = {
     post<{ endsAt: string; secondsLeft: number }>(`/assessments/${seg(id)}/attempts`, key),
   submitExam: (id: string, answers: Record<string, string>, key: string) =>
     post<{ receipt: string }>(`/assessments/${seg(id)}/submissions`, key, { answers }),
-  detail: (kind: 'application' | 'contract', id: string, tenantId: string) =>
-    http<md.Detail>(
-      kind === 'application'
-        ? `/franchise-applications/${recordId(id)}`
-        : tenantPath(tenantId, `/contracts/${recordId(id)}`),
-    ),
-  territories: (tenantId: string) => http<pd.TerritoryNode[]>(tenantPath(tenantId, '/territories')),
 
   // HQ franchise network (Milestone 1 task 42; tasks 19 and 20 contracts).
   /** Franchise applications waiting for HQ review or already decided (task 19). */
-  hqFranchiseApplications: (_viewer: Viewer, cursor?: string) =>
-    http<FranchiseApplicationPage>(
-      `/franchise-applications${cursor ? `?cursor=${seg(cursor)}` : ''}`,
-    ),
+  hqFranchiseApplications: (
+    _viewer: Viewer,
+    cursor?: string,
+    status?: FranchiseApplicationStatus,
+  ) => {
+    // With a status, one page of the largest size: the HQ home and menu count only count it.
+    const query = [
+      cursor ? `cursor=${seg(cursor)}` : '',
+      status ? `status=${seg(status)}&limit=100` : '',
+    ].filter(Boolean);
+    return http<FranchiseApplicationPage>(
+      `/franchise-applications${query.length ? `?${query.join('&')}` : ''}`,
+    );
+  },
   /** One franchise application with its owners, documents and due-diligence checks (task 19). */
   hqFranchiseApplication: (_viewer: Viewer, id: string) =>
     http<FranchiseApplicationReview>(`/franchise-applications/${recordId(id)}`),
@@ -687,9 +679,24 @@ export const liveApi = {
     ),
   ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
   ...createCentreApi({ http, post, recordId, tenantOf }),
-  ...createApplicantApi({ http, post, recordId, catalogEntry: catalogEntryOrNull }),
+  ...createApplicantApi({
+    http,
+    post,
+    patch,
+    del,
+    recordId,
+    sendToStorage,
+    publicNotice: (id: string) =>
+      publicCall<PublicPrivacyNotice>(`/public/privacy-notices/${recordId(id)}`),
+    catalogEntry: catalogEntryOrNull,
+  }),
+  ...createHqNetworkApi({ http, seg, recordId }),
+  ...createCentreFinanceApi({ http, seg, tenantOf }),
   ...createStaffRecordApi({ http, recordId }),
   ...createStudentApi({ http, recordId }),
+  ...createApplicationsApi({ http, post, recordId, tenantOf }),
+  /** Sends a file's bytes to storage with its presigned POST (the configured origin only). */
+  sendToStorage,
 
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
   // path (Decisions 17). A decision on a row a franchise owns (local fees, catalog entries,
@@ -738,41 +745,56 @@ export const liveApi = {
     );
   },
 
-  // TODO(M1-43): switch to the contract when task 26 lands.
-  /** Eligibility exception requests routed to the HQ admissions officer (CMS-ADM-03, Q-16). */
-  eligibilityExceptions: (viewer: Viewer) =>
-    http<hq.Page<hq.EligibilityException>>(inTenant(viewer, '/eligibility-exceptions')),
-  /** Approves or refuses an exception, with the reason (task 26). */
+  /**
+   * The open eligibility exception requests of every franchise, oldest first (CMS-ADM-03,
+   * Q-16): HQ-wide, so no tenant in the path (`admissions.eligibility_exception.decide`).
+   */
+  eligibilityExceptions: (viewer: Viewer) => {
+    void viewer;
+    return http<EligibilityExceptionPage>('/eligibility-exceptions');
+  },
+  /**
+   * Approves or refuses an exception with a reason code (step-up; never the requester). An
+   * approval needs two different officers: the first is recorded, the second completes it.
+   */
   decideEligibilityException: (
     viewer: Viewer,
-    row: Pick<hq.EligibilityException, 'id' | 'tenantId'>,
-    decision: 'approve' | 'refuse',
-    body: hq.EligibilityDecisionBody,
+    applicationId: string,
+    body: DecideEligibilityExceptionRequest,
     key: string,
   ) => {
     void viewer;
-    return post<hq.EligibilityException>(
-      tenantPath(row.tenantId, `/eligibility-exceptions/${recordId(row.id)}/${route(decision)}`),
+    return post<EligibilityView>(
+      `/applications/${recordId(applicationId)}/eligibility/exception-decision`,
       key,
       body,
     );
   },
 
-  // TODO(M1-43): switch to the contract when task 25 lands.
-  /** Possible duplicate persons flagged at submission (task 25). */
-  duplicatePersons: (viewer: Viewer) =>
-    http<hq.Page<hq.DuplicatePersonFlag>>(inTenant(viewer, '/duplicate-persons')),
-  /** Keeps the two persons separate, or links the new one to the existing person (task 25). */
+  /** Possible duplicate persons, newest first, optionally of one status (CMS-ADM-05, OPS-02). */
+  duplicatePersons: (viewer: Viewer, status?: DuplicatePersonStatus) => {
+    void viewer;
+    return http<DuplicatePersonFlagPage>(
+      status === undefined ? '/duplicate-persons' : `/duplicate-persons?status=${seg(status)}`,
+    );
+  },
+  /**
+   * One step on a flag at the row version it was read at: keep the persons separate, propose a
+   * link, or (a second officer) approve or reject the proposed link.
+   */
   decideDuplicatePerson: (
     viewer: Viewer,
-    id: string,
-    decision: hq.DuplicateDecision,
+    flag: Pick<DuplicatePersonFlag, 'id' | 'rowVersion'>,
+    step: DuplicateStep,
     key: string,
-  ) =>
-    post<hq.DuplicatePersonFlag>(
-      inTenant(viewer, `/duplicate-persons/${recordId(id)}/${route(decision)}`),
+  ) => {
+    void viewer;
+    return post<DuplicatePersonFlag>(
+      `/duplicate-persons/${recordId(flag.id)}/${route(step)}`,
       key,
-    ),
+      { rowVersion: flag.rowVersion } satisfies DecideDuplicatePersonRequest,
+    );
+  },
 
   // TODO(M1-43): switch to the contract when task 22 lands.
   /** Intakes of the academic structure (task 22, HQ registrar). */
@@ -887,26 +909,6 @@ export const liveApi = {
       key,
       command === 'contacted' ? contact : undefined,
     ),
-  /** Applications this franchise handles (tasks 24, 26, 27). */
-  franchiseApplications: (viewer: Viewer) =>
-    http<fr.ApplicationSummary[]>(`/tenants/${tenantOf(viewer)}/applications`),
-  /** One application. Another tenant's application answers 404. */
-  franchiseApplication: (viewer: Viewer, id: string) =>
-    http<fr.ApplicationDetail>(`/tenants/${tenantOf(viewer)}/applications/${seg(id)}`),
-  /** One command on an application. The server checks the rules and returns the new state. */
-  applicationCommand: (
-    viewer: Viewer,
-    id: string,
-    body: fr.ApplicationCommandBody,
-    key: string,
-  ) => {
-    const { command, ...rest } = body;
-    return post<fr.ApplicationDetail>(
-      `/tenants/${tenantOf(viewer)}/applications/${seg(id)}/${route(command)}`,
-      key,
-      rest,
-    );
-  },
   /**
    * Staff memberships of the tenant with each display name, for same-tenant staff administrators
    * only; no emails (task 3 contract, display names since Milestone 2 task 4).

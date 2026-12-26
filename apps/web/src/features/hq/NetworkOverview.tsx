@@ -8,6 +8,7 @@ import { QueryState } from '@/lib/QueryState';
 import { useHqSummary } from '@/lib/useApi';
 import type { HqCentre } from '@/mocks/summaries';
 import { Columns, PageHead, SectionHead, StatRow } from '@/layouts/Screen';
+import { NetworkPilotView } from './NetworkPilotView';
 import { useMayOpen } from './shared';
 
 const CENTRE_TONE: Record<HqCentre['status'], 'success' | 'warning' | 'neutral' | 'danger'> = {
@@ -27,9 +28,18 @@ const percentBp = (bp: number) =>
  * The HQ network overview, laid out as 07-franchise-and-hq page 02: the title and its context
  * line, the AI alert, four figures, the franchise centres and the AI agents. Royalties and the AI
  * agents are later-phase: they show only in mock mode, never next to real records (Decisions 23).
- * Pausing an agent has no endpoint yet, so its button stays locked.
+ * Pausing an agent has no endpoint yet, so its button stays locked. Outside mock mode the home is
+ * NetworkPilotView.
  */
 export function NetworkOverview({ laterPhase = showLaterPhaseData() }: { laterPhase?: boolean }) {
+  // The network summary route does not exist yet (HQ-01, M2-57): outside mock mode the home shows
+  // the pilot's real figures instead, and never calls it.
+  if (!laterPhase) return <NetworkPilotView />;
+  return <NetworkSample />;
+}
+
+/** The designed network overview with its invented figures, in mock mode only (Decisions 23). */
+function NetworkSample() {
   const q = useHqSummary();
   const mayOpen = useMayOpen();
   const related = [
@@ -47,7 +57,7 @@ export function NetworkOverview({ laterPhase = showLaterPhaseData() }: { laterPh
           const centres = s.centres ?? [];
           return (
             <>
-              {laterPhase && s.agentAlert ? (
+              {s.agentAlert ? (
                 <Banner tone="danger" title={s.agentAlert.title}>
                   {s.agentAlert.detail}
                 </Banner>
@@ -70,7 +80,7 @@ export function NetworkOverview({ laterPhase = showLaterPhaseData() }: { laterPh
                     trend="good"
                   />
                 ) : null}
-                {laterPhase && s.aiMatchBp !== undefined ? (
+                {s.aiMatchBp !== undefined ? (
                   <StatTile
                     label="AI marks matching humans"
                     value={percentBp(s.aiMatchBp)}
@@ -84,7 +94,7 @@ export function NetworkOverview({ laterPhase = showLaterPhaseData() }: { laterPh
                     }
                   />
                 ) : null}
-                {laterPhase && s.royaltiesCollected ? (
+                {s.royaltiesCollected ? (
                   <StatTile
                     label="Royalties collected"
                     value={formatMinor(
@@ -152,7 +162,7 @@ export function NetworkOverview({ laterPhase = showLaterPhaseData() }: { laterPh
                   </section>
                 }
                 side={
-                  laterPhase && s.agents?.length ? (
+                  s.agents?.length ? (
                     <section className="app-group" aria-label="AI agents">
                       <SectionHead title="AI agents" />
                       <ul className="screen-attention">

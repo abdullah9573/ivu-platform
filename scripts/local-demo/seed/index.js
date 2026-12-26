@@ -9,6 +9,7 @@ import { createContext, readyToSignIn, waitForPermission, waitForTenant } from '
 import { leads, renewalCase } from './leads-renewal.js';
 import { activateFranchise } from './lifecycle.js';
 import { HQ_BOOTSTRAP, PEOPLE } from './people.js';
+import { providerAccount } from './payments.js';
 import { provisionStaff } from './staff.js';
 import { courseEnrolment, studentInvoice } from './student-finance.js';
 import { DEMO_IDS, demoCountry, demoTenants } from './world-reference.js';
@@ -46,9 +47,11 @@ const year = await academicYear(ctx);
 const entryId = await catalogEntry(ctx, year.intakeId);
 await applicants(ctx, entryId);
 
-// 5. The student's course and invoice, North's leads, South's renewal.
+// 5. The student's course and invoice, North's fake payment account, North's leads, South's
+// renewal.
 await courseEnrolment(ctx, year.offeringId);
 await studentInvoice(ctx);
+await providerAccount(ctx, DEMO_IDS.north, 'XTS');
 await leads(ctx, entryId);
 await renewalCase(ctx);
 
