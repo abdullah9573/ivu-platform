@@ -215,6 +215,7 @@ Columns: **ID**, **screen and route**, **who** (role from the role catalog), **w
 | CEN-12 | Exam sessions `/franchise/exams` | `invigilator`, `centre_manager` | Open a session, identity checks, incidents | HEF-08, LMS-EXAM-04 | 07-13 | None (Phase 3 and 4) | Hold: Phase 4 |
 | CEN-13 | Fees and royalties `/franchise/settlements` | `finance_officer` | Statements, settlements, disputes | FINF-02, FINF-05 | 07-08 | M2-46, M2-49 | Wait: M2-46, M2-49 |
 | CEN-14 | Finance reports for own students | `finance_officer`, `finance_approver` | The franchise view of the HQ book | CMS-FIN-06 | 06-02 | M2-8 | Wait: M2-8 |
+| CEN-16 | Fees and invoices `/franchise/finance` | `finance_officer`, `finance_approver` | The franchise's own-book invoices (local fees), read only; menu's second section (not in the 07 menu design) | CMS-FIN-01 | None: design system + 06-02 | `GET /tenants/{t}/invoices` | Done (live-test fix 2026-12-26; royalties stay CEN-13, reports CEN-14) |
 | CEN-15 | Quality dashboard (centre) | `franchise_admin` | Own metrics with small-cohort suppression | OPS-11 | 07-06 | M2-57, M2-60 | Wait: M2-60 |
 
 ### 3.10 HQ console

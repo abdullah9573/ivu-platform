@@ -202,6 +202,14 @@ test.describe('franchise portal', () => {
     await expect(page.getByRole('heading', { name: 'Your receipt' })).toBeVisible();
     await expectAccessible(page, 'safeguarding receipt');
   });
+
+  test('fees and invoices pass WCAG 2.2 AA (live-test fix 2026-12-26)', async ({ page }) => {
+    await openPortal(page, 'Centre');
+    await page.goto('/franchise/finance');
+    await expect(page.getByRole('heading', { name: 'Fees and invoices', level: 1 })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Invoices' })).toBeVisible();
+    await expectAccessible(page, 'fees and invoices');
+  });
 });
 
 test.describe('headquarters portal', () => {

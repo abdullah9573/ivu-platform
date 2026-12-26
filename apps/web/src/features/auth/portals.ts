@@ -54,7 +54,8 @@ export interface NavEntry {
   groups?: readonly StaffMenu[];
   /**
    * The side menu's second section. The headquarters areas that have no screen design yet sit
-   * there, below the eight items of 07-franchise-and-hq page 02.
+   * there, below the eight items of 07-franchise-and-hq page 02, and so does the centre portal's
+   * Fees and invoices, below the seven designed items.
    */
   section?: 'operations';
 }
@@ -408,6 +409,17 @@ export const PORTALS: Record<PortalId, Portal> = {
         needs: ['franchise.audit.read', 'franchise.audit.respond'],
         count: 'franchise.compliance',
       },
+      {
+        // Not in the 07 menu design: the catalog role `finance_officer` holds only finance codes,
+        // so this is its way into the portal (live-test fix 2026-12-26). Like the HQ areas with no
+        // screen design, it sits in the second section, below the seven designed items. Royalty
+        // statements and settlements (CEN-13) come later; the page lists the real invoices.
+        label: 'Fees and invoices',
+        icon: 'card',
+        href: '/franchise/finance',
+        needs: 'finance.invoice.read',
+        section: 'operations',
+      },
     ],
     // Pages reached from another page, each behind its own code: applications from the
     // Leads and students tabs (Q-16), settlements from the dashboard statement, transfers from
@@ -692,9 +704,12 @@ const fitsPortal = (portal: PortalId, m: Membership): boolean => {
   const allowed = TENANTS[portal];
   if (allowed === null) return true;
   if (m.tenantType !== null) return allowed.includes(m.tenantType);
+  // Every code of a franchise or centre role is franchise-level (a test compares the catalog), so a
+  // tenant of unknown type with any other code is HQ's: an HQ finance role, which also holds
+  // franchise-level finance codes, never gets a centre portal (live-test fix 2026-12-26).
   return allowed.includes('hq')
     ? m.permissions.some((code) => !isFranchiseLevel(code))
-    : m.permissions.some(isFranchiseLevel);
+    : m.permissions.length > 0 && m.permissions.every(isFranchiseLevel);
 };
 
 /** The memberships that open a portal: the right kind of tenant and at least one menu item. */

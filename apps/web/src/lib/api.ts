@@ -28,6 +28,7 @@ import {
   type RejectFranchiseApplicationRequest,
   type WithdrawAgreementVersionRequest,
 } from '@ivu/contracts';
+import { createCentreFinanceApi } from './api-centre-finance';
 import { createCentreApi } from './api-centre';
 import { createPilotApi } from './api-pilot';
 import type { InquiryReceipt, InquiryRequest } from '@/features/public/inquiry';
@@ -702,6 +703,7 @@ export const liveApi = {
     ),
   ...createPilotApi({ http, post, patch, tenantPath, recordId, seg, route }),
   ...createCentreApi({ http, post, recordId, tenantOf }),
+  ...createCentreFinanceApi({ http, seg, tenantOf }),
 
   // Headquarters operations (Milestone 1 task 43). Each list is on the session's HQ tenant, in the
   // path (Decisions 17). A decision on a row a franchise owns (local fees, catalog entries,
