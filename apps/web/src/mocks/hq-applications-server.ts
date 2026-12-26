@@ -40,10 +40,11 @@ export const hqApplicationsMockApi: Pick<
   | 'approveFranchiseApplication'
   | 'rejectFranchiseApplication'
 > = {
-  hqFranchiseApplications: async (viewer) => {
+  hqFranchiseApplications: async (viewer, _cursor, status) => {
     inHq(viewer);
     allow(viewer, 'franchise.application.read', 'franchise.application.decide');
-    const items: FranchiseApplicationSummary[] = applications.map((a) => ({
+    const chosen = status ? applications.filter((a) => a.status === status) : applications;
+    const items: FranchiseApplicationSummary[] = chosen.map((a) => ({
       id: a.id,
       status: a.status,
       legalEntityName: a.legalEntityName,

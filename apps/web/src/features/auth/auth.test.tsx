@@ -251,3 +251,15 @@ describe('deny by default in the student, staff and HQ portals (ASVS V4.1.3)', (
     }
   });
 });
+
+describe('the HQ network admin (screen plan HQ-02, decision log 2026-12-26)', () => {
+  it('opens the HQ portal on Territories with its catalog codes', () => {
+    const codes = ['core.tenant.create', 'core.tenant.read', 'core.tenant.offboard'];
+    expect(navFor('hq', codes).map((n) => n.label)).toEqual(['Territories']);
+    expect(canOpen('/hq/territories', 'hq', codes)).toBe(true);
+  });
+
+  it('gives a person with only core.tenant.read no Territories item', () => {
+    expect(navFor('hq', ['core.tenant.read']).map((n) => n.label)).not.toContain('Territories');
+  });
+});

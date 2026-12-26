@@ -213,7 +213,7 @@ Matching is by permission code, because the web app hides pages by permission, n
 | `security_auditor` (main) | `audit.event.read`, `core.access_review.read` (+ approver, M1-4) | None | Missing |
 | `platform_admin` (main) | none | None | No UI needed (infrastructure only) |
 | `hq_staff_admin` (main) | `core.membership.manage`, `core.person.offboard`, `core.session.revoke`, `core.tenant.read` (+ `core.role_grant.manage`, PR #31) | None: `/franchise/staff` needs a franchise tenant; HQ portal has no staff item | Missing (planned M1-43) |
-| `hq_network_admin` (main) | `core.tenant.create`, `core.tenant.read` | None (`/hq/territories` needs `franchise.territory.read`) | Missing |
+| `hq_network_admin` (main) | `core.tenant.create`, `core.tenant.read` | `/hq/territories` (the menu item also opens with `core.tenant.create`; decision log 2026-12-26) | Done |
 | `franchise_director` (PR #31) | `franchise.application.read`, `.decide`, `franchise.agreement.approve`, `franchise.lifecycle.activate/suspend/reinstate/terminate`, `core.tenant.read` | `/hq/applications` (only matching code) | Partial: contracts need `franchise.contract.read`; overview needs `franchise.network.read`; no lifecycle actions (M1-42) |
 | `due_diligence_reviewer` (PR #31) | `franchise.application.read`, `franchise.due_diligence.record` | None | Missing |
 | `admissions_officer` (PR #31) | `admissions.eligibility_exception.decide`, `admissions.appeal.decide`, `admissions.duplicate_person.review` | None (`/staff/appeals` is for grade appeals, `assessment.appeal.decide`) | Missing (planned M1-43) |

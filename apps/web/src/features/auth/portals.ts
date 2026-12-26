@@ -444,8 +444,10 @@ export const PORTALS: Record<PortalId, Portal> = {
         label: 'Territories',
         icon: 'tree',
         href: '/hq/territories',
-        // Territory rights are read through the agreement routes of task 20 (task 64).
-        needs: 'franchise.agreement.approve',
+        // Territory rights are read through the agreement routes of task 20 (task 64). The HQ
+        // network admin (`core.tenant.create`, an HQ-only code) opens the HQ portal here, on the
+        // tenant tree it manages (screen plan HQ-02; decision log 2026-12-26).
+        needs: ['franchise.agreement.approve', 'core.tenant.create'],
       },
       {
         // The franchise pipeline starts with the applications (07-franchise-and-hq page 07);
