@@ -59,21 +59,6 @@ export const PAGES: Record<string, ResourceSpec> = {
     emptyTitle: 'No tickets in this view',
     emptyText: 'New questions appear here.',
   },
-  '/staff/records': {
-    resource: 'records',
-    title: 'Student records',
-    intro: 'Records you may see. Grade changes and awards need the registrar and a second person.',
-    filterField: 'standing',
-    columns: [
-      { key: 'student', label: 'Student', href: '/staff/records/{id}' },
-      { key: 'programme', label: 'Programme' },
-      { key: 'year', label: 'Year' },
-      { key: 'centre', label: 'Centre' },
-      { key: 'standing', label: 'Standing', kind: 'status' },
-    ],
-    emptyTitle: 'No records in this view',
-    emptyText: 'Try another filter.',
-  },
   '/franchise/settlements': {
     resource: 'franchise/settlements',
     title: 'Fees and royalties',
