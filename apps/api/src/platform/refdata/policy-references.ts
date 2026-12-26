@@ -171,6 +171,12 @@ function checkNotices(ctx: ReferenceContext, purposes: ReadonlySet<string>): voi
           `privacy.json: notice ${notice.code} v${version.versionNo} is published without its text file`,
         );
       }
+      // The text's hash pins what an applicant reads (checked against the file on load).
+      if (version.status === 'published' && !version.textSha256) {
+        problem(
+          `privacy.json: notice ${notice.code} v${version.versionNo} is published without its textSha256`,
+        );
+      }
       if (version.countryCode !== null && !countries.has(version.countryCode)) {
         problem(`privacy.json: notice ${notice.code} names unknown country ${version.countryCode}`);
       }
