@@ -8,7 +8,7 @@
 # 0.8.2; PGDG offers 0.8.7 and 1.0.0, and pgvector 1.0 is not on Aurora yet).
 # pg_partman: Aurora 18.6 ships 5.4.3; PGDG offers only 5.5.x, which keeps the
 # 5.2+ API (UUIDv7 time encoder) the design relies on.
-FROM postgres:18.7-trixie@sha256:768da55bc59463b98ff61568830df30af8bd092a37cd58b96de65ce3ceb8b2a1
+FROM postgres:19.0-trixie@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
 
 ARG PGVECTOR_VERSION=0.8.7-2.pgdg13+1
 ARG PG_PARTMAN_VERSION=5.5.1-1.pgdg13+1
